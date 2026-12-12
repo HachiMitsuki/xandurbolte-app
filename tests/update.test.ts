@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync, readdirSync } from 'node:fs';
 import packageInfo from '../package.json';
 import { createApp, type Bindings } from '../src/server/app';
 import { createMemoryStores } from '../src/server/stores/memory';
@@ -134,13 +135,24 @@ describe('1押しの更新 API', () => {
     expect(response.status).toBe(200);
     expect(await safeBody(response)).toEqual({ result });
     expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://api.github.com/repos/my-name/my.repo_1/merge-upstream', {
-      method: 'POST', redirect: 'error', signal: expect.any(AbortSignal),
+      method: 'POST', redirect: 'manual', signal: expect.any(AbortSignal),
       headers: {
         Authorization: `Bearer ${privateMarker}`, Accept: 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'xandurbolte-update', 'Content-Type': 'application/json',
       },
       body: JSON.stringify({ branch: 'release' }),
     });
+  });
+  it.each([300, 301, 302, 303, 304, 307, 308, 399])('GitHub %i の転送先には通信せず、共通の502を返す', async (status) => {
+    fetcher.mockResolvedValue(new Response(null, {
+      status, headers: { Location: 'https://redirect.example/merge-upstream' },
+    }));
+    const response = await request('apply');
+    expect(response.status).toBe(502);
+    expect(await safeBody(response)).toEqual({ error: networkError });
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://api.github.com/repos/my-name/my.repo_1/merge-upstream', expect.objectContaining({
+      redirect: 'manual',
+    }));
   });
   it.each([
     [409, 409, '写しに自分の直しがあり、自動で合わせられません。GitHub の写しの画面で「Sync fork」を押し、案内に従ってください。'],
@@ -192,4 +204,15 @@ describe('1押しの更新 API', () => {
     expect((await request('apply', ownerCookie, { 'Content-Type': 'text/plain' })).status).toBe(415);
     expect(fetcher).not.toHaveBeenCalled();
   });
+});
+
+it('Workers は error モードに未対応なので、src の TypeScript に redirect: error を入れない', () => {
+  const directory = new URL('../src/', import.meta.url);
+  const files = readdirSync(directory, { recursive: true }).filter((file) => file.endsWith('.ts'));
+  expect(files.length).toBeGreaterThan(0);
+  const violations = files.filter((file) => {
+    const source = readFileSync(new URL(file.replaceAll('\\', '/'), directory), 'utf8');
+    return /\bredirect\s*:\s*(['"])error\1/.test(source);
+  });
+  expect(violations).toEqual([]);
 });

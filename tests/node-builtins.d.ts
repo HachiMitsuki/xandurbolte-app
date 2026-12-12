@@ -2,7 +2,7 @@
 // The project does not install @types/node; no runtime package is needed.
 declare module 'node:fs' {
   export function readFileSync(path: URL, encoding: 'utf8'): string;
-  export function readdirSync(path: URL): string[];
+  export function readdirSync(path: URL, options?: { recursive: boolean }): string[];
 }
 
 declare module 'node:child_process' {

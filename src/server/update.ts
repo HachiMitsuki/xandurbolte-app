@@ -28,7 +28,7 @@ export function createUpdateRoutes(now: () => Date, fetcher: typeof fetch) {
     const timeout = setTimeout(() => controller.abort(), 15_000);
     try {
       const response = await fetcher(`https://api.github.com/repos/${repository}/merge-upstream`, {
-        method: 'POST', redirect: 'error', signal: controller.signal,
+        method: 'POST', redirect: 'manual', signal: controller.signal,
         headers: {
           Authorization: `Bearer ${c.env.UPDATE_GITHUB_TOKEN}`,
           Accept: 'application/vnd.github+json',
@@ -38,6 +38,8 @@ export function createUpdateRoutes(now: () => Date, fetcher: typeof fetch) {
         },
         body: JSON.stringify({ branch: 'release' }),
       });
+      // Workers が対応する manual で転送を止め、Authorization を転送先へ送らない。
+      if (response.status >= 300 && response.status < 400) return c.json({ error: unavailable }, 502);
       if (response.status === 200) {
         const data: unknown = await response.json();
         const mergeType = data && typeof data === 'object' && 'merge_type' in data ? data.merge_type : undefined;
