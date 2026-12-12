@@ -15,7 +15,7 @@ describe('1押しの更新の純粋な状態と表示', () => {
   it('権限がなければ、どの状態でもこれまでの帯を保つ', () => {
     for (const state of [{ phase: 'idle' }, { phase: 'applying' }, waiting, { phase: 'ready' }, { phase: 'timeout' }, { phase: 'error', message: '失敗' }] as UpdateState[]) {
       expect(updateActionView(false, state)).toEqual({
-        description: 'このサーバーを立てた人が、GitHub の写しで「Sync fork」→「Update branch」を押すと、数分で新しくなります。',
+        description: 'サンダーボルトを用意した人（ふつうは自分）が、GitHub の写しで「Sync fork」→「Update branch」を押すと、数分で新しくなります。',
         message: '', action: 'github', label: '更新する（GitHub を開く）', disabled: false, poll: false, showGithub: false,
       });
     }

@@ -197,7 +197,7 @@ describe('更新の帯', () => {
     }));
     expect(html).toContain('role="status"');
     expect(html).toContain(text);
-    expect(html).toContain('このサーバーを立てた人が、GitHub の写しで「Sync fork」→「Update branch」を押すと、数分で新しくなります。');
+    expect(html).toContain('サンダーボルトを用意した人（ふつうは自分）が、GitHub の写しで「Sync fork」→「Update branch」を押すと、数分で新しくなります。');
     expect(html).toContain('href="https://github.com/my-name/my-copy/tree/release"');
     expect(html).toContain(`href="https://github.com/${upstream}/blob/release/CHANGELOG.md"`);
     expect(html.match(/target="_blank" rel="noopener noreferrer"/g)).toHaveLength(2);

@@ -1,21 +1,18 @@
 # サンダーボルトを新しくする
 
-この手引きは、このサーバーを立てる人向けです。GitHub に作った写し（fork）を、公開用の元のリポジトリ [HachiMitsuki/xandurbolte-app](https://github.com/HachiMitsuki/xandurbolte-app) の配る版に合わせて新しくします。普段使う人は、更新の帯が出たらサーバーを立てた人に知らせてください。
+この手引きは、サンダーボルトを自分の GitHub と Cloudflare に用意した人（ふつうは使う人本人）向けです。GitHub に作った写し（fork）を、公開用の元のリポジトリ [HachiMitsuki/xandurbolte-app](https://github.com/HachiMitsuki/xandurbolte-app) の配る版に合わせて新しくします。招待されて使っている人は、更新の帯が出たらサンダーボルトを用意した人に知らせてください。
 
 ## 初めの準備
 
-1. GitHub で [HachiMitsuki/xandurbolte-app](https://github.com/HachiMitsuki/xandurbolte-app) から写しを作ります。既定の枝が `release`（配る版の枝）なので、既定の枝だけを写すチェックは付けたままで構いません。「Copy the main branch only」を外す手順は不要です。公開用のリポジトリや `release` がまだ無ければ、最初の版が出るのを待ってください。
-2. Cloudflare Pages（画面を公開するサービス）の GitHub 連携で、自分の写しをつなぎます。公開に使う設定は次のとおりです。
+写しの作成・Cloudflare との連携・D1（データの保存先）の準備は [SETUP.md](SETUP.md) にまとめています。公開に使う設定は次のとおりです。
 
-   | 設定する欄 | 入れる値 |
-   | --- | --- |
-   | Production branch（公開に使う枝） | `release` |
-   | Build command（組み立てのコマンド） | `npm run build` |
-   | Build output directory（出力のフォルダ） | `dist` |
+| 設定する欄 | 入れる値 |
+| --- | --- |
+| **Production branch**（公開に使う枝） | `release` |
+| **Build command**（組み立てのコマンド） | `npm run build` |
+| **Build output directory**（出力のフォルダ） | `dist` |
 
-3. Cloudflare の環境変数（組み立てるときに渡す設定）の `UPDATE_REPO_URL` に、写しの住所 `https://github.com/あなたの名前/xandurbolte-app` を入れます。入れないと、帯の「更新する」はこの文書を開きます。あとから設定を変えた場合は、Cloudflare でもう一度組み立てて公開してください。
-
-D1（データの保存先）の作成など、ほかの準備は別の手引きで書く予定です。
+Cloudflare の環境変数（組み立てるときに渡す設定）の `UPDATE_REPO_URL` に、写しの住所 `https://github.com/あなたの名前/xandurbolte-app` を入れます。入れないと、帯の「更新する」はこの文書を開きます。あとから設定を変えた場合は、Cloudflare でもう一度組み立てて公開してください。
 
 ## 1 押しで更新する（任意）
 

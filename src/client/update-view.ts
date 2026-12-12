@@ -106,7 +106,7 @@ export function nextUpdateState(state: UpdateState, event: UpdateEvent, current:
 
 export function updateActionView(canUpdate: boolean, state: UpdateState) {
   const manual = {
-    description: 'このサーバーを立てた人が、GitHub の写しで「Sync fork」→「Update branch」を押すと、数分で新しくなります。',
+    description: 'サンダーボルトを用意した人（ふつうは自分）が、GitHub の写しで「Sync fork」→「Update branch」を押すと、数分で新しくなります。',
     message: '', action: 'github' as 'github' | 'apply' | 'reload', label: '更新する（GitHub を開く）',
     disabled: false, poll: false, showGithub: false,
   };

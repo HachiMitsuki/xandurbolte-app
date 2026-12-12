@@ -1,5 +1,7 @@
 # Xandurbolte
 
+ほかの人が自分用に動かすときは [SETUP.md](SETUP.md) を読んでください。
+
 Addness と同じ機能を目指す、持ち主1人のためのアプリです。メール＋パスワードの認証と、ゴールの木・理想・Markdown本文・子ゴール・コメント・今日のToDo・AI の口を実装しています。何人かで同じゴールの木を使う「グループ」は、サーバー側と画面があります（下の「グループ」と「グループの画面」）。AI の口（MCP の道具）・今日のToDo・Claude に頼む も、グループのゴールをその人の権限の範囲で扱えます。Google ログインは表示しません。設定は準備中です。
 
 画面は Cloudflare Pages、API は Pages Functions＋Hono、保存先は Cloudflare D1 です。配色は「065 エレクトリックライム」（#172A37・#376779・#B7E64A・#E6F5A6・#F5F7EE）、見本は `docs/v1-screens-mock.html` の1〜5番です。
@@ -28,7 +30,8 @@ receiver/               Windows の受付役・設置・取り外し（PowerShel
 tests/                  認証・ゴール・ToDo・鍵・MCPのテスト（メモリ版／Node標準SQLiteでD1用SQLも検証）
 docs/v1-screens-mock.html  画面の見本（変更しない）
 RELEASING.md            配る版の決まり（開発用と公開用のリポジトリ・版の番号・出し方・表の更新の決まり）
-UPDATING.md             サーバーを立てる人向けの準備と更新（GitHub の写しを新しくする）
+SETUP.md                自分の GitHub と Cloudflare ではじめて動かす手順
+UPDATING.md             サンダーボルトを用意した人（ふつうは自分）向けの更新手順
 CHANGELOG.md            版ごとの変わったこと
 wrangler.toml           PagesとD1の設定
 tsconfig*.json          ブラウザ／Cloudflareそれぞれの型検査

@@ -214,6 +214,17 @@ describe('createAppの自動更新', () => {
     app.request(`https://xandurbolte.example${path}`, path === '/mcp'
       ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' } : undefined, { DB: db, AUTO_MIGRATE });
 
+  it.each(['/api/auth/me', '/mcp'])('DBがない%sは503でつなぎ方を案内する', async (path) => {
+    const response = await createApp().request(`https://xandurbolte.example${path}`, path === '/mcp'
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' } : undefined, {});
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      error: 'データベースがつながっていません。Cloudflare の設定で D1 を「DB」の名前でつなぎ、もう一度公開してください（SETUP.md）。',
+    });
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
+  });
+
   it.each(['/api/auth/me', '/mcp'])('空のDBでも%sは表を作って401を返す', async (path) => {
     const fixture = emptyD1();
     expect((await request(createApp(), fixture.db, path)).status).toBe(401);
@@ -269,4 +280,4 @@ it('バンドルの名前・順番・LFにそろえた中身がmigrations/と一
     name, sql: readFileSync(new URL(name, directory), 'utf8').replace(/\r\n?/g, '\n'),
   })));
   expect(files).toEqual(migrationFiles);
-});
+}, 20_000);

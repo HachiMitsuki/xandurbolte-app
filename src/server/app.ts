@@ -47,6 +47,11 @@ export function createApp(options: { stores?: Stores; now?: () => Date; fetch?: 
 
   const migrate: MiddlewareHandler<AppEnv> = async (c, next) => {
     if (!options.stores) {
+      if (!c.env.DB) {
+        c.header('Cache-Control', 'no-store');
+        c.header('X-Content-Type-Options', 'nosniff');
+        return c.json({ error: 'データベースがつながっていません。Cloudflare の設定で D1 を「DB」の名前でつなぎ、もう一度公開してください（SETUP.md）。' }, 503);
+      }
       try {
         await ensureMigrations(c.env);
       } catch {

@@ -79,7 +79,7 @@
 
    Push-Location -LiteralPath $publicRepo
    try {
-       Remove-Item -LiteralPath 'public/downloads/Xandurbolte_x64-setup.exe' -Force -ErrorAction Stop
+       Remove-Item -LiteralPath 'public/downloads/Xandurbolte_x64-setup.exe', 'wrangler.toml' -Force -ErrorAction Stop
        # 下の「公開しない物」と同じ条件。ファイル名だけを表示する
        rg --hidden --no-ignore -l -i 'mitsu[k]ii|desktop-uhs5hu[v]|D:[\\/]clau[d]e|@gmail[.]com' . -g '!.git/**' -g '!**/dist/**' -g '!**/node_modules/**' -g '!**/.wrangler/**'
        if ($LASTEXITCODE -ne 1) { throw '個人情報が残っているか、検索に失敗しました' }
@@ -105,6 +105,7 @@
 | ファイル | 理由・除外を外す条件 |
 | --- | --- |
 | `public/downloads/Xandurbolte_x64-setup.exe` | パソコン版が持ち主のサーバーの住所を中に持っているため。接続先を最初に入れる形（Q-c）ができたら、この除外を外す |
+| `wrangler.toml` | 持ち主の D1 の番号と設定が入っているため。Cloudflare はこのファイルを設定の正本にするので、写した人の画面の設定が効かなくなる。写した人は [SETUP.md](SETUP.md) のとおり画面でつなぐ。新しいつなぎ先などの設定を足す版は「大」の版にし、`CHANGELOG.md` に相手の手作業を書く |
 
 除外するのは公開用へ展開したコピーだけ。開発用のファイルは残す。
 公開する前に、展開した中身で今回置換した個人 PC 名 2 種（大文字・小文字の違いも含む）、個人用の作業パス（区切りが `\`・`/` の両方）、個人の Gmail アドレスを同じ条件で検索し、0 件を確かめる。上の `rg` はその検索で、検索式自身が一致しないよう一部を文字クラスで書いている。`.git`・`dist`・`node_modules`・`.wrangler` は検索から除く。`はちみつき`・`HachiMitsuki` は公開名なので残してよい。
@@ -122,5 +123,6 @@ wrangler と同じ `d1_migrations` にファイル名で記録するため、手
 ## 今の状態（2026-12-12）
 
 - 公開用 `HachiMitsuki/xandurbolte-app` を作り、最初の配る版 `1.0.0` を出した（2026-12-12。`release` の枝とタグ `v1.0.0`）
+- `1.0.1` で公開用から `wrangler.toml` を外し、写した人が Cloudflare の画面で自分の D1 をつなげるようにする。[SETUP.md](SETUP.md) に初めの手順をまとめた。開発用の `wrangler.toml` は持ち主の本番とローカルの開発に使うため残す
 - 画面に版を出して帯で知らせる仕組みと、表の更新をアプリが自分で当てる仕組みは `1.0.0` に入っている。帯の無い版を配ると、その人には次の版の知らせが届かないため、この 2 つは外さない
 - パソコン版のインストーラーは公開用に入れていない（上の「公開しない物」）。ほかの人は、接続先を最初に入れる形ができるまでブラウザで使う
