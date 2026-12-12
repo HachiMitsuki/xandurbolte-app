@@ -1,0 +1,59 @@
+export interface Machine {
+  id: string;
+  name: string;
+  created_at: string;
+  last_seen_at: string | null;
+  paused: 0 | 1;
+  revoked_at: string | null;
+}
+
+export interface CreatedMachine { machine: Machine; secret: string }
+export type RequestStatus = 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'canceled';
+// 依頼を進める Claude のモデル。受付役は画面なしで動かすとき `claude --model <この値>` に渡す（別名なので最新の版を指す）。
+export const requestModels = ['sonnet', 'opus', 'fable'] as const;
+export type RequestModel = typeof requestModels[number];
+export const requestModelLabels: Record<RequestModel, string> = { sonnet: 'Sonnet', opus: 'Opus', fable: 'Fable' };
+export const isRequestModel = (value: unknown): value is RequestModel => typeof value === 'string' && (requestModels as readonly string[]).includes(value);
+export const requestModelHints: Record<RequestModel, string> = {
+  sonnet: '調べもの・まとめ・簡単な直し・決まった手順の作業',
+  opus: '設計・込み入った不具合・大きめのコード変更',
+  fable: 'いちばん難しい判断・失敗できない大事な作業',
+};
+export const requestModelGuide = requestModels.map((model) => `${requestModelLabels[model]}＝${requestModelHints[model]}`).join('／');
+export interface ClaudeRequest {
+  id: string;
+  user_id: string;
+  goal_id: string;
+  machine_id: string;
+  text: string;
+  // モデルの欄ができる前の依頼は null。
+  model: RequestModel | null;
+  requested_by: string;
+  status: RequestStatus;
+  pending_text: string | null;
+  claude_session_id: string | null;
+  result: string | null;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+export interface ClaudeRequestView extends ClaudeRequest { machine_name: string }
+export interface ClaimedRequest {
+  id: string;
+  goal: { id: string; title: string };
+  model: RequestModel | null;
+  prompt: string;
+  claude_session_id: string | null;
+  machine_name: string;
+}
+export interface FinishRequest {
+  status: 'done' | 'waiting' | 'failed';
+  result: string;
+  claude_session_id: string | null;
+  error: string | null;
+}
+export const requestStatusLabels: Record<RequestStatus, string> = {
+  queued: '待ち', running: '動いている', waiting: '返事待ち', done: '終わった', failed: '失敗', canceled: '取り消し',
+};

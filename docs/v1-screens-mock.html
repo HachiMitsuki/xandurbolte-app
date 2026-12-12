@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Xandurbolte v1 画面の絵</title>
+<style>
+  /* 配色「065 エレクトリックライム」#172A37 #376779 #B7E64A #E6F5A6 #F5F7EE */
+  :root{
+    --navy:#172A37; --steel:#376779; --lime:#B7E64A; --lime-soft:#E6F5A6; --paper:#F5F7EE;
+    --card:#FFFFFF; --line:rgba(23,42,55,.14); --muted:rgba(23,42,55,.62);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--paper);color:var(--navy);
+    font-family:"Hiragino Sans","Yu Gothic UI","Meiryo",system-ui,sans-serif;font-size:14px;line-height:1.6}
+  .page{max-width:1240px;margin:0 auto;padding:24px 16px 64px}
+  h1{font-size:22px;margin:0 0 6px}
+  .lead{color:var(--muted);margin:0 0 4px}
+  .sec{margin-top:36px}
+  .sec>h2{font-size:17px;margin:0 0 4px;display:flex;gap:10px;align-items:center}
+  .num{display:inline-grid;place-items:center;width:26px;height:26px;border-radius:50%;background:var(--navy);color:var(--lime);font-size:13px;font-weight:700}
+  .sec>p{margin:0 0 12px;color:var(--muted)}
+  .frame{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:0 6px 24px rgba(23,42,55,.08)}
+  .app{display:grid;grid-template-columns:200px 300px 1fr;min-height:640px}
+  /* 左の帯 */
+  .side{background:var(--navy);color:var(--paper);padding:16px 12px;display:flex;flex-direction:column;gap:4px}
+  .logo{display:flex;align-items:center;gap:8px;font-weight:700;font-size:16px;margin:0 4px 18px}
+  .logo .mark{width:28px;height:28px;border-radius:7px;background:var(--lime);color:var(--navy);display:grid;place-items:center;font-weight:800}
+  .nav{padding:8px 10px;border-radius:8px;color:rgba(245,247,238,.8)}
+  .nav.on{background:var(--lime);color:var(--navy);font-weight:700}
+  .nav .cnt{float:right;font-size:12px;opacity:.8}
+  .side .me{margin-top:auto;padding:10px;border-top:1px solid rgba(245,247,238,.15);font-size:13px;color:rgba(245,247,238,.8)}
+  /* 真ん中の木 */
+  .tree{border-right:1px solid var(--line);padding:14px 10px;background:#FBFCF8}
+  .search{border:1px solid var(--line);border-radius:8px;padding:7px 10px;color:var(--muted);margin-bottom:10px;background:var(--card)}
+  .node{display:flex;align-items:flex-start;gap:6px;padding:5px 6px;border-radius:6px;font-size:13px}
+  .node.sel{background:var(--lime-soft);font-weight:700}
+  .tw{width:12px;color:var(--muted);flex:none}
+  .st{flex:none;width:16px;height:16px;border-radius:50%;border:2px solid var(--steel);margin-top:2px}
+  .st.doing{background:linear-gradient(90deg,var(--steel) 50%,transparent 50%)}
+  .st.done{background:var(--steel)}
+  .st.none{border-color:rgba(23,42,55,.35)}
+  .d1{padding-left:18px}.d2{padding-left:34px}.d3{padding-left:50px}
+  /* 右の詳細 */
+  .detail{padding:18px 22px;overflow:hidden}
+  .crumb{font-size:12px;color:var(--muted)}
+  .detail h3{font-size:20px;margin:4px 0 8px}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+  .chip{border:1px solid var(--line);border-radius:999px;padding:1px 10px;font-size:12px}
+  .chip.go{background:var(--lime-soft);border-color:var(--lime)}
+  .btns{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
+  .btn{border:1px solid var(--line);border-radius:8px;padding:5px 12px;font-size:13px;background:var(--card)}
+  .btn.pri{background:var(--navy);color:var(--paper);border-color:var(--navy)}
+  .btn.lime{background:var(--lime);border-color:var(--lime);font-weight:700}
+  .ideal{border-left:4px solid var(--lime);background:var(--paper);padding:10px 12px;border-radius:0 8px 8px 0;margin-bottom:14px}
+  .lbl{font-size:11px;color:var(--muted);font-weight:700;letter-spacing:.04em}
+  .tabs{display:flex;gap:16px;border-bottom:1px solid var(--line);margin-bottom:10px;font-size:13px}
+  .tabs span{padding:6px 0}
+  .tabs .on{border-bottom:3px solid var(--lime);font-weight:700}
+  .body h4{font-size:14px;margin:8px 0 6px}
+  table{border-collapse:collapse;width:100%;font-size:12.5px}
+  td,th{border:1px solid var(--line);padding:4px 8px;text-align:left;vertical-align:top}
+  th{background:var(--paper)}
+  .kids{margin:12px 0}
+  .kid{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px dashed var(--line);font-size:13px}
+  .cm{display:flex;gap:10px;margin:10px 0}
+  .av{width:30px;height:30px;border-radius:50%;background:var(--steel);color:var(--paper);display:grid;place-items:center;font-size:12px;flex:none}
+  .av.ai{background:var(--lime);color:var(--navy);font-weight:800}
+  .bubble{background:var(--paper);border-radius:10px;padding:8px 12px;flex:1}
+  .bubble .who{font-size:12px;color:var(--muted)}
+  .input{border:1px solid var(--line);border-radius:8px;padding:9px 12px;color:var(--muted)}
+  /* 今日のToDo */
+  .todo{padding:20px 24px}
+  .ctx{font-size:12px;color:var(--muted);margin:14px 0 4px}
+  .row{display:flex;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:10px;margin-bottom:6px;background:var(--card)}
+  .cb{width:18px;height:18px;border:2px solid var(--steel);border-radius:5px;flex:none}
+  .row .path{font-size:12px;color:var(--muted)}
+  .row .chip{margin-left:auto}
+  /* AI の口 */
+  .key{padding:20px 24px}
+  .cmd{background:var(--navy);color:var(--lime-soft);font-family:Consolas,"Courier New",monospace;font-size:12.5px;padding:12px 14px;border-radius:8px;overflow-x:auto;white-space:pre}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+  .box{border:1px solid var(--line);border-radius:10px;padding:10px 14px}
+  .box ul{margin:4px 0 0;padding-left:18px}
+  /* ログイン */
+  .loginwrap{display:grid;place-items:center;padding:36px 16px;background:var(--paper)}
+  .login{width:340px;max-width:100%;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:24px}
+  .field{border:1px solid var(--line);border-radius:8px;padding:9px 12px;color:var(--muted);margin:6px 0 10px}
+  .or{text-align:center;color:var(--muted);font-size:12px;margin:12px 0}
+  .full{display:block;text-align:center;width:100%}
+  /* スマホ */
+  .phone{width:300px;max-width:100%;border:10px solid var(--navy);border-radius:28px;overflow:hidden;background:var(--paper);margin:0 auto}
+  .phone .bar{background:var(--navy);color:var(--paper);padding:8px 12px;font-weight:700;display:flex;justify-content:space-between}
+  .phone .tabbar{display:flex;justify-content:space-around;background:var(--card);border-top:1px solid var(--line);padding:8px 0;font-size:11px}
+  .phone .tabbar .on{color:var(--steel);font-weight:700}
+  .later{border:2px dashed var(--line);border-radius:12px;padding:12px 16px;background:var(--card)}
+  .note{font-size:12px;color:var(--muted);margin-top:8px}
+  @media (max-width:900px){
+    .app{grid-template-columns:1fr}
+    .side{flex-direction:row;flex-wrap:wrap;align-items:center}
+    .side .logo{margin:0 8px 0 0}.side .me{display:none}
+    .tree{border-right:0;border-bottom:1px solid var(--line)}
+    .cols{grid-template-columns:1fr}
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Xandurbolte v1 の画面の絵（作り込む前の確認用）</h1>
+  <p class="lead">作り始める前に、方向が合っているかを見ていただくための絵です。ボタンは押せません。中の文字は、今の Addness のゴールを例に使っています。</p>
+  <p class="lead">色は配色「065 エレクトリックライム」（#172A37 #376779 #B7E64A #E6F5A6 #F5F7EE）。濃い紺に、名前の「雷」に合わせた黄緑を差し色にしています。</p>
+  <p class="lead">この絵で使う言葉: <b>木</b>＝ゴールを親子の枝分かれで並べた一覧。<b>AI の口</b>＝Claude Code などの AI が、このアプリのゴールを読み書きするための入口（Addness の MCP と同じ物）。<b>鍵</b>＝AI の口を使うための合言葉。</p>
+
+  <!-- 1. ゴール -->
+  <div class="sec">
+    <h2><span class="num">1</span>ゴールの画面（いちばん使う画面）</h2>
+    <p>左に木、右に選んだゴールの中身。Addness と同じく「理想」をいちばん上に出し、その下に本文・子ゴール・コメントを並べます。</p>
+    <div class="frame"><div class="app">
+      <div class="side">
+        <div class="logo"><span class="mark">X</span>Xandurbolte</div>
+        <div class="nav">今日のToDo <span class="cnt">2</span></div>
+        <div class="nav on">ゴール</div>
+        <div class="nav">AI の口</div>
+        <div class="nav">設定</div>
+        <div class="me">はちみつき</div>
+      </div>
+      <div class="tree">
+        <div class="search">ゴールを探す…</div>
+        <div class="node"><span class="tw">▾</span><span class="st doing"></span>年商3000万にする</div>
+        <div class="node d1"><span class="tw">▸</span><span class="st doing"></span>Jarvis・業務環境を整える</div>
+        <div class="node d1"><span class="tw">▾</span><span class="st doing"></span>自作アプリ・AI制作を進める</div>
+        <div class="node d2 sel"><span class="tw">▾</span><span class="st doing"></span>Addnessと同じ機能のアプリを作る</div>
+        <div class="node d3"><span class="tw"></span><span class="st done"></span>Xandurbolte の v1 で作る範囲と作り方を決める</div>
+        <div class="node d3"><span class="tw"></span><span class="st doing"></span>Xandurbolte v1 の画面の絵（モック）を見せて OK をもらう</div>
+        <div class="node d2"><span class="tw"></span><span class="st none"></span>Tripo3Dを試す</div>
+        <div class="node d1"><span class="tw">▸</span><span class="st doing"></span>中小企業向け業務アプリを受託開発する</div>
+        <div class="node d1"><span class="tw">▸</span><span class="st doing"></span>Web制作・広告運用を回す</div>
+        <div class="note" style="padding:8px 6px">○ まだ　◐ 進行中　● 完了<br>（並べ替え・別の親へ移すは、つまんで動かす）</div>
+      </div>
+      <div class="detail">
+        <div class="crumb">年商3000万にする › 自作アプリ・AI制作を進める ›</div>
+        <h3>Addnessと同じ機能のアプリを作る</h3>
+        <div class="chips"><span class="chip go">◐ 進行中</span><span class="chip">期限 なし</span><span class="chip">担当 はちみつき</span><span class="chip">最後に AI が書いた: 12:06（Claude Code）</span></div>
+        <div class="btns"><span class="btn pri">完了にする</span><span class="btn">＋ 子ゴール</span><span class="btn">今日のToDoに入れる</span></div>
+        <div class="ideal"><div class="lbl">理想（できあがった時の状態）</div>Addness と同じ機能を持つ自作アプリ「Xandurbolte」が動いている。まず v1 で、ログイン・ゴールの階層・今日のToDo・コメントを画面で使え、Claude Code からも AI の口で読み書きでき、日々の業務で実際に使えている。</div>
+        <div class="tabs"><span class="on">本文</span><span>子ゴール 2</span><span>コメント 1</span></div>
+        <div class="body">
+          <h4>決まったこと（2026-11-02）</h4>
+          <table>
+            <tr><th>項目</th><th>決まったこと</th></tr>
+            <tr><td>誰のためか</td><td>まず自分用 → あとで公開（寄付で支える）</td></tr>
+            <tr><td>v1 の機能</td><td>画面の基本＋AI の口</td></tr>
+          </table>
+          <div class="note">本文は Markdown（見出し・表・箇条書き）で書け、押すとその場で直せる。</div>
+        </div>
+        <div class="kids">
+          <div class="lbl">子ゴール</div>
+          <div class="kid"><span class="st done"></span>Xandurbolte の v1 で作る範囲と作り方を決める</div>
+          <div class="kid"><span class="st doing"></span>Xandurbolte v1 の画面の絵（モック）を見せて OK をもらう</div>
+        </div>
+        <div class="lbl">コメント</div>
+        <div class="cm"><span class="av ai">AI</span><div class="bubble"><div class="who">Claude Code（はちみつきの AI）・12:10</div>画面の絵を作りました。方向が合っているか見てください。</div></div>
+        <div class="input">コメントを書く…</div>
+      </div>
+    </div></div>
+  </div>
+
+  <!-- 2. 今日のToDo -->
+  <div class="sec">
+    <h2><span class="num">2</span>今日のToDo</h2>
+    <p>今日やると決めたゴールだけを並べます。どの親の下のゴールかを小さく出し、押せば「1 ゴールの画面」へ飛びます。チェックで完了。</p>
+    <div class="frame"><div class="app" style="min-height:0">
+      <div class="side">
+        <div class="logo"><span class="mark">X</span>Xandurbolte</div>
+        <div class="nav on">今日のToDo <span class="cnt">2</span></div>
+        <div class="nav">ゴール</div>
+        <div class="nav">AI の口</div>
+        <div class="nav">設定</div>
+      </div>
+      <div class="todo" style="grid-column:span 2">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+          <h3 style="margin:0;font-size:20px">今日のToDo　<span style="font-size:13px;color:var(--muted);font-weight:400">2026-11-02（月）</span></h3>
+          <span class="btn">終わった物も見る</span>
+        </div>
+        <div class="ctx">年商3000万にする</div>
+        <div class="row"><span class="cb"></span><div>中小企業向け業務アプリを受託開発する<div class="path">年商3000万にする</div></div><span class="chip go">◐ 進行中</span></div>
+        <div class="ctx">自作アプリ・AI制作を進める › Addnessと同じ機能のアプリを作る</div>
+        <div class="row"><span class="cb"></span><div>Xandurbolte v1 の画面の絵（モック）を見せて OK をもらう<div class="path">Addnessと同じ機能のアプリを作る</div></div><span class="chip go">◐ 進行中</span></div>
+        <div class="row" style="border-style:dashed;color:var(--muted)">＋ ゴールを探して今日に入れる</div>
+      </div>
+    </div></div>
+  </div>
+
+  <!-- 3. AI の口 -->
+  <div class="sec">
+    <h2><span class="num">3</span>AI の口（Claude Code からつなぐ）</h2>
+    <p>鍵を作り、出てきた 1 行を Claude Code に打つと、Claude がこのアプリのゴールを読み書きできるようになります。鍵はいつでも取り消せます。</p>
+    <div class="frame"><div class="key">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <h3 style="margin:0;font-size:20px">AI の口</h3><span class="btn lime">＋ 新しい鍵を作る</span>
+      </div>
+      <table style="margin-top:12px">
+        <tr><th>鍵の名前</th><th>作った日</th><th>最後に使った</th><th></th></tr>
+        <tr><td>事務所PC の Claude Code</td><td>2026-11-10（例）</td><td>5 分前</td><td><span class="btn">取り消す</span></td></tr>
+        <tr><td>自宅PC の Claude Code</td><td>2026-11-10（例）</td><td>2 日前</td><td><span class="btn">取り消す</span></td></tr>
+      </table>
+      <div class="lbl" style="margin-top:14px">Claude Code に打つ 1 行（鍵は作った時に 1 回だけ表示）</div>
+      <div class="cmd">claude mcp add --transport http xandurbolte https://xandurbolte.pages.dev/mcp --header "Authorization: Bearer &lt;ここに鍵&gt;"</div>
+      <div class="cols">
+        <div class="box"><div class="lbl">AI が読める物（v1）</div><ul>
+          <li>今日のToDo</li><li>ゴール 1 件（理想・本文・子・コメント）</li><li>ゴールの木</li><li>ゴールを言葉で探す</li><li>コメント一覧</li></ul></div>
+        <div class="box"><div class="lbl">AI が書ける物（v1）</div><ul>
+          <li>ゴールを作る・名前と理想を直す</li><li>本文に書き足す・書き換える</li><li>完了にする</li><li>コメントを書く</li><li>今日のToDoに入れる・外す</li></ul></div>
+      </div>
+      <div class="note">AI が書いた変更には「Claude Code」と印が付き、「1 ゴールの画面」で人が書いた物と見分けられます。本文は書き換える前の版を残すので、AI が書き換えても元に戻せます。消す操作は v1 では AI に渡しません（人だけ）。</div>
+    </div></div>
+  </div>
+
+  <!-- 4. ログイン と 5. スマホ -->
+  <div class="sec">
+    <h2><span class="num">4</span>ログイン ／ <span class="num">5</span>スマホで見たとき</h2>
+    <p>ログインは Google とメール＋パスワードの両方。スマホでは下にタブを並べ、今日のToDo とゴールを見て、チェック・コメントができる形にします。</p>
+    <div class="cols" style="grid-template-columns:1fr 1fr;align-items:start">
+      <div class="frame"><div class="loginwrap">
+        <div class="login">
+          <div class="logo" style="justify-content:center;margin-bottom:16px"><span class="mark">X</span>Xandurbolte</div>
+          <span class="btn full">G　Google でログイン</span>
+          <div class="or">または</div>
+          <div class="lbl">メールアドレス</div><div class="field">you@example.com</div>
+          <div class="lbl">パスワード</div><div class="field">••••••••</div>
+          <span class="btn pri full">ログイン</span>
+          <div class="note" style="text-align:center">はじめての方は「登録する」／パスワードを忘れた方は「再設定」</div>
+        </div>
+      </div></div>
+      <div class="phone">
+        <div class="bar"><span>今日のToDo</span><span>2</span></div>
+        <div style="padding:10px">
+          <div class="ctx" style="margin-top:4px">年商3000万にする</div>
+          <div class="row"><span class="cb"></span><div style="font-size:13px">中小企業向け業務アプリを受託開発する</div></div>
+          <div class="ctx">Addnessと同じ機能のアプリを作る</div>
+          <div class="row"><span class="cb"></span><div style="font-size:13px">Xandurbolte v1 の画面の絵（モック）を見せて OK をもらう</div></div>
+        </div>
+        <div class="tabbar"><span class="on">今日</span><span>ゴール</span><span>AI の口</span><span>設定</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- v1 に入らない物 -->
+  <div class="sec">
+    <h2>v1 に入らない物（使いながら、あとで足す）</h2>
+    <div class="later">AI メモリ・ナレッジ・チャット・「AI が作業中」の表示・お知らせ（通知）・ほかの人の招待・寄付・独自ドメイン<br>
+    <span class="note">公開の前には「他人のデータを預かる用意」（退会・データの消し方・利用規約）も足します。</span></div>
+  </div>
+</div>
+</body>
+</html>

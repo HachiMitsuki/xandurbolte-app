@@ -1,0 +1,123 @@
+import type { D1Database } from '@cloudflare/workers-types';
+import type { Machine, ClaudeRequest, ClaudeRequestView } from '../../shared/claude-requests';
+import type { GoalComment } from '../../shared/goals';
+import type { MachineRecord, Stores } from './types';
+import { visibilityFromSeeds } from './goals-d1';
+
+// 個人の見え方（visibilityFromSeeds の visible）はそのままにして、メンバーのグループのゴールを UNION で足した allowed を作る。
+// グループの部分は、種のゴールから所属・グループを主キーで1行ずつ確かめ、同じグループの親だけを主キーでたどる。
+// bind は 種の引数、所有者、所有者（ここまで個人）、所有者（グループの所属）の順。write なら書ける人以上だけ。
+function requestVisibility(seedSql: string, write: boolean): string {
+  return `${visibilityFromSeeds(seedSql)}, team_ancestors(goal_id, team_id, id, parent_id) AS (
+    SELECT s.id, tg.team_id, tg.id, tg.parent_id FROM seeds s CROSS JOIN goals tg CROSS JOIN team_members tm CROSS JOIN teams tt
+    WHERE tg.id = s.id AND tg.team_id IS NOT NULL AND tg.deleted_at IS NULL
+      AND tm.team_id = tg.team_id AND tm.user_id = ?${write ? " AND tm.role IN ('admin', 'editor')" : ''}
+      AND tt.id = tg.team_id AND tt.deleted_at IS NULL
+    UNION
+    SELECT a.goal_id, a.team_id, tg.id, tg.parent_id FROM team_ancestors a CROSS JOIN goals tg
+    WHERE tg.id = a.parent_id AND tg.team_id = a.team_id AND tg.deleted_at IS NULL
+  ), allowed(id) AS (SELECT id FROM visible UNION SELECT goal_id FROM team_ancestors WHERE parent_id IS NULL)`;
+}
+const requestSeed = 'SELECT goal_id FROM claude_requests WHERE id = ? AND user_id = ?';
+
+export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 'claudeRequests'> {
+  // These statements immediately follow a conditional write in the same D1 batch.
+  // A losing concurrent writer cannot add a comment or change the AI stamp.
+  const commentStatements = (comment: GoalComment) => [
+    db.prepare(`INSERT INTO goal_comments (id, goal_id, user_id, text, created_at, deleted_at, ai_name)
+      SELECT ?, ?, ?, ?, ?, NULL, ? WHERE changes() = 1`)
+      .bind(comment.id, comment.goal_id, comment.user_id, comment.text, comment.created_at, comment.ai_name),
+    db.prepare(`UPDATE goals SET last_ai_at = ?, last_ai_name = ?, updated_at = ?
+      WHERE id = ? AND user_id = ? AND team_id IS NULL AND ? IS NOT NULL AND EXISTS (SELECT 1 FROM goal_comments WHERE id = ?)`)
+      .bind(comment.created_at, comment.ai_name, comment.created_at, comment.goal_id, comment.user_id, comment.ai_name, comment.id),
+    // グループのゴールは AI の印だけを付ける（最後に直した人・更新時刻は変えない）。コメントが保存できたときだけ効く。
+    db.prepare(`UPDATE goals SET last_ai_at = ?, last_ai_name = ?
+      WHERE id = ? AND team_id IS NOT NULL AND ? IS NOT NULL AND EXISTS (SELECT 1 FROM goal_comments WHERE id = ?)`)
+      .bind(comment.created_at, comment.ai_name, comment.goal_id, comment.ai_name, comment.id),
+  ];
+  return {
+    machines: {
+      async listActive(userId) {
+        return (await db.prepare(`SELECT id, name, created_at, last_seen_at, paused, revoked_at FROM machines
+          WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at, id`).bind(userId).all<Machine>()).results;
+      },
+      find: (userId, id) => db.prepare('SELECT * FROM machines WHERE user_id = ? AND id = ?').bind(userId, id).first<MachineRecord>(),
+      findActiveByHash: (hash) => db.prepare('SELECT * FROM machines WHERE key_hash = ? AND revoked_at IS NULL').bind(hash).first<MachineRecord>(),
+      async create(machine) {
+        return (await db.prepare(`INSERT INTO machines (id, user_id, name, key_hash, created_at, paused)
+          VALUES (?, ?, ?, ?, ?, 0) ON CONFLICT(user_id, name) DO NOTHING`)
+          .bind(machine.id, machine.user_id, machine.name, machine.key_hash, machine.created_at).run()).meta.changes === 1;
+      },
+      async touch(id, now) { await db.prepare('UPDATE machines SET last_seen_at = ? WHERE id = ? AND revoked_at IS NULL').bind(now, id).run(); },
+      async pause(userId, id, paused) {
+        return (await db.prepare('UPDATE machines SET paused = ? WHERE user_id = ? AND id = ? AND revoked_at IS NULL')
+          .bind(paused, userId, id).run()).meta.changes === 1;
+      },
+      async revoke(userId, id, now) {
+        return (await db.prepare('UPDATE machines SET revoked_at = ? WHERE user_id = ? AND id = ? AND revoked_at IS NULL')
+          .bind(now, userId, id).run()).meta.changes === 1;
+      },
+    },
+    claudeRequests: {
+      async listVisible(userId, goalId) {
+        const visibility = requestVisibility(goalId === undefined
+          ? 'SELECT DISTINCT goal_id FROM claude_requests WHERE user_id = ?' : 'SELECT ?', false);
+        return (await db.prepare(`${visibility} SELECT r.*, m.name AS machine_name FROM claude_requests r
+          JOIN allowed v ON v.id = r.goal_id JOIN machines m ON m.id = r.machine_id
+          WHERE r.user_id = ? AND (? IS NULL OR r.goal_id = ?) ORDER BY r.created_at DESC, r.id DESC LIMIT ?`)
+          .bind(goalId ?? userId, userId, userId, userId, userId, goalId ?? null, goalId ?? null, goalId === undefined ? 20 : -1).all<ClaudeRequestView>()).results;
+      },
+      findVisible: (userId, id) => db.prepare(`${requestVisibility(requestSeed, false)} SELECT r.* FROM claude_requests r JOIN allowed v ON v.id = r.goal_id
+        WHERE r.user_id = ? AND r.id = ?`).bind(id, userId, userId, userId, userId, userId, id).first<ClaudeRequest>(),
+      async create(request, comment) {
+        const results = await db.batch([
+          db.prepare(`${requestVisibility('SELECT ?', true)} INSERT INTO claude_requests (id, user_id, goal_id, machine_id, text, model, requested_by, status, created_at, updated_at)
+            SELECT ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ? WHERE EXISTS (SELECT 1 FROM allowed WHERE id = ?)
+            AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND user_id = ? AND paused = 0 AND revoked_at IS NULL)`)
+            .bind(request.goal_id, request.user_id, request.user_id, request.user_id, request.id, request.user_id, request.goal_id, request.machine_id, request.text,
+              request.model, request.requested_by, request.created_at, request.updated_at, request.goal_id, request.machine_id, request.user_id),
+          ...commentStatements(comment),
+        ]);
+        return results[0]!.meta.changes === 1;
+      },
+      async reply(userId, id, text, comment) {
+        const results = await db.batch([
+          db.prepare(`${requestVisibility(requestSeed, true)} UPDATE claude_requests SET pending_text = ?, status = 'queued', updated_at = ?,
+            started_at = NULL, finished_at = NULL WHERE id = ? AND user_id = ? AND status IN ('waiting', 'done')
+            AND goal_id IN (SELECT id FROM allowed) AND machine_id IN
+            (SELECT id FROM machines WHERE user_id = ? AND paused = 0 AND revoked_at IS NULL)`)
+            .bind(id, userId, userId, userId, userId, text, comment.created_at, id, userId, userId),
+          ...commentStatements(comment),
+        ]);
+        return results[0]!.meta.changes === 1;
+      },
+      async cancel(userId, id, now) {
+        return (await db.prepare(`${requestVisibility(requestSeed, false)} UPDATE claude_requests SET status = 'canceled', updated_at = ?, finished_at = ?
+          WHERE id = ? AND user_id = ? AND status = 'queued' AND goal_id IN (SELECT id FROM allowed)`)
+          .bind(id, userId, userId, userId, userId, now, now, id, userId).run()).meta.changes === 1;
+      },
+      // グループのゴールの依頼は、頼んだ人が今も書ける人以上のときだけ受け取る。
+      claim: (machine, now) => db.prepare(`${requestVisibility(
+        "SELECT DISTINCT goal_id FROM claude_requests WHERE machine_id = ? AND user_id = ? AND status = 'queued'", true,
+      )} UPDATE claude_requests
+        SET status = 'running', started_at = ?, updated_at = ?, finished_at = NULL
+        WHERE id = (SELECT id FROM claude_requests WHERE machine_id = ? AND user_id = ? AND status = 'queued'
+          AND goal_id IN (SELECT id FROM allowed) ORDER BY created_at, id LIMIT 1)
+        AND status = 'queued' AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND paused = 0 AND revoked_at IS NULL)
+        RETURNING *`).bind(machine.id, machine.user_id, machine.user_id, machine.user_id, machine.user_id, now, now, machine.id, machine.user_id, machine.id).first<ClaudeRequest>(),
+      // 結果はメンバーなら（見るだけの人になっていても）返せる。抜けた・外された・グループを消したあとは返せない。
+      async finish(machine, id, data, comment) {
+        const results = await db.batch([
+          db.prepare(`${requestVisibility(requestSeed, false)} UPDATE claude_requests SET status = ?, result = ?, claude_session_id = ?, error = ?,
+            pending_text = NULL, updated_at = ?, finished_at = ? WHERE id = ? AND machine_id = ? AND user_id = ?
+            AND status = 'running' AND goal_id IN (SELECT id FROM allowed)
+            AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND revoked_at IS NULL)`)
+            .bind(id, machine.user_id, machine.user_id, machine.user_id, machine.user_id, data.status, data.result, data.claude_session_id, data.error,
+              comment.created_at, comment.created_at, id, machine.id, machine.user_id, machine.id),
+          ...commentStatements(comment),
+        ]);
+        return results[0]!.meta.changes === 1;
+      },
+    },
+  };
+}

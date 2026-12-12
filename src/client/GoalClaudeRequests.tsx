@@ -1,0 +1,126 @@
+import { useEffect, useRef, useState } from 'react';
+import { isRequestModel, requestModelHints, requestModelLabels, requestModels, requestStatusLabels, type ClaudeRequestView, type Machine, type RequestModel } from '../shared/claude-requests';
+import { ApiError, claudeApi, machineApi } from './api';
+import { GoalDialog } from './GoalDialog';
+import { isPageHidden, requestPollingInterval, startPolling } from './polling';
+
+const message = (cause: unknown) => cause instanceof ApiError ? cause.message : '通信できませんでした。もう一度お試しください。';
+function ReplyForm({ request, busy, onReply }: { request: ClaudeRequestView; busy: boolean; onReply: (text: string) => Promise<boolean> }) {
+  const [text, setText] = useState('');
+  return <form className="request-reply" onSubmit={(event) => {
+    event.preventDefault(); void onReply(text).then((saved) => { if (saved) setText(''); });
+  }}><label htmlFor={`reply-${request.id}`}>この会話に返事をする</label>
+    <textarea id={`reply-${request.id}`} rows={2} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} placeholder="質問への答えや、続けて頼むこと" />
+    <div className="editor-footer"><span className="muted">{[...text].length} / 4000文字</span><button className="goal-button primary" disabled={busy || !text.trim() || [...text].length > 4000}>返事を送る</button></div>
+  </form>;
+}
+
+// 依頼と結果は頼んだ本人にだけ見える。teamId を渡すとグループのゴールの窓口を使う（書ける人以上だけが出す）。
+export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalId: string; teamId?: string | null; onChanged: () => Promise<void> }) {
+  const [requests, setRequests] = useState<ClaudeRequestView[]>([]);
+  const [machines, setMachines] = useState<Machine[]>([]);
+  const [open, setOpen] = useState(false);
+  const [machineId, setMachineId] = useState('');
+  // 毎回、頼む内容に合わせて選んでもらう（前の選択を残さない）。
+  const [model, setModel] = useState<RequestModel | ''>('');
+  const [text, setText] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const mounted = useRef(false), locked = useRef(false), number = useRef(0);
+  const previous = useRef('');
+  const latestRequests = useRef<ClaudeRequestView[]>([]);
+  const polling = useRef<ReturnType<typeof startPolling> | null>(null);
+  const machineNumber = useRef(0);
+  const changed = useRef(onChanged);
+  changed.current = onChanged;
+  async function refreshMachines(selectOnly = false) {
+    if (isPageHidden()) return;
+    const current = ++machineNumber.current;
+    const { machines: pcs } = await machineApi.list();
+    if (!mounted.current || current !== machineNumber.current) return;
+    setMachines(pcs);
+    if (selectOnly) {
+      const available = pcs.filter((m) => !m.paused && !m.revoked_at);
+      setMachineId((selected) => available.some((m) => m.id === selected) ? selected : available.length === 1 ? available[0]!.id : '');
+    }
+  }
+  async function refresh(withMachines = false) {
+    if (isPageHidden()) return;
+    const current = ++number.current;
+    const [rows] = await Promise.all([claudeApi.list(goalId, teamId), withMachines ? refreshMachines() : undefined]);
+    if (!mounted.current || current !== number.current || isPageHidden()) return;
+    latestRequests.current = rows.requests;
+    setRequests(rows.requests); setLoading(false);
+    polling.current?.refreshed(withMachines);
+    const signature = JSON.stringify(rows.requests);
+    const hasChanges = previous.current !== '' && signature !== previous.current;
+    previous.current = signature;
+    if (hasChanges) await changed.current();
+  }
+  useEffect(() => {
+    mounted.current = true;
+    const controller = startPolling({
+      load: (reason) => refresh(reason !== 'timer'),
+      interval: () => requestPollingInterval(latestRequests.current),
+      paused: () => locked.current,
+      onError: (cause) => { if (mounted.current) { setError(message(cause)); setLoading(false); } },
+    });
+    polling.current = controller;
+    return () => { mounted.current = false; number.current++; machineNumber.current++; controller.stop(); polling.current = null; };
+  }, [goalId, teamId]);
+  async function run(action: () => Promise<unknown>): Promise<boolean> {
+    if (locked.current) return false;
+    locked.current = true; number.current++; setBusy(true); setError('');
+    try {
+      await action();
+      try { await refresh(); } catch (cause) { if (mounted.current) setError(`保存しましたが表示を更新できません。${message(cause)}`); }
+      return true;
+    } catch (cause) { if (mounted.current) setError(message(cause)); return false; }
+    finally { locked.current = false; if (mounted.current) setBusy(false); }
+  }
+  const available = machines.filter((m) => !m.paused && !m.revoked_at);
+  return <section className="goal-section claude-requests" aria-labelledby="claude-requests-title" aria-busy={busy}>
+    <div className="section-heading"><h2 id="claude-requests-title">Claude への依頼</h2>
+      <button className="goal-button lime" disabled={busy || loading} onClick={() => {
+        setMachineId(available.length === 1 ? available[0]!.id : ''); setModel(''); setText(''); setError(''); setOpen(true);
+        void refreshMachines(true).catch((cause) => { if (mounted.current) setError(message(cause)); });
+      }}>Claude に頼む</button></div>
+    {error && !open && <p role="alert" className="error-message">{error}</p>}
+    <button className="goal-button" disabled={busy} onClick={() => { setError(''); void refresh().catch((cause) => setError(message(cause))); }}>更新</button>
+    {loading && <p role="status" className="muted">依頼を読み込んでいます…</p>}
+    {!loading && requests.length === 0 && <p className="muted">依頼はまだありません。使うパソコンを選んで、Claude に頼めます。</p>}
+    {teamId && <p className="field-hint">ここに出るのは自分の依頼だけです。依頼と結果のコメントは、グループのメンバー全員に見えます。</p>}
+    <ul className="request-list">{requests.map((request) => <li key={request.id} className="request-card">
+      <div className="request-meta"><strong className={`request-status status-${request.status}`}>{requestStatusLabels[request.status]}</strong>
+        <span>{request.machine_name}</span><span>モデル: {request.model ? requestModelLabels[request.model] : '指定なし'}</span><span>頼んだ人: {request.requested_by}</span>
+        <time dateTime={request.updated_at} title="最後に変わった時刻">{new Date(request.updated_at).toLocaleString('ja-JP')}</time></div>
+      <p className="request-text">{request.text || 'ゴールから次の1手を進める'}</p>
+      {request.result && <details><summary>結果: {[...request.result].slice(0, 120).join('')}{[...request.result].length > 120 ? '…' : ''}</summary><pre>{request.result}</pre></details>}
+      {request.error && <p className="error-message">{request.error}</p>}
+      {request.pending_text !== null && <p className="muted request-text">送った返事: {request.pending_text}</p>}
+      {['waiting', 'done'].includes(request.status) && <ReplyForm request={request} busy={busy} onReply={(reply) => run(() => claudeApi.reply(request.id, reply))} />}
+      {request.status === 'queued' && <button className="goal-button" disabled={busy} onClick={() => { void run(() => claudeApi.cancel(request.id)); }}>依頼を取り消す</button>}
+    </li>)}</ul>
+    {open && <GoalDialog title="Claude に頼む" busy={busy} onClose={() => setOpen(false)}>
+      <form onSubmit={(event) => {
+        event.preventDefault(); if (!isRequestModel(model)) return;
+        void run(() => claudeApi.create(goalId, machineId, text, model, teamId)).then((saved) => { if (saved && mounted.current) setOpen(false); });
+      }}>
+        <label>動かすパソコン<select autoFocus required value={machineId} disabled={busy} onChange={(e) => setMachineId(e.target.value)}>
+          <option value="">選んでください</option>{available.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+        </select></label>
+        {available.length === 0 && <p className="muted">使えるパソコンがありません。「AI の口」でパソコンを足すか、再開してください。</p>}
+        <label>進めるモデル<select required value={model} disabled={busy} aria-describedby="request-model-hint" onChange={(e) => setModel(isRequestModel(e.target.value) ? e.target.value : '')}>
+          <option value="">頼む内容に合わせて選んでください</option>{requestModels.map((m) => <option key={m} value={m}>{requestModelLabels[m]}（{requestModelHints[m]}）</option>)}
+        </select></label>
+        <p id="request-model-hint" className="field-hint">画面なしで動くときはこのモデルで動きます。アプリの中で動くときは、送信を押す前にアプリのモデルをこれに合わせてください。</p>
+        <label>ひとこと<textarea rows={4} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} placeholder="空なら、ゴールの理想と現状から次の1手を進めます" /></label>
+        <p className="field-hint">{[...text].length} / 4000文字。パソコンが依頼を受け取ると動きはじめます。</p>
+        {error && <p role="alert" className="error-message">{error}</p>}
+        <div className="goal-actions dialog-actions"><button type="button" className="goal-button" disabled={busy} onClick={() => setOpen(false)}>やめる</button>
+          <button className="goal-button primary" disabled={busy || !available.some((m) => m.id === machineId) || !isRequestModel(model) || [...text].length > 4000}>{busy ? '送っています…' : '送る'}</button></div>
+      </form>
+    </GoalDialog>}
+  </section>;
+}

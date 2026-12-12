@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "手元の main ウィンドウだけに基本機能を許可します。本番ページへの権限は付与しません。",
+  "local": true,
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

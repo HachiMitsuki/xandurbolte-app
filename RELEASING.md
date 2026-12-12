@@ -1,0 +1,126 @@
+# 配る版の決まり
+
+サンダーボルト（Xandurbolte）を、ほかの人が自分の Cloudflare で動かす（GitHub の写し＝fork から自動で公開する）ときの決まりです。
+相手の写しは、こちらの決まった枝だけを見て新しくなります。どの枝を配るか・版の番号をどう上げるかを決めておかないと、相手に「持ち主が使っている物と違う版」や「確かめていない版」が届きます。
+
+## リポジトリは 2 つ
+
+| リポジトリ | 役目 | 枝と履歴 |
+| --- | --- | --- |
+| 開発用 `HachiMitsuki/xandurbolte`（非公開） | 作る所。PR はすべてここに取り込む。持ち主の本番もここから出す | `main` で開発する |
+| 公開用 `HachiMitsuki/xandurbolte-app`（公開） | 確かめた版を配る所。ほかの人はこれを写す（fork） | 既定の枝は `release`。版ごとに中身を写した 1 コミットを積む |
+
+- 公開用では直接直しをコミットしない・PR を受けない。直しは開発用で行い、下の手順で確かめた版だけを写す。開発用のコミット履歴は公開用に持ち込まない
+- 公開用の `release` は前の版に次の 1 コミットを足し、早送りだけで進める。戻す・書き換え・force push はしない（相手の写しが合わせられなくなるため）
+- 持ち主の本番を `main` 以外の枝（`deploy/…`）から出さない。出すと、`main` と本番が食い違い、配る版に入れ忘れが出る（2026-12-12 に `deploy/grok-ask` を `main` に取り込んでそろえた）
+- 相手は既定の `release` だけを写せばよい。Cloudflare の公開に使う枝（Production branch）も `release` にする（[相手向けの手順](UPDATING.md)）
+
+## 版の番号
+
+- 正本は `package.json` の `version`（形は `大.中.小`、例 `1.2.0`）。画面に出す版も、更新の帯が比べる「最新の版」も、ここから読む
+- どこを上げるか:
+  - 小（`1.0.0` → `1.0.1`）: 直しだけ。相手は帯を押して写しを新しくするだけ
+  - 中（`1.0.0` → `1.1.0`）: 機能を足す。表の更新が「足すだけ」で入るときもここ
+  - 大（`1.0.0` → `2.0.0`）: 相手に手作業が要る変更（Cloudflare の設定を足す・パソコン版を入れ直すなど）。`CHANGELOG.md` に相手がすることを書く
+- 変わったことは `CHANGELOG.md` の上に足す（相手が帯から読む）
+- 出した版には `v1.2.0` の形のタグを付ける（`release` を進めたのと同じコミット）
+
+## 出し方
+
+1. 開発用の `main` で `package.json` の `version` と `CHANGELOG.md` を上げる PR を作り、取り込む
+2. 開発用の `main` から持ち主の本番に出す（`wrangler pages deploy dist --project-name xandurbolte --branch main`）。表の更新は初回の API/MCP 要求で当たる（自動更新を止めている場合は先に手で当てる）。しばらく自分で使って確かめ、そのコミットの SHA を控える
+3. 公開用を新しい作業フォルダに clone し、`.git` 以外を消して、確かめたコミットを `git archive` で展開する。「公開しない物」を除外し、個人情報の検索が 0 件になったら、1 コミットとタグで出す
+
+   初回は GitHub に空の公開リポジトリ `HachiMitsuki/xandurbolte-app` を作る（README・ライセンスなどの初期コミットは作らない）。以下は PowerShell の例。開発用の場所・SHA・作業フォルダ・版の番号を実際の物に合わせる。`v1.2.0` は例で、初回は `v1.0.0`。Git・tar・rg が必要。
+
+   ```powershell
+   $ErrorActionPreference = 'Stop'
+   $PSNativeCommandUseErrorActionPreference = $false # 終了コードは各コマンドの直後に確認
+   Get-Command git, tar, rg -ErrorAction Stop | Out-Null
+   $devRepo = (Resolve-Path -LiteralPath 'D:\work\xandurbolte').Path
+   $verifiedCommit = '<本番で確かめたコミットのSHA>'
+   $publishWork = 'D:\work\publish-v1.2.0' # 毎回、新しい専用フォルダ
+   if (Test-Path -LiteralPath $publishWork) { throw '作業フォルダが既にあります' }
+   New-Item -ItemType Directory -Path $publishWork | Out-Null
+   $publishWork = (Resolve-Path -LiteralPath $publishWork).Path
+   $publicRepo = Join-Path $publishWork 'xandurbolte-app'
+   $archive = Join-Path $publishWork 'release.tar'
+
+   git clone https://github.com/HachiMitsuki/xandurbolte-app.git $publicRepo
+   if ($LASTEXITCODE -ne 0) { throw 'clone に失敗しました' }
+   git -C $publicRepo rev-parse --verify --quiet HEAD
+   if ($LASTEXITCODE -ne 0) {
+       # 初回の空リポジトリにも release を作る
+       git -C $publicRepo symbolic-ref HEAD refs/heads/release
+   } else {
+       git -C $publicRepo switch release
+   }
+   if ($LASTEXITCODE -ne 0) { throw 'release を選べませんでした' }
+   git -C $devRepo archive --format=tar --output=$archive $verifiedCommit
+   if ($LASTEXITCODE -ne 0) { throw '確かめたコミットを展開できませんでした' }
+
+   # 消す先が専用 clone の直下であることを確認し、.git を残す
+   $publicRepo = (Resolve-Path -LiteralPath $publicRepo).Path
+   if ($publicRepo -ne (Join-Path $publishWork 'xandurbolte-app') -or
+       !(Test-Path -LiteralPath (Join-Path $publicRepo '.git') -PathType Container)) {
+       throw '削除先が専用 clone ではありません'
+   }
+   $targets = @(Get-ChildItem -LiteralPath $publicRepo -Force | Where-Object Name -ne '.git')
+   foreach ($item in $targets) {
+       $target = (Resolve-Path -LiteralPath $item.FullName).Path
+       if ([IO.Path]::GetDirectoryName($target) -ne $publicRepo -or
+           ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+           throw '削除先を確認してください'
+       }
+   }
+   foreach ($item in $targets) { Remove-Item -LiteralPath $item.FullName -Recurse -Force }
+   tar -xf $archive -C $publicRepo
+   if ($LASTEXITCODE -ne 0) { throw 'archive の展開に失敗しました' }
+
+   Push-Location -LiteralPath $publicRepo
+   try {
+       Remove-Item -LiteralPath 'public/downloads/Xandurbolte_x64-setup.exe' -Force -ErrorAction Stop
+       # 下の「公開しない物」と同じ条件。ファイル名だけを表示する
+       rg --hidden --no-ignore -l -i 'mitsu[k]ii|desktop-uhs5hu[v]|D:[\\/]clau[d]e|@gmail[.]com' . -g '!.git/**' -g '!**/dist/**' -g '!**/node_modules/**' -g '!**/.wrangler/**'
+       if ($LASTEXITCODE -ne 1) { throw '個人情報が残っているか、検索に失敗しました' }
+       git add --all
+       if ($LASTEXITCODE -ne 0) { throw '追加に失敗しました' }
+       git -c user.name=HachiMitsuki -c user.email=90622998+HachiMitsuki@users.noreply.github.com commit -m "v1.2.0"
+       if ($LASTEXITCODE -ne 0) { throw 'commit に失敗しました' }
+       git tag v1.2.0
+       if ($LASTEXITCODE -ne 0) { throw 'tag に失敗しました' }
+       git push origin release v1.2.0
+       if ($LASTEXITCODE -ne 0) { throw 'push に失敗しました。早送りできない場合も書き換えずに確認します' }
+   } finally {
+       Pop-Location
+   }
+   ```
+
+   初回の push 後は、GitHub の公開用リポジトリの既定の枝が `release` になっていることを確かめてから、相手に写しを作ってもらう。
+
+4. 相手の画面に「新しい版があります」の帯が出る（最新の版の確認結果は 6 時間保存するため、すぐには出ないことがある）
+
+## 公開しない物
+
+| ファイル | 理由・除外を外す条件 |
+| --- | --- |
+| `public/downloads/Xandurbolte_x64-setup.exe` | パソコン版が持ち主のサーバーの住所を中に持っているため。接続先を最初に入れる形（Q-c）ができたら、この除外を外す |
+
+除外するのは公開用へ展開したコピーだけ。開発用のファイルは残す。
+公開する前に、展開した中身で今回置換した個人 PC 名 2 種（大文字・小文字の違いも含む）、個人用の作業パス（区切りが `\`・`/` の両方）、個人の Gmail アドレスを同じ条件で検索し、0 件を確かめる。上の `rg` はその検索で、検索式自身が一致しないよう一部を文字クラスで書いている。`.git`・`dist`・`node_modules`・`.wrangler` は検索から除く。`はちみつき`・`HachiMitsuki` は公開名なので残してよい。
+
+## 表の更新（`migrations/`）の決まり
+
+新しい版の各実行環境で最初の API/MCP 要求時に、未適用の SQL を名前順に当てる。1 本＝1 つの取引で、失敗した本は戻し、次の要求で再試行する。
+wrangler と同じ `d1_migrations` にファイル名で記録するため、手で先に当てても食い違わない。止めるには環境変数 `AUTO_MIGRATE=off`。
+`migrations/` に足したら `npm run migrations:bundle` を実行し、生成した `src/server/migrations-bundle.ts` も含める（build 時も生成する）。
+
+- 出したあとのファイルは書き換えない。直すときは次の番号のファイルを足す
+- 1 回の版では「足すだけ」にする（表・列・索引を足す）。表や列を「消す・名前を変える」ときは 2 回の版に分ける: 1 回目の版でコードがそれを使わなくなり、2 回目の版で消す（新しい版と古い版が少しの間まざって動くため）
+- 番号は今ある最後の続き（`0013_…`）。`0005` は欠番のまま
+
+## 今の状態（2026-12-12）
+
+- 公開用 `HachiMitsuki/xandurbolte-app` を作り、最初の配る版 `1.0.0` を出した（2026-12-12。`release` の枝とタグ `v1.0.0`）
+- 画面に版を出して帯で知らせる仕組みと、表の更新をアプリが自分で当てる仕組みは `1.0.0` に入っている。帯の無い版を配ると、その人には次の版の知らせが届かないため、この 2 つは外さない
+- パソコン版のインストーラーは公開用に入れていない（上の「公開しない物」）。ほかの人は、接続先を最初に入れる形ができるまでブラウザで使う

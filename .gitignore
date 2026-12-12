@@ -1,0 +1,18 @@
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.cache/
+*.tsbuildinfo
+
+# デスクトップアプリの生成物と、同梱する案内ページ
+# gen/android は Android の作り一式（アイコン・署名の設定を直してあるので残す）。
+# 組み立ての生成物は gen/android の中の .gitignore で除いている。
+desktop/src-tauri/target/
+desktop/src-tauri/gen/schemas/
+desktop/src-tauri/gen/android/.kotlin/
+!desktop/dist/
+desktop/dist/*
+!desktop/dist/index.html

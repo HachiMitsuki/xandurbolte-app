@@ -1,0 +1,280 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import type { PublicUser } from '../shared/auth';
+import type { InvitationPeek } from '../shared/teams';
+import { ApiError, authRequest, invitationApi, keyApi, teamApi, updateApi } from './api';
+import { GoalScreen } from './GoalScreen';
+import { TodayScreen } from './TodayScreen';
+import { AiScreen } from './AiScreen';
+import { TeamListScreen } from './TeamListScreen';
+import { TeamGoalScreen } from './TeamGoalScreen';
+import { TeamChatScreen } from './TeamChatScreen';
+import { TeamMinutesScreen } from './TeamMinutesScreen';
+import { TeamSettingsScreen } from './TeamSettingsScreen';
+import { JoinScreen } from './JoinScreen';
+import { useTodayTodos } from './useTodayTodos';
+import { useTeams } from './useTeams';
+import { isDesktopApp } from './desktop-app';
+import { SetupDialog } from './SetupDialog';
+import { UpdateBanner } from './UpdateBanner';
+import { appVersion, appVersionText, updateRepoUrl, updateUpstream } from './build-info';
+import { checkForUpdate } from './update-check';
+import { readDismissedVersion, saveDismissedVersion, shouldShowBanner } from './update-view';
+import { readSetup, saveSetup, setupStorage, shouldCheckSetup, shouldOfferSetup } from './setup-view';
+import { mobileLabel, sectionFromHash, sectionIcons, sectionPaths, sections, type Section } from './nav-view';
+import { invalidInvitationText, invitationPeekText, parseTeamHash, teamHash, teamListHash, validTeamText, type TeamRoute } from './team-view';
+
+function Logo() {
+  return <div className="logo"><span className="logo-mark" aria-hidden="true">X</span><span>Xandurbolte</span></div>;
+}
+
+const errorMessage = (error: unknown) => error instanceof ApiError ? error.message : '処理に失敗しました。もう一度お試しください。';
+/** ログインしていない人が招待リンクを開いたときの、招待の中身。 */
+type InviteState = { token: string; peek: InvitationPeek | null; invalid: boolean };
+
+export function App() {
+  const [user, setUser] = useState<PublicUser | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [section, setSection] = useState<Section>(() => sectionFromHash(window.location.hash));
+  const [route, setRoute] = useState<TeamRoute | null>(() => parseTeamHash(window.location.hash));
+  const [invite, setInvite] = useState<InviteState | null>(null);
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [latestVersion, setLatestVersion] = useState<string | null>(null);
+  const [dismissedVersion, setDismissedVersion] = useState(() => readDismissedVersion(setupStorage()));
+  const updateCheck = useRef<Promise<string | null> | null>(null);
+  const [updatePermission, setUpdatePermission] = useState<{ userId: string; allowed: boolean } | null>(null);
+  const userId = user?.id;
+  const loggedIn = user !== null;
+  const today = useTodayTodos(user?.id);
+  const teams = useTeams(user?.id);
+  const inviteToken = route?.kind === 'join' ? route.token : null;
+  // 招待付きで登録できるのは、招待が今も使えるときだけ。使えなければ今までどおりの登録になる。
+  const usableInvite = invite && invite.token === inviteToken && invite.peek ? invite : null;
+
+  useEffect(() => {
+    const changed = () => {
+      if (!window.location.hash || window.location.hash === '#') window.location.replace('#/today');
+      setSection(sectionFromHash(window.location.hash));
+      setRoute(parseTeamHash(window.location.hash));
+    };
+    changed();
+    window.addEventListener('hashchange', changed);
+    return () => window.removeEventListener('hashchange', changed);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void authRequest('me').then((data) => {
+      if (active) setUser(data?.user ?? null);
+    }).catch((cause: unknown) => {
+      if (active && !(cause instanceof ApiError && cause.status === 401)) setError(errorMessage(cause));
+    }).finally(() => { if (active) setChecking(false); });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!loggedIn) return;
+    let active = true;
+    // この App では一度だけ。StrictMode や再ログインでも同じ確認結果を使う。
+    updateCheck.current ??= checkForUpdate(updateUpstream, setupStorage());
+    void updateCheck.current.then((latest) => { if (active) setLatestVersion(latest); });
+    return () => { active = false; };
+  }, [loggedIn]);
+
+  useEffect(() => {
+    setUpdatePermission(null);
+    if (!userId) return;
+    let active = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15_000);
+    // StrictMode の最初の後片付けが済んでから、一度だけ読む。
+    void Promise.resolve().then(async () => {
+      if (!active) return;
+      try {
+        const status = await updateApi.status(controller.signal);
+        if (active) setUpdatePermission({ userId, allowed: status.can_update === true });
+      } catch { /* 読めなければ、これまでどおり GitHub を開く帯にする。 */ }
+      finally { clearTimeout(timeout); }
+    });
+    return () => { active = false; clearTimeout(timeout); controller.abort(); };
+  }, [userId]);
+
+  // ログインしていない人が招待リンクを開いたら、ログイン画面に招待の案内を出す（ログイン不要の peek）。
+  useEffect(() => {
+    if (checking || user || !inviteToken) return;
+    let active = true;
+    setInvite({ token: inviteToken, peek: null, invalid: false });
+    void invitationApi.peek(inviteToken).then((peek) => { if (active) setInvite({ token: inviteToken, peek, invalid: false }); })
+      .catch((cause: unknown) => {
+        if (!active) return;
+        if (cause instanceof ApiError && cause.status === 404) setInvite({ token: inviteToken, peek: null, invalid: true });
+        else { setInvite(null); setError(errorMessage(cause)); }
+      });
+    return () => { active = false; };
+  }, [checking, user, inviteToken]);
+
+  // 初めて開いたとき（この端末に「済み・あとで」の記憶が無く、鍵が 1 本も無い）だけ、Claude とつなぐ流れを出す。
+  // 鍵の一覧は開いたときに 1 回だけ読む。自動の読み直しはしない。招待から参加している途中は邪魔しない。
+  const joining = route?.kind === 'join';
+  useEffect(() => {
+    if (!user || !shouldCheckSetup(readSetup(setupStorage(), user.id), joining)) return;
+    let active = true;
+    void keyApi.list().then(({ keys }) => {
+      if (!active) return;
+      if (shouldOfferSetup(keys.length)) setSetupOpen(true);
+      else saveSetup(setupStorage(), user.id, 'connected');
+    }).catch(() => { /* 読めなかったときは流れを出さず、次に開いたときにもう一度確かめる */ });
+    return () => { active = false; };
+  }, [user, joining]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    setError('');
+    const form = event.currentTarget;
+    if (!form.checkValidity()) {
+      setError('メールアドレスと10〜200文字のパスワードを入力してください。');
+      return;
+    }
+    const joining = mode === 'register' && usableInvite;
+    if (joining && !validTeamText(displayName)) {
+      setError('グループでの表示名を、前後の空白を除いて1〜64文字で入力してください。');
+      return;
+    }
+    setBusy(true);
+    try {
+      const data = await authRequest(mode, joining
+        ? { email: email.trim(), password, invite: joining.token, display_name: displayName }
+        : { email: email.trim(), password });
+      setPassword('');
+      if (joining) {
+        // 招待付きの登録で入ったグループへ。返事にグループの ID が無いので、入ったばかりの一覧から名前で選ぶ。
+        const joined = await teamApi.list().then(({ teams: list }) => list.find((team) => team.name === joining.peek?.team.name) ?? list[0]).catch(() => undefined);
+        window.location.replace(joined ? teamHash(joined.id) : teamListHash);
+      } else if (!usableInvite) {
+        setSection('今日のToDo');
+        window.location.hash = '/today';
+      }
+      // 招待のある状態でログインしたときは、住所（#/join/…）のまま参加の画面へ進む。
+      setUser(data?.user ?? null);
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setBusy(false); }
+  }
+
+  async function logout() {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await authRequest('logout');
+      setUser(null);
+      setSetupOpen(false);
+      setPassword('');
+      setMode('login');
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setBusy(false); }
+  }
+
+  if (checking) return <main className="loading" role="status"><Logo /><p>ログイン情報を確認しています…</p></main>;
+
+  if (!user) return (
+    <main className="auth-page">
+      <section className="auth-card" aria-labelledby="auth-title">
+        <Logo />
+        <p className="eyebrow">理想に向かう、今日の一歩。</p>
+        <h1 id="auth-title">{mode === 'login' ? 'ログイン' : 'アカウントを登録'}</h1>
+        <p className="auth-description">{mode === 'login' ? 'あなたのゴールへ。' : 'メールアドレスとパスワードで始めましょう。'}</p>
+        {inviteToken && invite?.token === inviteToken && <div className="invite-notice" role="status">
+          {invite.peek ? <><p>{invitationPeekText(invite.peek)}</p><p className="muted">{mode === 'login' ? 'ログインすると、参加の画面へ進みます。はじめての方は下の「登録する」から。' : '登録すると、そのままこのグループに入ります。'}</p></>
+            : invite.invalid ? <p>{invalidInvitationText}</p> : <p className="muted">招待を確かめています…</p>}
+        </div>}
+        <form onSubmit={submit} noValidate aria-busy={busy}>
+          <label htmlFor="email">メールアドレス</label>
+          <input id="email" name="email" type="email" inputMode="email" autoComplete="email"
+            placeholder="you@example.com" required maxLength={254} value={email}
+            onChange={(event) => setEmail(event.target.value)} disabled={busy} />
+          <label htmlFor="password">パスワード</label>
+          <input id="password" name="password" type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+            minLength={10} maxLength={200} required value={password} aria-describedby="password-hint"
+            onChange={(event) => setPassword(event.target.value)} disabled={busy} />
+          <p className="field-hint" id="password-hint">10〜200文字で入力してください。</p>
+          {mode === 'register' && usableInvite && <>
+            <label htmlFor="invite-display-name">グループでの表示名</label>
+            <input id="invite-display-name" name="display_name" autoComplete="nickname" required value={displayName}
+              aria-describedby="invite-display-name-hint" onChange={(event) => setDisplayName(event.target.value)} disabled={busy} />
+            <p className="field-hint" id="invite-display-name-hint">1〜64文字。グループのメンバーに見えます。</p>
+          </>}
+          {error && <p className="error-message" role="alert">{error}</p>}
+          <button className="primary-button" type="submit" disabled={busy}>
+            {busy ? '処理しています…' : mode === 'login' ? 'ログイン' : '登録してはじめる'}
+          </button>
+        </form>
+        <button className="switch-button" type="button" disabled={busy} onClick={() => {
+          setMode(mode === 'login' ? 'register' : 'login'); setError(''); setPassword('');
+        }}>{mode === 'login' ? 'はじめての方は登録する' : '登録済みの方はログイン'}</button>
+      </section>
+      <p className="auth-footer">Xandurbolte · あなたのためのワークスペース</p>
+    </main>
+  );
+
+  return (
+    <div className="workspace">
+      <a className="skip-link" href="#main" onClick={(event) => { event.preventDefault(); document.getElementById('main')?.focus(); }}>本文へ移動</a>
+      <aside className="sidebar" aria-label="ワークスペース">
+        <Logo />
+        <p className="sidebar-caption">マイワークスペース</p>
+        <nav aria-label="メインメニュー">
+          {sections.map((item) => <button key={item} type="button"
+            className={`nav-button ${section === item ? 'active' : ''}`} aria-current={section === item ? 'page' : undefined}
+            onClick={() => { setSection(item); window.location.hash = sectionPaths[item]; }}>
+            <span className="nav-icon" aria-hidden="true">{sectionIcons[item]}</span>
+            <span className="nav-label-desktop">{item}</span>
+            <span className="nav-label-mobile">{mobileLabel(item)}</span>
+            {item === '今日のToDo' && !today.loading && !today.error && <span className="nav-count" aria-label={`未完了 ${today.todos.filter((row) => !row.completed_at).length}件`}>{today.todos.filter((row) => !row.completed_at).length}</span>}
+          </button>)}
+        </nav>
+        {!isDesktopApp() && <div className="desktop-download">
+          <a className="desktop-download-link" href="/downloads/Xandurbolte_x64-setup.exe" download
+            aria-describedby="desktop-download-hint">⬇ パソコン版をダウンロード</a>
+          <small id="desktop-download-hint">Windows 用・約 2MB。警告が出たら「保持する」→「詳細情報」→「実行」</small>
+        </div>}
+        <div className="account">
+          <span className="account-label">ログイン中</span>
+          <span className="account-email">{user.email}</span>
+          <button type="button" className="logout-button" onClick={logout} disabled={busy}>{busy ? '処理しています…' : 'ログアウト'}</button>
+          <small className="app-version">{appVersionText}</small>
+        </div>
+      </aside>
+      {setupOpen && <SetupDialog
+        onConnected={() => saveSetup(setupStorage(), user.id, 'connected')}
+        onLater={() => { saveSetup(setupStorage(), user.id, 'later'); setSetupOpen(false); }}
+        onClose={() => setSetupOpen(false)} />}
+      <main className={`main-content ${section === 'ゴール' || (section === 'グループ' && route?.kind === 'team') ? 'goals-main' : ''}`} id="main" tabIndex={-1}>
+        {latestVersion && shouldShowBanner(appVersion, latestVersion, dismissedVersion) && <UpdateBanner
+          key={user.id} canUpdate={updatePermission?.userId === user.id && updatePermission.allowed}
+          current={appVersion} latest={latestVersion} upstream={updateUpstream} repoUrl={updateRepoUrl}
+          onLater={() => { saveDismissedVersion(setupStorage(), latestVersion); setDismissedVersion(latestVersion); }} />}
+        {section === '設定' && <header className="page-header"><p className="eyebrow">マイワークスペース</p><h1>{section}</h1></header>}
+        {error && <p className="error-message" role="alert">{error}</p>}
+        {section === '今日のToDo' ? <TodayScreen today={today} teams={teams.teams} /> : section === 'ゴール' ? <GoalScreen user={user} today={today} teams={teams.teams} />
+          : section === 'グループ' ? (route?.kind === 'team' ? <TeamGoalScreen key={route.teamId} user={user} teamId={route.teamId} goalId={route.goalId} teams={teams} today={today} />
+            : route?.kind === 'chat' ? <TeamChatScreen key={route.teamId} user={user} teamId={route.teamId} teams={teams} />
+            : route?.kind === 'minutes' ? <TeamMinutesScreen key={route.teamId} userId={user.id} teamId={route.teamId} minutesId={route.minutesId} teams={teams} />
+            : route?.kind === 'settings' ? <TeamSettingsScreen key={route.teamId} user={user} teamId={route.teamId} teams={teams} />
+              : route?.kind === 'join' ? <JoinScreen key={route.token} token={route.token} teams={teams} />
+                : <TeamListScreen teams={teams} />)
+          : section === 'AI の口' ? <AiScreen /> : <section className="empty-state" aria-labelledby="preparing-title">
+          <span className="empty-mark" aria-hidden="true">X</span>
+          <p className="status-label">準備中</p>
+          <h2 id="preparing-title">{section}を、ここから。</h2>
+          <p>この機能は準備中です。<br />あなたの理想に向かう場所を、少しずつ整えています。</p>
+        </section>}
+      </main>
+    </div>
+  );
+}

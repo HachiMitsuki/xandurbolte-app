@@ -1,0 +1,44 @@
+{
+  "name": "xandurbolte",
+  "version": "1.0.0",
+  "description": "Addness と同じ機能の自作アプリ（v1 は自分用・Cloudflare）",
+  "scripts": {
+    "dev": "vite",
+    "build": "node scripts/bundle-migrations.mjs && tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json && vite build --configLoader runner",
+    "migrations:bundle": "node scripts/bundle-migrations.mjs",
+    "test": "vitest run",
+    "bench:d1": "vitest run --config vitest.bench.config.cjs --configLoader native --no-cache --no-fsModuleCache",
+    "preview:pages": "wrangler pages dev dist",
+    "db:migrate:local": "wrangler d1 migrations apply xandurbolte --local",
+    "db:migrate:remote": "wrangler d1 migrations apply xandurbolte --remote"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HachiMitsuki/xandurbolte-app.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "SEE LICENSE IN LICENSE.md",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/HachiMitsuki/xandurbolte-app/issues"
+  },
+  "homepage": "https://github.com/HachiMitsuki/xandurbolte-app#readme",
+  "dependencies": {
+    "hono": "^4.13.16",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261102.1",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.5",
+    "vitest": "^5.0.5",
+    "wrangler": "^4.156.1"
+  }
+}

@@ -1,0 +1,60 @@
+import { Hono } from 'hono';
+import type { AppEnv } from './app';
+import { isObject, validText } from './goal-validation';
+import { createClaudeRequest, findRequest, registerMachine, replyClaudeRequest, RequestFailure, requestModelRequiredMessage } from './claude-service';
+import { isRequestModel } from '../shared/claude-requests';
+import { dailyLimitMessage, logUnexpectedError } from './database-errors';
+
+export function createClaudeRoutes(now: () => Date) {
+  const app = new Hono<AppEnv>();
+  app.onError((error, c) => {
+    if (error instanceof RequestFailure) return c.json({ error: error.message }, error.status);
+    logUnexpectedError(error);
+    const limit = dailyLimitMessage(error);
+    return c.json({ error: limit ?? '処理に失敗しました。もう一度お試しください。' }, limit ? 503 : 500);
+  });
+  app.get('/machines', async (c) => c.json({ machines: await c.get('stores').machines.listActive(c.get('goalUser')!.id) }));
+  app.post('/machines', async (c) => {
+    const data: unknown = await c.req.json().catch(() => null);
+    if (!isObject(data) || Object.keys(data).some((k) => k !== 'name') || typeof data.name !== 'string' || !validText(data.name.trim(), 1, 64)) {
+      return c.json({ error: 'パソコンの名前を1〜64文字で入力してください。' }, 400);
+    }
+    return c.json(await registerMachine(c.get('stores'), c.get('goalUser')!.id, data.name, now().toISOString()), 201);
+  });
+  app.patch('/machines/:id', async (c) => {
+    const data: unknown = await c.req.json().catch(() => null);
+    if (!isObject(data) || Object.keys(data).some((k) => k !== 'paused') || typeof data.paused !== 'boolean') return c.json({ error: '止めるか再開するかを指定してください。' }, 400);
+    const saved = await c.get('stores').machines.pause(c.get('goalUser')!.id, c.req.param('id'), data.paused ? 1 : 0);
+    return saved ? c.body(null, 204) : c.json({ error: 'パソコンが見つかりません。' }, 404);
+  });
+  app.delete('/machines/:id', async (c) => {
+    const saved = await c.get('stores').machines.revoke(c.get('goalUser')!.id, c.req.param('id'), now().toISOString());
+    return saved ? c.body(null, 204) : c.json({ error: 'パソコンが見つかりません。' }, 404);
+  });
+  app.get('/goals/:id/claude-requests', async (c) => {
+    const stores = c.get('stores'), userId = c.get('goalUser')!.id, id = c.req.param('id');
+    if (!await stores.goals.findVisible(userId, id)) return c.json({ error: 'ゴールが見つかりません。' }, 404);
+    return c.json({ requests: await stores.claudeRequests.listVisible(userId, id) });
+  });
+  app.post('/goals/:id/claude-requests', async (c) => {
+    const data: unknown = await c.req.json().catch(() => null);
+    if (!isObject(data) || Object.keys(data).some((k) => !['machine_id', 'text', 'model'].includes(k))
+      || !validText(data.machine_id, 1, 200) || !validText(data.text, 0, 4000)) return c.json({ error: 'パソコンと4000文字以内の本文を指定してください。' }, 400);
+    if (!isRequestModel(data.model)) return c.json({ error: requestModelRequiredMessage }, 400);
+    // 個人の窓口なので、グループのゴールは自分が作った物でも見つからない扱い（グループは /api/teams/:id/goals/:goalId/claude-requests）。
+    const request = await createClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('id'), data.machine_id, data.text, data.model, '本人', now().toISOString(), null, null);
+    return c.json({ request }, 201);
+  });
+  app.post('/claude-requests/:id/reply', async (c) => {
+    const data: unknown = await c.req.json().catch(() => null);
+    if (!isObject(data) || Object.keys(data).some((k) => k !== 'text') || !validText(data.text, 0, 4000)) return c.json({ error: '返事は4000文字以内で入力してください。' }, 400);
+    return c.json({ request: await replyClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('id'), data.text, '本人', now().toISOString(), null) });
+  });
+  app.post('/claude-requests/:id/cancel', async (c) => {
+    const stores = c.get('stores'), userId = c.get('goalUser')!.id, id = c.req.param('id');
+    await findRequest(stores, userId, id);
+    return await stores.claudeRequests.cancel(userId, id, now().toISOString()) ? c.body(null, 204)
+      : c.json({ error: '待ちの依頼だけ取り消せます。' }, 400);
+  });
+  return app;
+}

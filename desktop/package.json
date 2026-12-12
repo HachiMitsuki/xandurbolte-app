@@ -1,0 +1,19 @@
+{
+  "name": "xandurbolte-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Xandurbolte の Windows と Android のアプリ",
+  "scripts": {
+    "tauri": "tauri",
+    "build": "tauri build",
+    "dev": "tauri dev",
+    "icon": "tauri icon src-tauri/icons/source.svg",
+    "android:init": "tauri android init",
+    "android:dev": "tauri android dev",
+    "android:build": "tauri android build --apk --target aarch64",
+    "android:bundle": "tauri android build --aab --target aarch64 armv7 x86_64"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

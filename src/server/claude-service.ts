@@ -1,0 +1,112 @@
+import type { PublicUser } from '../shared/auth';
+import { requestModelGuide, requestModelLabels, type ClaudeRequest, type FinishRequest, type Machine, type RequestModel } from '../shared/claude-requests';
+import type { GoalComment } from '../shared/goals';
+import type { Stores } from './stores/types';
+import { isObject, validText } from './goal-validation';
+import { hashApiKey } from './keys';
+import { canWrite, findGoalAccess, viewerOnlyMessage } from './goal-access';
+
+export class RequestFailure extends Error {
+  constructor(message: string, readonly status: 400 | 403 | 404) { super(message); }
+}
+export async function registerMachine(stores: Stores, userId: string, name: string, now: string) {
+  const secret = 'xbm_' + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const machine: Machine = { id: crypto.randomUUID(), name: name.trim(), created_at: now, last_seen_at: null, paused: 0, revoked_at: null };
+  const created = await stores.machines.create({ ...machine, user_id: userId, key_hash: await hashApiKey(secret) });
+  if (!created) throw new RequestFailure('この名前は使われています。別の名前を付けてください。', 400);
+  return { machine, secret };
+}
+const missing = () => new RequestFailure('ゴール・パソコン・依頼が見つかりません。', 404);
+export const defaultRequestText = 'このゴールの理想と現状の差から、次の 1 手を進めてください。';
+export const requestInstructions = 'Xandurbolte の道具（mcp__xandurbolte__*）でこのゴールを読み、決まりの文（CLAUDE.md）のとおりに進めてください。この会話は、Claude デスクトップアプリの中で動くことも、画面なしで動いてあとでアプリに取り込まれることもあります。本人の判断や『はい』が要るところでは、聞くたびに、今の会話に判断シートの道具（アプリの内蔵ブラウザ mcp__Claude_Browser__* と質問カード AskUserQuestion）があるかを確かめてください。道具があるときは、判断シート（/sheet）で聞いてください。前の返事に文で書いた質問の答えがまだ無いまま続きが来たときも、判断シートで出し直してください。道具が本当に無いときだけ、その手前で止まり、最後の返事に質問と選択肢を書いて、最後の行に【返事待ち】とだけ書いてください。返事はこの依頼への返事として届きます。終わったら、やったこと・確かめたこと・残りを最後の返事に日本語で短く書いてください。';
+export const goalCondition = '完了の条件: 頼まれたこと（返事が届いたときはその続き）をやり終えて、最後の返事にやったこと・確かめたこと・残りを日本語で短く書いた。または、本人の判断や『はい』が要るところで止まり（判断シートの道具がある会話では判断シートで聞き、道具が無い会話では最後の返事に質問と選択肢を書いて）、最後の行に【返事待ち】とだけ書いた。どちらかになったら、この条件は満たされています。';
+// AI が model を入れずに依頼しようとしたときに返す文。依頼は入れず、決めてもう一度入れてもらう。
+export const requestModelMissingMessage = `依頼は入れていません。頼む内容から、進める Claude のモデルを model に sonnet・opus・fable のどれかで決めて、もう一度入れてください。目安: ${requestModelGuide}。`;
+// 画面から model なしで送られたとき（古い画面のままのときなど）の文。
+export const requestModelRequiredMessage = `進めるモデル（Sonnet・Opus・Fable）を選んでください。目安: ${requestModelGuide}。`;
+const goalConditionLimit = 4000;
+/** グループのゴールなら、依頼文に「グループ『名前』のゴール」と分かる1行を足す（グループの道具に渡せるようIDも書く）。 */
+export const teamPromptLine = (team: { id: string; name: string }) => `グループ『${team.name}』のゴール（グループ ID: ${team.id}）\n`;
+export function buildRequestPrompt(request: ClaudeRequest, machineName: string, goalTitle: string, team: { id: string; name: string } | null = null): string {
+  const isReply = request.pending_text !== null;
+  const modelLine = request.model ? `使うモデル: ${requestModelLabels[request.model]}\n` : '';
+  const prefix = isReply ? '[Xandurbolte からの返事] '
+    : `頼んだ人: ${request.requested_by}\nパソコン名: ${machineName}\n${modelLine}ゴール名: ${goalTitle}\nゴール ID: ${request.goal_id}\n${team ? teamPromptLine(team) : ''}頼まれたこと: `;
+  const suffix = isReply ? `\n\n${goalCondition}` : `\n\n${requestInstructions}\n\n${goalCondition}`;
+  let text = request.pending_text ?? (request.text || defaultRequestText);
+  const textLimit = goalConditionLimit - prefix.length - suffix.length;
+  if (text.length > textLimit) {
+    const truncationMarker = `…（長いので途中で切りました。全文は list_claude_requests で依頼 ID ${request.id} を読んでください）`;
+    const remaining = textLimit - truncationMarker.length;
+    if (remaining < 0) throw new RangeError('Fixed goal condition fields exceed the length limit.');
+    let shortened = '';
+    for (const character of text) {
+      if (shortened.length + character.length > remaining) break;
+      shortened += character;
+    }
+    text = shortened + truncationMarker;
+  }
+  return `/goal ${prefix}${text}${suffix}`;
+}
+export function commentText(text: string): string {
+  const trimmed = text.trim();
+  const suffix = '…（続きは依頼の欄）';
+  return [...trimmed].length > 4000 ? [...trimmed].slice(0, 4000 - [...suffix].length).join('') + suffix : trimmed;
+}
+export function requestComment(user: PublicUser, goalId: string, text: string, now: string, source: string | null): GoalComment {
+  return { id: crypto.randomUUID(), goal_id: goalId, user_id: user.id, email: user.email,
+    text: commentText(text), created_at: now, deleted_at: null, ai_name: source };
+}
+export async function findRequest(stores: Stores, userId: string, id: string) {
+  const request = await stores.claudeRequests.findVisible(userId, id);
+  if (!request) throw missing();
+  return request;
+}
+async function usableMachine(stores: Stores, userId: string, id: string) {
+  const machine = await stores.machines.find(userId, id);
+  if (!machine) throw missing();
+  if (machine.revoked_at !== null || machine.paused) throw new RequestFailure('このパソコンは止めているか、外されています。', 400);
+  return machine;
+}
+// 依頼できるのは、自分の個人のゴールと、書ける人以上のグループのゴール。使えるのは自分のパソコンだけ。
+// 依頼と結果は頼んだ本人にだけ見える（依頼のコメントはゴールのコメントなので、グループならメンバー全員に見える）。
+// scope は窓口の範囲。null は個人のゴールだけ（/api/goals/:id/…）、文字列はそのグループのゴールだけ、省略は両方（MCP）。
+export async function createClaudeRequest(stores: Stores, user: PublicUser, goalId: string, machineId: string, text: string, model: RequestModel, requestedBy: string, now: string, source: string | null, scope?: string | null) {
+  const access = await findGoalAccess(stores, user.id, goalId);
+  if (!access || (scope === null && access.kind !== 'personal')
+    || (typeof scope === 'string' && (access.kind !== 'team' || access.membership.team_id !== scope))) throw missing();
+  if (!canWrite(access)) throw new RequestFailure(viewerOnlyMessage, 403);
+  const machine = await usableMachine(stores, user.id, machineId);
+  const request: ClaudeRequest = { id: crypto.randomUUID(), user_id: user.id, goal_id: goalId, machine_id: machine.id,
+    text, model, requested_by: requestedBy, status: 'queued', pending_text: null, claude_session_id: null, result: null, error: null,
+    created_at: now, updated_at: now, started_at: null, finished_at: null };
+  const comment = requestComment(user, goalId, `依頼（${requestedBy} → ${machine.name}・${requestModelLabels[model]}）: ${text || defaultRequestText}`, now, source);
+  if (!await stores.claudeRequests.create(request, comment)) throw new RequestFailure('依頼を作れませんでした。ゴールとパソコンを確認してください。', 400);
+  return request;
+}
+export async function replyClaudeRequest(stores: Stores, user: PublicUser, id: string, text: string, requestedBy: string, now: string, source: string | null) {
+  const request = await findRequest(stores, user.id, id);
+  await usableMachine(stores, user.id, request.machine_id);
+  const comment = requestComment(user, request.goal_id, `返事（${requestedBy}）: ${text}`, now, source);
+  if (!await stores.claudeRequests.reply(user.id, id, text, comment)) {
+    // 保管庫の条件付きの書き込みが書ける人以上を確かめる。断られたときだけ、見るだけの人になったせいかを調べて文を分ける。
+    const access = await findGoalAccess(stores, user.id, request.goal_id);
+    if (access && !canWrite(access)) throw new RequestFailure(viewerOnlyMessage, 403);
+    throw new RequestFailure('返事待ちか、終わった依頼に返事を送ってください。', 400);
+  }
+  return findRequest(stores, user.id, id);
+}
+export function readFinish(value: unknown): FinishRequest | null {
+  if (!isObject(value) || Object.keys(value).some((k) => !['status', 'result', 'claude_session_id', 'error'].includes(k))
+    || !['done', 'waiting', 'failed'].includes(value.status as string) || !validText(value.result, 0, 20000)
+    || (value.error !== undefined && value.error !== null && !validText(value.error, 0, 4000))
+    || (value.claude_session_id !== undefined && value.claude_session_id !== null
+      && (typeof value.claude_session_id !== 'string' || !/^[a-zA-Z0-9_-]{1,200}$/.test(value.claude_session_id)))) return null;
+  const status = value.status as FinishRequest['status'];
+  const session = value.claude_session_id as string | null | undefined ?? null;
+  if (status !== 'failed' && !session) return null;
+  const waiting = value.result.trimEnd().split(/\r?\n/).at(-1)?.trim() === '【返事待ち】';
+  return { status: status === 'done' && waiting ? 'waiting' : status, result: value.result,
+    claude_session_id: session, error: value.error as string | null | undefined ?? null };
+}

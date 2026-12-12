@@ -1,0 +1,149 @@
+import type { AuthResponse } from '../shared/auth';
+import type { Goal, GoalSummary, GoalPatch, GoalComment } from '../shared/goals';
+import type { TodayTodo } from '../shared/today';
+import type { ApiKey, CreatedApiKey } from '../shared/keys';
+import type { Machine, CreatedMachine, ClaudeRequest, ClaudeRequestView, RequestModel } from '../shared/claude-requests';
+import type { CreatedTeamInvitation, InvitationPeek, InvitationRole, TeamComment, TeamGoal, TeamGoalPatch, TeamInvitation, TeamListItem, TeamMember, TeamRole,
+  TeamMessage, TeamMessagePage, TeamMinutes, TeamMinutesPage, TeamMinutesPatch, TranscribeResult } from '../shared/teams';
+
+export class ApiError extends Error {
+  /** data は失敗の返事の中身（議事録の 409 なら今の中身 minutes が入る）。 */
+  constructor(message: string, public readonly status: number, public readonly data: unknown = null) { super(message); }
+}
+
+async function goalRequest<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`/api/${path}`, {
+      method, credentials: 'same-origin', cache: 'no-store',
+      ...(signal ? { signal } : {}),
+      ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    });
+  } catch { throw new ApiError('通信できませんでした。接続を確認して、もう一度お試しください。', 0); }
+  if (response.status === 204) return undefined as T;
+  const data = await response.json().catch(() => null) as { error?: string } | null;
+  if (!response.ok) throw new ApiError(data?.error ?? '処理に失敗しました。もう一度お試しください。', response.status, data);
+  if (!data) throw new ApiError('データを読み取れませんでした。もう一度お試しください。', response.status);
+  return data as T;
+}
+
+export const updateApi = {
+  status: (signal?: AbortSignal) => goalRequest<{ version: string; can_update: boolean }>('update/status', 'GET', undefined, signal),
+  apply: (signal?: AbortSignal) => goalRequest<{ result: 'started' | 'already' }>('update/apply', 'POST', {}, signal),
+};
+
+const goalPath = (id: string) => `goals/${encodeURIComponent(id)}`;
+const teamPath = (id: string) => `teams/${encodeURIComponent(id)}`;
+const teamGoalPath = (teamId: string, goalId: string) => `${teamPath(teamId)}/goals/${encodeURIComponent(goalId)}`;
+/** グループのゴールの依頼はグループの窓口から。返事・取り消しは個人と同じ窓口。 */
+const requestsPath = (goalId: string, teamId?: string | null) => `${teamId ? teamGoalPath(teamId, goalId) : goalPath(goalId)}/claude-requests`;
+export const machineApi = {
+  list: () => goalRequest<{ machines: Machine[] }>('machines'),
+  create: (name: string) => goalRequest<CreatedMachine>('machines', 'POST', { name }),
+  pause: (id: string, paused: boolean) => goalRequest<void>(`machines/${encodeURIComponent(id)}`, 'PATCH', { paused }),
+  revoke: (id: string) => goalRequest<void>(`machines/${encodeURIComponent(id)}`, 'DELETE'),
+};
+export const claudeApi = {
+  list: (goalId: string, teamId?: string | null) => goalRequest<{ requests: ClaudeRequestView[] }>(requestsPath(goalId, teamId)),
+  create: (goalId: string, machine_id: string, text: string, model: RequestModel, teamId?: string | null) => goalRequest<{ request: ClaudeRequest }>(requestsPath(goalId, teamId), 'POST', { machine_id, text, model }),
+  reply: (id: string, text: string) => goalRequest<{ request: ClaudeRequest }>(`claude-requests/${encodeURIComponent(id)}/reply`, 'POST', { text }),
+  cancel: (id: string) => goalRequest<void>(`claude-requests/${encodeURIComponent(id)}/cancel`, 'POST', {}),
+};
+export const keyApi = {
+  list: () => goalRequest<{ keys: ApiKey[] }>('keys'),
+  create: (name: string) => goalRequest<CreatedApiKey>('keys', 'POST', { name }),
+  revoke: (id: string) => goalRequest<void>(`keys/${encodeURIComponent(id)}`, 'DELETE'),
+};
+export const todayApi = {
+  list: () => goalRequest<{ todos: TodayTodo[] }>('today'),
+  add: (goal_id: string) => goalRequest<{ todo: TodayTodo }>('today', 'POST', { goal_id }),
+  remove: (goalId: string) => goalRequest<void>(`today/${encodeURIComponent(goalId)}`, 'DELETE'),
+  move: (goal_id: string, index: number) => goalRequest<{ todos: TodayTodo[] }>('today/move', 'POST', { goal_id, index }),
+};
+
+export const goalApi = {
+  list: () => goalRequest<{ goals: GoalSummary[] }>('goals'),
+  get: (id: string) => goalRequest<{ goal: Goal }>(goalPath(id)),
+  create: (parent_id: string | null, title: string) => goalRequest<{ goal: Goal }>('goals', 'POST', { parent_id, title }),
+  patch: (id: string, patch: GoalPatch) => goalRequest<{ goal: Goal }>(goalPath(id), 'PATCH', patch),
+  move: (id: string, parent_id: string | null, index: number) => goalRequest<{ goal: Goal }>(`${goalPath(id)}/move`, 'POST', { parent_id, index }),
+  remove: (id: string) => goalRequest<void>(goalPath(id), 'DELETE'),
+  comments: (id: string) => goalRequest<{ comments: GoalComment[] }>(`${goalPath(id)}/comments`),
+  comment: (id: string, text: string) => goalRequest<{ comment: GoalComment }>(`${goalPath(id)}/comments`, 'POST', { text }),
+  removeComment: (id: string) => goalRequest<void>(`comments/${encodeURIComponent(id)}`, 'DELETE'),
+  /** 自分の個人のゴールを、子孫ごとグループへ移す。戻す窓口は無い。 */
+  moveToTeam: (id: string, team_id: string, parent_id: string | null) => goalRequest<{ goal: TeamGoal }>(`${goalPath(id)}/move-to-team`, 'POST', { team_id, parent_id }),
+};
+
+export const teamApi = {
+  list: () => goalRequest<{ teams: TeamListItem[] }>('teams'),
+  create: (name: string, display_name: string) => goalRequest<{ team: TeamListItem }>('teams', 'POST', { name, display_name }),
+  rename: (id: string, name: string) => goalRequest<{ team: TeamListItem }>(teamPath(id), 'PATCH', { name }),
+  remove: (id: string) => goalRequest<void>(teamPath(id), 'DELETE'),
+  members: (id: string) => goalRequest<{ members: TeamMember[] }>(`${teamPath(id)}/members`),
+  setRole: (id: string, userId: string, role: TeamRole) => goalRequest<{ member: TeamMember }>(`${teamPath(id)}/members/${encodeURIComponent(userId)}`, 'PATCH', { role }),
+  removeMember: (id: string, userId: string) => goalRequest<void>(`${teamPath(id)}/members/${encodeURIComponent(userId)}`, 'DELETE'),
+  setMyName: (id: string, display_name: string) => goalRequest<{ member: TeamMember }>(`${teamPath(id)}/me`, 'PATCH', { display_name }),
+  invitations: (id: string) => goalRequest<{ invitations: TeamInvitation[] }>(`${teamPath(id)}/invitations`),
+  invite: (id: string, role: InvitationRole) => goalRequest<CreatedTeamInvitation>(`${teamPath(id)}/invitations`, 'POST', { role }),
+  revokeInvitation: (id: string, invitationId: string) => goalRequest<void>(`${teamPath(id)}/invitations/${encodeURIComponent(invitationId)}`, 'DELETE'),
+  goals: (id: string) => goalRequest<{ goals: GoalSummary[] }>(`${teamPath(id)}/goals`),
+  goal: (id: string, goalId: string) => goalRequest<{ goal: TeamGoal }>(teamGoalPath(id, goalId)),
+  createGoal: (id: string, parent_id: string | null, title: string) => goalRequest<{ goal: TeamGoal }>(`${teamPath(id)}/goals`, 'POST', { parent_id, title }),
+  patchGoal: (id: string, goalId: string, patch: TeamGoalPatch) => goalRequest<{ goal: TeamGoal }>(teamGoalPath(id, goalId), 'PATCH', patch),
+  moveGoal: (id: string, goalId: string, parent_id: string | null, index: number) => goalRequest<{ goal: TeamGoal }>(`${teamGoalPath(id, goalId)}/move`, 'POST', { parent_id, index }),
+  removeGoal: (id: string, goalId: string) => goalRequest<void>(teamGoalPath(id, goalId), 'DELETE'),
+  comments: (id: string, goalId: string) => goalRequest<{ comments: TeamComment[] }>(`${teamGoalPath(id, goalId)}/comments`),
+  comment: (id: string, goalId: string, text: string) => goalRequest<{ comment: TeamComment }>(`${teamGoalPath(id, goalId)}/comments`, 'POST', { text }),
+  removeComment: (id: string, commentId: string) => goalRequest<void>(`${teamPath(id)}/comments/${encodeURIComponent(commentId)}`, 'DELETE'),
+  /** after を渡すとそれより新しい分、before を渡すとそれより前の分、どちらも無ければ最新の分。 */
+  messages: (id: string, query: { after?: number; before?: number } = {}) => goalRequest<TeamMessagePage>(`${teamPath(id)}/messages${
+    query.after !== undefined ? `?after=${query.after}` : query.before !== undefined ? `?before=${query.before}` : ''}`),
+  sendMessage: (id: string, text: string) => goalRequest<{ message: TeamMessage }>(`${teamPath(id)}/messages`, 'POST', { text }),
+  removeMessage: (id: string, messageId: string) => goalRequest<void>(`${teamPath(id)}/messages/${encodeURIComponent(messageId)}`, 'DELETE'),
+  markRead: (id: string, seq: number) => goalRequest<void>(`${teamPath(id)}/messages/read`, 'PUT', { seq }),
+  minutesList: (id: string, before?: { held_on: string; id: string }) => goalRequest<TeamMinutesPage>(`${teamPath(id)}/minutes${
+    before ? `?before_held_on=${encodeURIComponent(before.held_on)}&before_id=${encodeURIComponent(before.id)}` : ''}`),
+  minutes: (id: string, minutesId: string) => goalRequest<{ minutes: TeamMinutes }>(`${teamPath(id)}/minutes/${encodeURIComponent(minutesId)}`),
+  createMinutes: (id: string, fields: TeamMinutesPatch & { title: string; held_on: string }) => goalRequest<{ minutes: TeamMinutes }>(`${teamPath(id)}/minutes`, 'POST', fields),
+  /** version は読んだときの版。違えば 409（ApiError.data.minutes に今の中身）。 */
+  patchMinutes: (id: string, minutesId: string, version: number, fields: TeamMinutesPatch) =>
+    goalRequest<{ minutes: TeamMinutes }>(`${teamPath(id)}/minutes/${encodeURIComponent(minutesId)}`, 'PATCH', { ...fields, version }),
+  removeMinutes: (id: string, minutesId: string) => goalRequest<void>(`${teamPath(id)}/minutes/${encodeURIComponent(minutesId)}`, 'DELETE'),
+  transcribe: (id: string, minutesId: string, audio: string) =>
+    goalRequest<TranscribeResult>(`${teamPath(id)}/minutes/${encodeURIComponent(minutesId)}/transcribe`, 'POST', { audio }),
+};
+export const invitationApi = {
+  /** ログインしていなくても読める。無効な招待は404。 */
+  peek: (token: string) => goalRequest<InvitationPeek>('invitations/peek', 'POST', { token }),
+  accept: (token: string, display_name: string) => goalRequest<{ team: TeamListItem }>('invitations/accept', 'POST', { token, display_name }),
+};
+
+/** 招待付きの登録だけ invite と display_name を足す（ALLOWED_EMAILS に無いメールでも登録できる）。 */
+type Credentials = { email: string; password: string; invite?: string; display_name?: string };
+export async function authRequest(action: 'me' | 'login' | 'register' | 'logout', credentials?: Credentials): Promise<AuthResponse | null> {
+  let response: Response;
+  try {
+    response = await fetch(`/api/auth/${action}`, {
+      method: action === 'me' ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store',
+      ...(action === 'me' ? {} : {
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(credentials ?? {}),
+      }),
+    });
+  } catch {
+    throw new ApiError('通信できませんでした。接続を確認して、もう一度お試しください。', 0);
+  }
+  if (response.status === 204) return null;
+  const data: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const message = data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
+      ? data.error : '処理に失敗しました。もう一度お試しください。';
+    throw new ApiError(message, response.status);
+  }
+  if (!data || typeof data !== 'object' || !('user' in data) || !data.user || typeof data.user !== 'object'
+    || !('id' in data.user) || typeof data.user.id !== 'string'
+    || !('email' in data.user) || typeof data.user.email !== 'string') {
+    throw new ApiError('ログイン情報を確認できませんでした。もう一度お試しください。', response.status);
+  }
+  return { user: { id: data.user.id, email: data.user.email } };
+}

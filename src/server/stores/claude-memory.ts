@@ -1,0 +1,95 @@
+import type { ClaudeRequest } from '../../shared/claude-requests';
+import type { GoalComment } from '../../shared/goals';
+import type { MachineRecord, Stores } from './types';
+import { memoryGoalAccessible, type MemoryGoalState } from './goals-memory';
+
+export function publicMachine({ user_id: _user, key_hash: _hash, ...machine }: MachineRecord) { return machine; }
+
+/** 依頼の対象は、頼んだ本人の個人のゴールか、本人がメンバーのグループのゴール（D1版と同じ決まり）。 */
+export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, state: MemoryGoalState): Pick<Stores, 'machines' | 'claudeRequests'> {
+  const machines = new Map<string, MachineRecord>();
+  const requests = new Map<string, ClaudeRequest>();
+  const copy = <T>(value: T | undefined): T | null => value ? { ...value } : null;
+  const available = (userId: string, id: string) => {
+    const machine = machines.get(id);
+    return machine?.user_id === userId && machine.revoked_at === null && machine.paused === 0;
+  };
+  // write は作る・返事・受け取る。グループのゴールなら書ける人以上だけ。
+  const visible = (userId: string, id: string, write = false) => {
+    const request = requests.get(id);
+    return request?.user_id === userId && memoryGoalAccessible(state, userId, request.goal_id, write) ? request : null;
+  };
+  // 個人のゴールの AI の印は goalComments が付ける。グループのゴールは AI の印だけを付ける（D1版と同じ）。
+  const saveComment = async (comment: GoalComment) => {
+    await goals.goalComments.create(comment);
+    const goal = state.goals.get(comment.goal_id);
+    if (goal && goal.team_id !== null && comment.ai_name !== null) Object.assign(goal, { last_ai_at: comment.created_at, last_ai_name: comment.ai_name });
+  };
+  return {
+    machines: {
+      async listActive(userId) { return [...machines.values()].filter((m) => m.user_id === userId && m.revoked_at === null)
+        .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)).map(publicMachine); },
+      async find(userId, id) { const m = machines.get(id); return m?.user_id === userId ? copy(m) : null; },
+      async findActiveByHash(hash) { return copy([...machines.values()].find((m) => m.key_hash === hash && m.revoked_at === null)); },
+      async create(machine) {
+        if ([...machines.values()].some((m) => m.user_id === machine.user_id && m.name === machine.name)) return false;
+        if (machines.has(machine.id) || [...machines.values()].some((m) => m.key_hash === machine.key_hash)) throw new Error('Duplicate machine');
+        machines.set(machine.id, { ...machine }); return true;
+      },
+      async touch(id, now) { const m = machines.get(id); if (m && m.revoked_at === null) m.last_seen_at = now; },
+      async pause(userId, id, paused) {
+        const m = machines.get(id); if (!m || m.user_id !== userId || m.revoked_at !== null) return false;
+        m.paused = paused; return true;
+      },
+      async revoke(userId, id, now) {
+        const m = machines.get(id); if (!m || m.user_id !== userId || m.revoked_at !== null) return false;
+        m.revoked_at = now; return true;
+      },
+    },
+    claudeRequests: {
+      async listVisible(userId, goalId) {
+        const rows = [...requests.values()].filter((r) => r.user_id === userId && memoryGoalAccessible(state, userId, r.goal_id)
+          && (goalId === undefined || r.goal_id === goalId))
+          .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
+        return (goalId === undefined ? rows.slice(0, 20) : rows).map((r) => ({ ...r, machine_name: machines.get(r.machine_id)!.name }));
+      },
+      async findVisible(userId, id) { return copy(visible(userId, id) ?? undefined); },
+      async create(request, comment) {
+        if (!memoryGoalAccessible(state, request.user_id, request.goal_id, true) || !available(request.user_id, request.machine_id)) return false;
+        requests.set(request.id, { ...request });
+        try { await saveComment(comment); }
+        catch (cause) { requests.delete(request.id); throw cause; }
+        return true;
+      },
+      async reply(userId, id, text, comment) {
+        const r = visible(userId, id, true);
+        if (!r || !['waiting', 'done'].includes(r.status) || !available(userId, r.machine_id)) return false;
+        const before = { ...r };
+        Object.assign(r, { pending_text: text, status: 'queued', updated_at: comment.created_at, started_at: null, finished_at: null });
+        try { await saveComment(comment); } catch (cause) { Object.assign(r, before); throw cause; }
+        return true;
+      },
+      async cancel(userId, id, now) {
+        const r = visible(userId, id); if (!r || r.status !== 'queued') return false;
+        Object.assign(r, { status: 'canceled', updated_at: now, finished_at: now }); return true;
+      },
+      async claim(machine, now) {
+        if (!available(machine.user_id, machine.id)) return null;
+        const r = [...requests.values()].filter((r) => r.machine_id === machine.id && r.user_id === machine.user_id && r.status === 'queued'
+          && memoryGoalAccessible(state, machine.user_id, r.goal_id, true))
+          .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))[0];
+        if (!r) return null;
+        Object.assign(r, { status: 'running', started_at: now, updated_at: now, finished_at: null });
+        return { ...r };
+      },
+      async finish(machine, id, data, comment) {
+        const r = visible(machine.user_id, id);
+        if (!r || r.machine_id !== machine.id || r.status !== 'running' || machines.get(machine.id)?.revoked_at !== null) return false;
+        const before = { ...r };
+        Object.assign(r, data, { pending_text: null, updated_at: comment.created_at, finished_at: comment.created_at });
+        try { await saveComment(comment); } catch (cause) { Object.assign(r, before); throw cause; }
+        return true;
+      },
+    },
+  };
+}

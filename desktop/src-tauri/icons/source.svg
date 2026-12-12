@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Xandurbolte</title>
+  <!-- 画面と同じ黄緑と紺。角の丸みは一辺の約22%。 -->
+  <rect width="1024" height="1024" rx="225" fill="#B7E64A"/>
+  <!-- フォントに依存しない、太い X の輪郭。 -->
+  <path fill="#172A37" d="M 244 224 H 416 L 512 390 L 608 224 H 780 L 602 512 L 788 800 H 610 L 512 626 L 414 800 H 236 L 422 512 Z"/>
+</svg>

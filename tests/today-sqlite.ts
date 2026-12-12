@@ -1,0 +1,40 @@
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import type { D1Database } from '@cloudflare/workers-types';
+import { createD1Stores } from '../src/server/stores/d1';
+
+export const migrationFiles = ['0001_init.sql', '0002_goals.sql', '0003_today_todos.sql', '0004_ai_mouth.sql',
+  '0006_claude_requests.sql', '0007_line_notifications.sql', '0008_teams.sql', '0009_claude_request_model.sql', '0010_team_messages.sql',
+  '0011_team_minutes.sql', '0012_grok_questions.sql'];
+export function applyMigration(sqlite: DatabaseSync, file: string) {
+  sqlite.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+}
+
+/** Exercise the production D1 SQL and transaction boundaries without an external service. */
+export function sqliteStores(files: string[] = migrationFiles) {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec('PRAGMA foreign_keys = ON');
+  for (const file of files) applyMigration(sqlite, file);
+  const queries: { sql: string; values: SQLInputValue[] }[] = [];
+  class Statement {
+    constructor(readonly sql: string, readonly values: SQLInputValue[] = []) {}
+    bind(...values: SQLInputValue[]) { return new Statement(this.sql, values); }
+    async first() { queries.push(this); return sqlite.prepare(this.sql).get(...this.values) ?? null; }
+    async all() { queries.push(this); return { results: sqlite.prepare(this.sql).all(...this.values) }; }
+    // batch()がD1と同じく各文の結果を同期的に集めるため、runは同期のまま返す（awaitしても使える）。
+    run() { queries.push(this); return { meta: { changes: Number(sqlite.prepare(this.sql).run(...this.values).changes) } }; }
+  }
+  const db = {
+    prepare: (sql: string) => new Statement(sql),
+    async batch(statements: Statement[]) {
+      sqlite.exec('BEGIN');
+      try {
+        const results = [];
+        for (const statement of statements) results.push(statement.run());
+        sqlite.exec('COMMIT');
+        return results;
+      } catch (cause) { sqlite.exec('ROLLBACK'); throw cause; }
+    },
+  } as unknown as D1Database;
+  return { stores: createD1Stores(db), sqlite, db, queries, close: () => sqlite.close() };
+}

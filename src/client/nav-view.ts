@@ -1,0 +1,21 @@
+// 左のメニュー（スマホは下のタブ）の並びと、住所（hash）からどの欄を開くかの決まり。
+export const sections = ['今日のToDo', 'ゴール', 'グループ', 'AI の口', '設定'] as const;
+export type Section = typeof sections[number];
+
+export const sectionPaths: Record<Section, string> = {
+  '今日のToDo': '/today', 'ゴール': '/goals', 'グループ': '/teams', 'AI の口': '/ai', '設定': '/settings',
+};
+export const sectionIcons: Record<Section, string> = {
+  '今日のToDo': '✓', 'ゴール': '◎', 'グループ': '◇', 'AI の口': '↗', '設定': '⚙',
+};
+/** スマホの下のタブは幅が狭いので、長い名前だけ縮める。 */
+export const mobileLabel = (section: Section) => section === '今日のToDo' ? '今日' : section;
+
+export function sectionFromHash(hash: string): Section {
+  if (/^#\/goals(?:\/|$)/.test(hash)) return 'ゴール';
+  // 招待を受ける画面（#/join/…）もグループの欄で開く。
+  if (/^#\/(?:teams|join)(?:\/|$)/.test(hash)) return 'グループ';
+  if (hash === '#/ai') return 'AI の口';
+  if (hash === '#/settings') return '設定';
+  return '今日のToDo';
+}

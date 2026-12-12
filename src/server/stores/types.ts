@@ -1,0 +1,291 @@
+import type { PublicUser } from '../../shared/auth';
+import type { GrokQuestion } from '../../shared/grok';
+import type { ApiKey } from '../../shared/keys';
+import type { Machine, ClaudeRequest, ClaudeRequestView, FinishRequest } from '../../shared/claude-requests';
+import type { TodayTodo } from '../../shared/today';
+import type { Goal, GoalSummary, GoalUpdate, GoalComment, GoalBodyVersion } from '../../shared/goals';
+import type { InvitationRole, TeamComment, TeamGoal, TeamGoalUpdate, TeamInvitation, TeamListItem, TeamMember, TeamRole } from '../../shared/teams';
+
+export interface UserRecord extends PublicUser {
+  password_hash: string;
+  password_salt: string;
+  password_iterations: number;
+  created_at: string;
+}
+
+export interface SessionRecord {
+  /** 生のセッショントークンではなく SHA-256 の16進表現。 */
+  id: string;
+  user_id: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface UserStore {
+  findByEmail(email: string): Promise<UserRecord | null>;
+  findById(id: string): Promise<UserRecord | null>;
+  /** 同時登録も含め、同じメールが存在するときは false。 */
+  create(user: UserRecord): Promise<boolean>;
+}
+
+export interface SessionStore {
+  findById(id: string): Promise<SessionRecord | null>;
+  create(session: SessionRecord): Promise<void>;
+  delete(id: string): Promise<void>;
+}
+
+export interface Stores {
+  grokQuestions: GrokQuestionStore;
+  lineNotifications: LineNotificationStore;
+  machines: MachineStore;
+  claudeRequests: ClaudeRequestStore;
+  apiKeys: ApiKeyStore;
+  users: UserStore;
+  sessions: SessionStore;
+  goals: GoalStore;
+  goalComments: GoalCommentStore;
+  todayTodos: TodayTodoStore;
+  teams: TeamStore;
+  teamGoals: TeamGoalStore;
+  teamMessages: TeamMessageStore;
+  teamMinutes: TeamMinutesStore;
+}
+
+export type FinishGrokQuestion = Pick<GrokQuestion, 'answer' | 'citations' | 'error' | 'posts_fetched' | 'cost_usd_ticks'>
+  & { status: 'done' | 'failed' };
+export interface GrokQuestionStore {
+  /** 本人の日次件数の確認と追加を、ひとつの書き込みで行う。失敗した質問も数える。 */
+  reserve(question: GrokQuestion, dayStart: string, dailyLimit: number): Promise<boolean>;
+  finish(userId: string, id: string, data: FinishGrokQuestion, now: string): Promise<boolean>;
+  find(userId: string, id: string): Promise<GrokQuestion | null>;
+  listRecent(userId: string, limit: number): Promise<GrokQuestion[]>;
+}
+
+export type LineNotificationKind = 'handoff' | 'held' | 'limit_notice';
+export type LineNotificationStatus = 'reserved' | 'sent' | 'failed' | 'skipped_limit';
+export interface LineNotificationRecord {
+  event_key: string;
+  kind: LineNotificationKind;
+  status: LineNotificationStatus;
+  created_at: string;
+}
+export interface LineNotificationStore {
+  find(eventKey: string): Promise<LineNotificationRecord | null>;
+  /** Count the preceding hour and insert atomically; never accept notification text. */
+  reserve(eventKey: string, kind: Exclude<LineNotificationKind, 'limit_notice'>, now: string):
+    Promise<'reserved' | 'skipped_limit' | 'duplicate'>;
+  /** Atomically reserve at most one notice in the preceding hour, including failed notices. */
+  reserveLimitNotice(eventKey: string, now: string): Promise<boolean>;
+  finish(eventKey: string, status: 'sent' | 'failed'): Promise<void>;
+}
+
+export interface MachineRecord extends Machine { user_id: string; key_hash: string }
+export interface MachineStore {
+  listActive(userId: string): Promise<Machine[]>;
+  find(userId: string, id: string): Promise<MachineRecord | null>;
+  findActiveByHash(hash: string): Promise<MachineRecord | null>;
+  create(machine: MachineRecord): Promise<boolean>;
+  touch(id: string, now: string): Promise<void>;
+  pause(userId: string, id: string, paused: 0 | 1): Promise<boolean>;
+  revoke(userId: string, id: string, now: string): Promise<boolean>;
+}
+/**
+ * 依頼は頼んだ本人（user_id）にだけ見える。対象のゴールは、本人の個人のゴールか、
+ * 本人がメンバーで削除していないグループのゴール（根までつながる物）。
+ * 作る・返事・受け取る（claim）はグループなら書ける人以上、読む・取り消す・結果（finish）はメンバーなら誰でも。
+ */
+export interface ClaudeRequestStore {
+  listVisible(userId: string, goalId?: string): Promise<ClaudeRequestView[]>;
+  findVisible(userId: string, id: string): Promise<ClaudeRequest | null>;
+  create(request: ClaudeRequest, comment: GoalComment): Promise<boolean>;
+  reply(userId: string, id: string, text: string, comment: GoalComment): Promise<boolean>;
+  cancel(userId: string, id: string, now: string): Promise<boolean>;
+  claim(machine: MachineRecord, now: string): Promise<ClaudeRequest | null>;
+  finish(machine: MachineRecord, id: string, data: FinishRequest, comment: GoalComment): Promise<boolean>;
+}
+
+export interface ApiKeyRecord extends ApiKey {
+  user_id: string;
+  key_hash: string;
+  revoked_at: string | null;
+}
+
+export interface ApiKeyStore {
+  listActive(userId: string): Promise<ApiKey[]>;
+  findActiveByHash(hash: string): Promise<ApiKeyRecord | null>;
+  create(key: ApiKeyRecord): Promise<void>;
+  touch(id: string, now: string): Promise<void>;
+  revoke(userId: string, id: string, now: string): Promise<boolean>;
+}
+
+export interface TodayTodoStore {
+  /** 登録有無のみ。呼び出し側でゴールの可視性を確認する。 */
+  contains(userId: string, goalId: string): Promise<boolean>;
+  /**
+   * 見える行だけ。個人のゴールと、本人がメンバーで削除していないグループのゴール（グループの根につながる物）。
+   * どちらも ToDo に入っている行から親だけをたどり、木全体は読まない。
+   */
+  listVisible(userId: string): Promise<TodayTodo[]>;
+  add(userId: string, goalId: string, now: string): Promise<boolean>;
+  remove(userId: string, goalId: string): Promise<boolean>;
+  reorder(userId: string, orders: { goal_id: string; sort_order: number }[]): Promise<void>;
+}
+
+export interface GoalStore {
+  listVisible(userId: string): Promise<GoalSummary[]>;
+  searchVisible(userId: string, query: string, includeCompleted: boolean, limit: number): Promise<{ matches: GoalSummary[]; all: GoalSummary[] }>;
+  findVisible(userId: string, id: string): Promise<Goal | null>;
+  listAncestors(userId: string, id: string): Promise<GoalSummary[]>;
+  /** findVisible で親の可視性を確認してから呼ぶ。 */
+  listChildren(userId: string, parentId: string): Promise<GoalSummary[]>;
+  /** findVisible で起点の可視性を確認してから呼ぶ。起点を深さ1とする。 */
+  listSubtree(userId: string, id: string, includeCompleted: boolean, maxDepth: number): Promise<GoalSummary[]>;
+  create(goal: Goal): Promise<void>;
+  update(userId: string, id: string, patch: GoalUpdate, now: string, source?: string): Promise<void>;
+  move(userId: string, id: string, parentId: string | null, orders: { id: string; sort_order: number }[], now: string): Promise<void>;
+  softDelete(userId: string, id: string, now: string): Promise<void>;
+  listBodyVersions(goalId: string): Promise<GoalBodyVersion[]>;
+}
+
+export interface GoalCommentStore {
+  list(goalId: string): Promise<GoalComment[]>;
+  find(id: string): Promise<GoalComment | null>;
+  create(comment: GoalComment): Promise<void>;
+  softDelete(userId: string, id: string, now: string): Promise<void>;
+}
+
+export interface TeamRecord { id: string; name: string; created_by: string; created_at: string; deleted_at: string | null }
+export interface TeamMemberRecord {
+  team_id: string; user_id: string; role: TeamRole; display_name: string; joined_at: string; invitation_id: string | null;
+}
+/** 削除していないグループの、1人分の所属。 */
+export interface TeamMembership extends TeamMemberRecord {
+  team_name: string; team_created_at: string;
+  /** チャット。グループの最後の発言の番号と、本人が読んだ所の番号。 */
+  team_last_message_seq: number; last_read_seq: number;
+}
+export interface TeamInvitationRecord {
+  id: string; team_id: string; token_hash: string; role: InvitationRole; created_by: string; created_at: string;
+  expires_at: string; used_at: string | null; used_by: string | null; revoked_at: string | null;
+}
+/** 未使用・未取り消し・期限内で、グループも削除していない招待。 */
+export interface UsableInvitation { id: string; team_id: string; team_name: string; role: InvitationRole; expires_at: string }
+export type MemberChange = 'ok' | 'missing' | 'last_admin';
+
+export interface TeamStore {
+  listForUser(userId: string): Promise<TeamListItem[]>;
+  /** 主キーで1行。グループを削除していればnull。 */
+  findMembership(teamId: string, userId: string): Promise<TeamMembership | null>;
+  /**
+   * そのゴールが入っているグループでの、本人の所属。ゴール・所属・グループをそれぞれ主キーで1行ずつ読む。
+   * ゴールが個人の物・削除済み・グループが削除済み・メンバーでなければ null。木の中で根につながるかは findGoal で確かめる。
+   */
+  findMembershipForGoal(userId: string, goalId: string): Promise<TeamMembership | null>;
+  /** グループと最初の管理者を同じbatchで作る。 */
+  create(team: TeamRecord, admin: TeamMemberRecord): Promise<void>;
+  rename(teamId: string, name: string): Promise<boolean>;
+  softDelete(teamId: string, now: string): Promise<boolean>;
+  listMembers(teamId: string, withEmail: boolean): Promise<TeamMember[]>;
+  /** 最後の管理者を管理者でなくする変更は条件付きの書き込みで止める。 */
+  setRole(teamId: string, userId: string, role: TeamRole): Promise<MemberChange>;
+  removeMember(teamId: string, userId: string): Promise<MemberChange>;
+  setDisplayName(teamId: string, userId: string, displayName: string): Promise<boolean>;
+  listInvitations(teamId: string): Promise<TeamInvitation[]>;
+  createInvitation(invitation: TeamInvitationRecord): Promise<void>;
+  /** 使っていない招待だけ取り消す。 */
+  revokeInvitation(teamId: string, id: string, now: string): Promise<boolean>;
+  findUsableInvitation(tokenHash: string, now: string): Promise<UsableInvitation | null>;
+  /** 招待の消費とメンバー追加を同時に行う。すでにメンバーなら消費しない。 */
+  acceptInvitation(tokenHash: string, userId: string, displayName: string, now: string): Promise<boolean>;
+  /** ユーザー作成・招待の消費・メンバー追加を同時に行う。メールの重複では招待を消費しない。 */
+  registerWithInvitation(user: UserRecord, tokenHash: string, displayName: string, now: string): Promise<'created' | 'duplicate' | 'invalid'>;
+}
+
+export interface TeamMessageRecord {
+  id: string; team_id: string; seq: number; user_id: string; text: string; created_at: string; deleted_at: string | null; ai_name: string | null;
+}
+/**
+ * グループのチャット。呼び出し側でメンバーと権限を確認してから使う。
+ * 一覧は (team_id, seq) の索引の順に limit 件まで読み、古い順で返す。
+ */
+export interface TeamMessageStore {
+  latest(teamId: string, limit: number): Promise<TeamMessageRecord[]>;
+  /** seq より新しい物を古い順に。 */
+  after(teamId: string, seq: number, limit: number): Promise<TeamMessageRecord[]>;
+  /** seq より前の物を、seq に近い側から limit 件（返すのは古い順）。 */
+  before(teamId: string, seq: number, limit: number): Promise<TeamMessageRecord[]>;
+  find(teamId: string, id: string): Promise<TeamMessageRecord | null>;
+  /**
+   * 番号を 1 つ進める・発言を足す・送った人の読んだ所を進める、を同じ batch で行う。
+   * 付いた番号を返す。グループを削除していれば null（何も書かない）。
+   */
+  create(message: Omit<TeamMessageRecord, 'seq' | 'deleted_at'>): Promise<number | null>;
+  softDelete(teamId: string, id: string, now: string): Promise<boolean>;
+  /** 読んだ所を seq まで進める（戻さない）。seq は呼び出し側でグループの最後の番号以下にしておく。 */
+  markRead(teamId: string, userId: string, seq: number): Promise<void>;
+}
+
+export interface TeamMinutesRecord {
+  id: string; team_id: string; title: string; held_on: string; attendees: string; body: string; goal_id: string | null;
+  created_by: string | null; updated_by: string | null; created_at: string; updated_at: string; deleted_at: string | null;
+  version: number; last_ai_at: string | null; last_ai_name: string | null;
+}
+export type TeamMinutesFields = Partial<Pick<TeamMinutesRecord, 'title' | 'held_on' | 'attendees' | 'body' | 'goal_id'>>;
+/** 議事録の一覧の 1 行（本文・出た人を読まない）。 */
+export type TeamMinutesRow = Omit<TeamMinutesRecord, 'attendees' | 'body' | 'deleted_at'>;
+/**
+ * グループの議事録。呼び出し側でメンバーと権限を確認してから使う。
+ * 一覧は (team_id, held_on, id) の索引の順に新しい日から limit 件まで。
+ */
+export interface TeamMinutesStore {
+  list(teamId: string, before: { held_on: string; id: string } | null, limit: number): Promise<TeamMinutesRow[]>;
+  /** 消していない物だけ。 */
+  find(teamId: string, id: string): Promise<TeamMinutesRecord | null>;
+  create(record: TeamMinutesRecord): Promise<void>;
+  /**
+   * version が今の版と同じときだけ直し、版を 1 進める。version が null なら版を見ない（AI の口）。
+   * aiName があれば last_ai_at・last_ai_name も更新する。
+   */
+  update(teamId: string, id: string, fields: TeamMinutesFields, version: number | null, now: string, userId: string, aiName: string | null):
+    Promise<'ok' | 'missing' | 'conflict'>;
+  softDelete(teamId: string, id: string, now: string): Promise<boolean>;
+  /** その日の秒数に足して上限を超えないときだけ足す（1 文で行う）。足せたら true。 */
+  addTranscriptionSeconds(teamId: string, day: string, seconds: number, limit: number): Promise<boolean>;
+  transcriptionSeconds(teamId: string, day: string): Promise<number>;
+}
+
+/** グループのゴール。呼び出し側でメンバーと権限を確認してから使う。 */
+export interface TeamGoalStore {
+  /** team_id の索引で1回読み、根につながるものだけを返す。 */
+  listGoals(teamId: string): Promise<GoalSummary[]>;
+  /** 対象から親だけを主キーでたどる。 */
+  findGoal(teamId: string, id: string): Promise<TeamGoal | null>;
+  /** findGoal で対象を確かめてから呼ぶ。対象から親だけを主キーでたどり、対象は含めない。 */
+  listAncestors(teamId: string, id: string): Promise<GoalSummary[]>;
+  /** findGoal で親を確かめてから呼ぶ。(team_id, parent_id) の索引で直接の子だけ。 */
+  listChildren(teamId: string, parentId: string): Promise<GoalSummary[]>;
+  /** findGoal で起点を確かめてから呼ぶ。起点を深さ1とする。 */
+  listSubtree(teamId: string, id: string, includeCompleted: boolean, maxDepth: number): Promise<GoalSummary[]>;
+  /** team_id の索引で1回読み、根につながる物の中から探す。本文と理想は返さない。 */
+  search(teamId: string, query: string, includeCompleted: boolean, limit: number): Promise<{ matches: GoalSummary[]; all: GoalSummary[] }>;
+  /** 親が作った人の今日のToDoに入っていれば、子も同じbatchで作った人の今日のToDoに入れる。 */
+  create(goal: Goal): Promise<void>;
+  /**
+   * userId は最後に直した人。source は AI が書いたときの鍵の名前で、last_ai_at・last_ai_name を更新し、
+   * 本文を渡したときは（変わらなくても）前の版を source 付きで残す。人の編集（source なし）は本文が変わったときだけ残す。
+   */
+  update(teamId: string, id: string, patch: TeamGoalUpdate, now: string, userId: string, source?: string): Promise<void>;
+  move(teamId: string, id: string, parentId: string | null, orders: { id: string; sort_order: number }[], now: string, userId: string): Promise<void>;
+  softDelete(teamId: string, id: string, now: string, userId: string): Promise<void>;
+  listComments(teamId: string, goalId: string): Promise<TeamComment[]>;
+  findComment(id: string): Promise<Pick<TeamComment, 'id' | 'goal_id' | 'user_id'> | null>;
+  /** ai_name があれば同じbatchでゴールの last_ai_at・last_ai_name も更新する（最後に直した人・更新時刻は変えない）。 */
+  createComment(comment: Omit<TeamComment, 'display_name'>): Promise<void>;
+  softDeleteComment(userId: string, id: string, now: string): Promise<void>;
+  /**
+   * 個人のゴールとその個人の子孫（削除していない物）を同じbatchでグループへ移す。
+   * 移したゴールは移動先の兄弟の最後へ置き、sourceOrders で移動元の兄弟を詰める。
+   */
+  moveFromPersonal(userId: string, goalId: string, teamId: string, parentId: string | null,
+    sourceOrders: { id: string; sort_order: number }[], now: string): Promise<boolean>;
+}

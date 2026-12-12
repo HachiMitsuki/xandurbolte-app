@@ -1,0 +1,14 @@
+name = "xandurbolte"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-11-02"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "xandurbolte"
+# 2026-11-02 に作った本物の D1（wrangler d1 create xandurbolte）。秘密の値ではない。
+database_id = "479940c7-f927-40f5-9951-acdaacaf8f73"
+migrations_dir = "migrations"
+
+# 議事録の文字起こし（Workers AI の Whisper）。秘密の値は要らない。
+[ai]
+binding = "AI"
