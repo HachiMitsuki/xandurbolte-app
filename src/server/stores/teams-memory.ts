@@ -70,6 +70,7 @@ export function createMemoryTeamStores(state: MemoryGoalState, users: Map<string
         teams.set(team.id, { ...team });
         addMember(admin);
       },
+      async countCreatedLive(userId) { return [...teams.values()].filter((team) => team.created_by === userId && team.deleted_at === null).length; },
       async rename(teamId, name) { const team = liveTeam(teamId); if (!team) return false; team.name = name; return true; },
       async softDelete(teamId, now) { const team = liveTeam(teamId); if (!team) return false; team.deleted_at = now; return true; },
       async listMembers(teamId, withEmail) {

@@ -1,7 +1,11 @@
 import { Hono, type MiddlewareHandler } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { D1Database } from '@cloudflare/workers-types';
-import type { PublicUser } from '../shared/auth';
+import type { AuthConfig, PublicUser, SessionUser } from '../shared/auth';
+import {
+  DEFAULT_SIGNUP_DAILY_LIMIT, DEFAULT_SIGNUP_IP_HOURLY_LIMIT, DEFAULT_SIGNUP_TOTAL_LIMIT,
+  isSignupOpen, isTrusted, readLimit, signupIpHash,
+} from './access';
 import { hashPassword, PASSWORD_ITERATIONS, verifyPassword } from './password';
 import { createSession, hashSessionToken, SESSION_COOKIE, SESSION_COOKIE_OPTIONS, SESSION_MAX_AGE, validSessionToken } from './session';
 import { createD1Stores } from './stores/d1';
@@ -29,6 +33,14 @@ export interface Bindings {
   XAI_MODEL?: string;
   GROK_DAILY_LIMIT?: string;
   ALLOWED_EMAILS?: string;
+  /** open のときだけ、だれでも登録できる（規約への同意つき）。未設定・ほかの値は今までどおり許可リストか招待だけ。 */
+  SIGNUP_MODE?: string;
+  /** 1 日（直近 24 時間）に受け付ける新しい登録の数（既定 20・0 は上限なし）。 */
+  SIGNUP_DAILY_LIMIT?: string;
+  /** 受け付ける登録の合計（既定 200・0 は上限なし）。 */
+  SIGNUP_TOTAL_LIMIT?: string;
+  /** 同じ回線から 1 時間に受け付ける登録の数（既定 3・0 は上限なし）。 */
+  SIGNUP_IP_HOURLY_LIMIT?: string;
   UPDATE_GITHUB_TOKEN?: string;
   UPDATE_REPO_URL?: string;
   /** 合わせる枝の名前（既定 release。先行の枝 next を受け取る本番だけ next にする）。 */
@@ -41,6 +53,8 @@ export interface Bindings {
 }
 export type AppEnv = { Bindings: Bindings; Variables: { stores: Stores; goalUser?: PublicUser } };
 const publicUser = ({ id, email }: UserRecord): PublicUser => ({ id, email });
+/** 登録・ログイン・me の応答用。trusted は持ち主が費用と鍵を預けている人かどうか。 */
+const sessionUser = (env: Bindings | undefined, user: UserRecord): SessionUser => ({ ...publicUser(user), trusted: isTrusted(env, user.email) });
 const invalidCredentials = 'メールアドレスまたはパスワードが正しくありません。';
 
 export function createApp(options: { stores?: Stores; now?: () => Date; fetch?: typeof fetch; grokWaitMs?: number; grokPollMs?: number } = {}) {
@@ -87,10 +101,20 @@ export function createApp(options: { stores?: Stores; now?: () => Date; fetch?: 
     await next();
   });
 
+  app.get('/api/auth/config', (c) => {
+    const config: AuthConfig = { signup: isSignupOpen(c.env) ? 'open' : 'restricted', terms_url: '/legal.html' };
+    return c.json(config);
+  });
+
   app.post('/api/auth/register', async (c) => {
     const data: unknown = await c.req.json<unknown>().catch(() => null);
     const credentials = readCredentials(data);
     if (!credentials) return c.json({ error: 'メールアドレスと10〜200文字のパスワードを入力してください。' }, 400);
+    // 登録を開いているサーバーだけの追加の確認。開いていなければ、以降も今までと同じ。
+    const open = isSignupOpen(c.env);
+    if (open && !(isObject(data) && data.accept_terms === true)) {
+      return c.json({ error: '利用規約とプライバシーの案内に同意してください。' }, 400);
+    }
     // 招待リンク付きの登録だけは、許可リストに無いメールでも通す。招待が無ければ今までどおり。
     const invite = isObject(data) && data.invite !== undefined && data.invite !== null ? data.invite : undefined;
     const displayName = invite === undefined ? null : readTeamText((data as Record<string, unknown>).display_name);
@@ -100,13 +124,30 @@ export function createApp(options: { stores?: Stores; now?: () => Date; fetch?: 
     if (typeof invite === 'string' && (!inviteHash || !await stores.teams.findUsableInvitation(inviteHash, now().toISOString()))) {
       return c.json(invalidInvitation, 404);
     }
-    if (invite === undefined && !parseAllowedEmails(c.env.ALLOWED_EMAILS).has(credentials.email)) {
+    if (invite === undefined && !open && !parseAllowedEmails(c.env.ALLOWED_EMAILS).has(credentials.email)) {
       return c.json({ error: 'このメールアドレスでの登録は許可されていません。' }, 403);
+    }
+    const timestamp = now();
+    const ip = open ? c.req.header('CF-Connecting-IP')?.trim() : undefined;
+    const ipHash = ip ? await signupIpHash(ip, timestamp) : null;
+    // 上限は、許可リストのメールの人には掛けない。順番は 合計 → 1 日 → 同じ回線。ユーザーを作る前に確かめる。
+    if (open && !parseAllowedEmails(c.env.ALLOWED_EMAILS).has(credentials.email)) {
+      const total = readLimit(c.env.SIGNUP_TOTAL_LIMIT, DEFAULT_SIGNUP_TOTAL_LIMIT);
+      const daily = readLimit(c.env.SIGNUP_DAILY_LIMIT, DEFAULT_SIGNUP_DAILY_LIMIT);
+      const hourly = readLimit(c.env.SIGNUP_IP_HOURLY_LIMIT, DEFAULT_SIGNUP_IP_HOURLY_LIMIT);
+      if (total > 0 && await stores.users.countAll() >= total) return c.json({ error: 'いま新しい登録は受け付けていません。' }, 403);
+      if (daily > 0 && await stores.users.countCreatedSince(new Date(timestamp.getTime() - 24 * 3600_000).toISOString()) >= daily) {
+        return c.json({ error: '今日の新しい登録の受け付けは上限に達しました。明日もう一度お試しください。' }, 429);
+      }
+      if (hourly > 0 && ipHash && await stores.users.countCreatedSinceByIp(ipHash, new Date(timestamp.getTime() - 3600_000).toISOString()) >= hourly) {
+        return c.json({ error: '短い間に登録が集中しています。1 時間ほどしてからもう一度お試しください。' }, 429);
+      }
     }
     const password = await hashPassword(credentials.password);
     const user: UserRecord = {
       id: crypto.randomUUID(), email: credentials.email, password_hash: password.hash,
-      password_salt: password.salt, password_iterations: password.iterations, created_at: now().toISOString(),
+      password_salt: password.salt, password_iterations: password.iterations, created_at: timestamp.toISOString(),
+      ...(open ? { signup_ip_hash: ipHash, terms_accepted_at: timestamp.toISOString() } : {}),
     };
     const duplicate = { error: 'このメールアドレスはすでに登録されています。' };
     if (inviteHash && displayName) {
@@ -117,7 +158,7 @@ export function createApp(options: { stores?: Stores; now?: () => Date; fetch?: 
     } else if (!await stores.users.create(user)) return c.json(duplicate, 409);
     const token = await createSession(stores.sessions, user.id, now());
     setCookie(c, SESSION_COOKIE, token, { ...SESSION_COOKIE_OPTIONS, maxAge: SESSION_MAX_AGE });
-    return c.json({ user: publicUser(user) }, 201);
+    return c.json({ user: sessionUser(c.env, user) }, 201);
   });
 
   app.post('/api/auth/login', async (c) => {
@@ -133,7 +174,7 @@ export function createApp(options: { stores?: Stores; now?: () => Date; fetch?: 
     if (!user || !matches) return c.json({ error: invalidCredentials }, 401);
     const token = await createSession(stores.sessions, user.id, now());
     setCookie(c, SESSION_COOKIE, token, { ...SESSION_COOKIE_OPTIONS, maxAge: SESSION_MAX_AGE });
-    return c.json({ user: publicUser(user) });
+    return c.json({ user: sessionUser(c.env, user) });
   });
 
   app.post('/api/auth/logout', async (c) => {
@@ -159,7 +200,7 @@ export function createApp(options: { stores?: Stores; now?: () => Date; fetch?: 
     }
     const user = await stores.users.findById(session.user_id);
     if (!user) return unauthorized();
-    return c.json({ user: publicUser(user) });
+    return c.json({ user: sessionUser(c.env, user) });
   });
 
   // Keep the common API checks, then handle this Bearer-only route before session routes.

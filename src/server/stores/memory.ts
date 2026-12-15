@@ -51,6 +51,11 @@ export function createMemoryStores(): Stores {
         users.set(user.id, { ...user });
         return true;
       },
+      async countAll() { return users.size; },
+      async countCreatedSince(iso) { return [...users.values()].filter((user) => user.created_at >= iso).length; },
+      async countCreatedSinceByIp(ipHash, iso) {
+        return [...users.values()].filter((user) => user.signup_ip_hash === ipHash && user.created_at >= iso).length;
+      },
     },
     sessions: {
       async findById(id) { return copy(sessions.get(id)); },

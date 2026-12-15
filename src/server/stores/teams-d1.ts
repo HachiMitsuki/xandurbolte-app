@@ -88,6 +88,9 @@ export function createD1TeamStores(db: D1Database): Pick<Stores, 'teams' | 'team
             .bind(admin.team_id, admin.user_id, admin.role, admin.display_name, admin.joined_at, admin.invitation_id),
         ]);
       },
+      async countCreatedLive(userId) {
+        return (await db.prepare('SELECT COUNT(*) AS n FROM teams WHERE created_by = ? AND deleted_at IS NULL').bind(userId).first<{ n: number }>())?.n ?? 0;
+      },
       async rename(teamId, name) {
         return (await db.prepare('UPDATE teams SET name = ? WHERE id = ? AND deleted_at IS NULL').bind(name, teamId).run()).meta.changes === 1;
       },
@@ -153,11 +156,12 @@ export function createD1TeamStores(db: D1Database): Pick<Stores, 'teams' | 'team
       async registerWithInvitation(user, tokenHash, displayName, now) {
         // ユーザーは使える招待があり、メールが新しいときだけ作る。作れたときだけ招待を消費し、メンバーを足す。
         const results = await db.batch([
-          db.prepare(`INSERT INTO users (id, email, password_hash, password_salt, password_iterations, created_at)
-            SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM team_invitations i JOIN teams t ON t.id = i.team_id
+          db.prepare(`INSERT INTO users (id, email, password_hash, password_salt, password_iterations, created_at, signup_ip_hash, terms_accepted_at)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM team_invitations i JOIN teams t ON t.id = i.team_id
               WHERE i.token_hash = ? AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ? AND t.deleted_at IS NULL)
             ON CONFLICT(email) DO NOTHING`)
-            .bind(user.id, user.email, user.password_hash, user.password_salt, user.password_iterations, user.created_at, tokenHash, now),
+            .bind(user.id, user.email, user.password_hash, user.password_salt, user.password_iterations, user.created_at,
+              user.signup_ip_hash ?? null, user.terms_accepted_at ?? null, tokenHash, now),
           db.prepare(`UPDATE team_invitations SET used_at = ?, used_by = ?
             WHERE token_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? AND EXISTS (SELECT 1 FROM users WHERE id = ?)`)
             .bind(now, user.id, tokenHash, now, user.id),

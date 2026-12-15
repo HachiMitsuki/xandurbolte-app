@@ -11,6 +11,10 @@ export interface UserRecord extends PublicUser {
   password_salt: string;
   password_iterations: number;
   created_at: string;
+  /** 登録の回線の印（生の IP ではない）。回線が分からないとき・古い行は null。 */
+  signup_ip_hash?: string | null;
+  /** 利用規約に同意した時刻。登録を開いたサーバーで同意したときだけ入る。 */
+  terms_accepted_at?: string | null;
 }
 
 export interface SessionRecord {
@@ -26,6 +30,12 @@ export interface UserStore {
   findById(id: string): Promise<UserRecord | null>;
   /** 同時登録も含め、同じメールが存在するときは false。 */
   create(user: UserRecord): Promise<boolean>;
+  /** 登録済みの全員の数。 */
+  countAll(): Promise<number>;
+  /** iso 以降（iso を含む）に作られた人の数。 */
+  countCreatedSince(iso: string): Promise<number>;
+  /** 同じ回線の印で、iso 以降に作られた人の数。 */
+  countCreatedSinceByIp(ipHash: string, iso: string): Promise<number>;
 }
 
 export interface SessionStore {
@@ -141,6 +151,8 @@ export interface GoalStore {
   /** findVisible で起点の可視性を確認してから呼ぶ。起点を深さ1とする。 */
   listSubtree(userId: string, id: string, includeCompleted: boolean, maxDepth: number): Promise<GoalSummary[]>;
   create(goal: Goal): Promise<void>;
+  /** その人が作った、消されていないゴールの数（個人もグループも含む）。 */
+  countOwnedLive(userId: string): Promise<number>;
   update(userId: string, id: string, patch: GoalUpdate, now: string, source?: string): Promise<void>;
   move(userId: string, id: string, parentId: string | null, orders: { id: string; sort_order: number }[], now: string): Promise<void>;
   softDelete(userId: string, id: string, now: string): Promise<void>;
@@ -183,6 +195,8 @@ export interface TeamStore {
   findMembershipForGoal(userId: string, goalId: string): Promise<TeamMembership | null>;
   /** グループと最初の管理者を同じbatchで作る。 */
   create(team: TeamRecord, admin: TeamMemberRecord): Promise<void>;
+  /** その人が作った、消されていないグループの数。 */
+  countCreatedLive(userId: string): Promise<number>;
   rename(teamId: string, name: string): Promise<boolean>;
   softDelete(teamId: string, now: string): Promise<boolean>;
   listMembers(teamId: string, withEmail: boolean): Promise<TeamMember[]>;

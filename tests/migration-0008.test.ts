@@ -46,7 +46,7 @@ describe('0008 を入れても個人のデータと窓口の結果は変わら�
   beforeEach(() => {
     fixture = sqliteStores(migrationFiles.filter((file) => !['0008_teams.sql', '0010_team_messages.sql', '0011_team_minutes.sql'].includes(file)));
     // 0007 までの窓口が書いたのと同じ形の行を、SQLで直接入れる。
-    for (const id of ['owner', 'other']) run('INSERT INTO users VALUES (?, ?, ?, ?, 100000, ?)', id, `${id}@example.com`, 'hash', 'salt', now);
+    for (const id of ['owner', 'other']) run('INSERT INTO users (id, email, password_hash, password_salt, password_iterations, created_at) VALUES (?, ?, ?, ?, 100000, ?)', id, `${id}@example.com`, 'hash', 'salt', now);
     const goal = (id: string, parent: string | null, user = 'owner', extra = '') => run(`INSERT INTO goals (id, user_id, parent_id, title, ideal, body, status, due_date,
       completed_at, sort_order, created_at, updated_at, deleted_at, last_ai_at, last_ai_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id, user, parent, `名前 ${id}`, `理想 ${id}`, `本文 ${id} ${extra}`, id === 'child' ? 'doing' : 'none', id === 'root' ? '2026-12-31' : null,

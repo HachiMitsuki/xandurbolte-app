@@ -521,3 +521,34 @@ a.goal-button { text-decoration: none; }
 .setup-steps li { border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; color: var(--steel); background: var(--white); }
 .setup-steps li.is-done { color: var(--muted); text-decoration: line-through; }
 .setup-steps li.is-next { border-color: var(--navy); color: var(--navy); font-weight: 700; }
+
+/* 登録を開いているサーバーの同意の欄・規約リンク */
+.terms-consent { display: flex; align-items: flex-start; gap: 10px; margin: 0 0 18px; }
+.terms-consent input[type="checkbox"] { flex: none; width: 22px; height: 22px; min-height: 0; margin: 1px 0 0; padding: 0; accent-color: var(--navy); }
+.terms-consent label { margin: 0; font-size: 13px; font-weight: 500; line-height: 1.6; overflow-wrap: anywhere; }
+.terms-consent a, .auth-footer a { color: var(--steel); text-underline-offset: 3px; }
+.auth-footer.terms-link { margin-top: 14px; }
+
+/* パソコン版の案内（ログイン前のカード）と、サーバーの住所・コピー */
+.desktop-download-card { width: 100%; max-width: 400px; margin-top: 18px; padding: 18px 22px; background: var(--white); border: 1px solid var(--line); border-radius: 16px; }
+.desktop-download-card .desktop-download-link { display: block; border: 1px solid var(--navy); border-radius: 8px; padding: 12px 8px; color: var(--navy); font-size: 14px; font-weight: 650; text-align: center; text-decoration: none; overflow-wrap: anywhere; }
+.desktop-download-card .desktop-download-link:hover { background: var(--lime-soft); }
+.desktop-download-card .field-hint { display: block; margin: 8px 0 14px; line-height: 1.7; }
+.server-address-lead { margin: 0 0 8px; font-size: 12px; line-height: 1.7; }
+.server-address-row { display: flex; align-items: stretch; gap: 8px; min-width: 0; }
+.server-address-value { flex: 1; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--navy); font-size: 13px; overflow-wrap: anywhere; word-break: break-all; }
+.server-address-copy { flex: none; min-width: 64px; min-height: 44px; border: 1px solid var(--navy); border-radius: 8px; background: var(--navy); color: var(--paper); font-size: 12px; padding: 0 12px; }
+.server-address-copy:hover { background: var(--steel); }
+.server-address-status { min-height: 1.4em; margin: 6px 0 0; font-size: 11px; color: var(--muted); }
+/* 左下（濃い背景）のときの色 */
+.desktop-download .server-address { margin-top: 12px; }
+.desktop-download .server-address-row { flex-direction: column; align-items: stretch; gap: 6px; }
+.desktop-download .server-address-copy { min-height: 32px; }
+.desktop-download .server-address-lead { color: rgb(245 247 238 / 80%); font-size: 11px; }
+.desktop-download .server-address-value { background: rgb(245 247 238 / 8%); border-color: rgb(245 247 238 / 25%); color: var(--paper); font-size: 12px; }
+.desktop-download .server-address-copy { background: transparent; border-color: rgb(245 247 238 / 35%); color: var(--paper); }
+.desktop-download .server-address-copy:hover { background: rgb(245 247 238 / 8%); }
+.desktop-download .server-address-status { color: rgb(245 247 238 / 80%); }
+@media (max-width: 600px) {
+  .desktop-download-card { padding: 16px; }
+}

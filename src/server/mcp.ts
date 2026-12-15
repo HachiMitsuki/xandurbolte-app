@@ -7,6 +7,7 @@ import { isObject } from './goal-validation';
 import { callTool, InvalidToolArguments, mcpTools, readToolCall, ToolFailure } from './mcp-tools';
 import { dailyLimitMessage, logUnexpectedError } from './database-errors';
 import { RecordFailure } from './team-records';
+import { isSignupOpen, isTrusted } from './access';
 import { GROK_BOT_POLL_MS, GROK_DEFAULT_DAILY_LIMIT, GROK_DEFAULT_MODEL, GROK_WAIT_MS } from './grok';
 
 const protocols = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -71,7 +72,9 @@ export function createMcpRoutes(now: () => Date, injectedStores?: Stores, option
         const ctx = c.executionCtx;
         waitUntil = (p) => ctx.waitUntil(p);
       } catch { /* app.request のテストには executionCtx が無い。 */ }
-      const result = await callTool(stores, user, key.name, timestamp, name, args, { grok: {
+      const trusted = isTrusted(c.env, user.email);
+      const result = await callTool(stores, user, key.name, timestamp, name, args, { limitGoals: isSignupOpen(c.env) && !trusted, grok: {
+        apiAllowed: trusted,
         apiKey: c.env?.XAI_API_KEY, model: /^[a-z0-9][a-z0-9.\-]{0,63}$/.test(model) ? model : GROK_DEFAULT_MODEL,
         botUrl: botUrl?.startsWith('https://') ? botUrl : undefined, botKey: botKey || undefined,
         botOwnerUserId: botOwnerUserId || undefined,

@@ -33,7 +33,7 @@ Cloudflare で **Workers & Pages**（アプリやページ）→ **Create applic
 | **Build command**（組み立てのコマンド） | `npm run build` |
 | **Build output directory**（できあがりのフォルダ） | `dist` |
 
-**Environment variables (advanced)**（環境変数・詳しい設定）に、名前 `ALLOWED_EMAILS`、値に自分のメールアドレスを入れます。これは最初に登録できる人のメールアドレスです。複数ならカンマで区切ります。招待リンクで入る人はここに入れる必要はありません。
+**Environment variables (advanced)**（環境変数・詳しい設定）に、名前 `ALLOWED_EMAILS`、値に自分のメールアドレスを入れます。これは最初に登録できる人のメールアドレスです。複数ならカンマで区切ります。招待リンクで入る人はここに入れる必要はありません。`SIGNUP_MODE`（だれでも登録できる設定）は、持ち主が運営するサイト用なので、入れません。
 
 **Save and Deploy**（保存して公開）を押します。公開が済んだら、続けて 4 でデータベースをつなぎます。
 

@@ -15,7 +15,7 @@ describe('0013 は今ある依頼の行をそのまま残して、haiku と effo
 
   function seedBefore() {
     fixture = sqliteStores(migrationFiles.filter((name) => name !== file));
-    run('INSERT INTO users VALUES (?, ?, ?, ?, 100000, ?)', 'owner', 'owner@example.com', 'hash', 'salt', now);
+    run('INSERT INTO users (id, email, password_hash, password_salt, password_iterations, created_at) VALUES (?, ?, ?, ?, 100000, ?)', 'owner', 'owner@example.com', 'hash', 'salt', now);
     run('INSERT INTO goals (id, user_id, parent_id, title, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?)', 'goal', 'owner', 'ゴール', now, now);
     run('INSERT INTO machines (id, user_id, name, key_hash, created_at) VALUES (?, ?, ?, ?, ?)', 'machine', 'owner', 'PC', hash, now);
     const insert = (id: string, model: string | null, status: string, extra: Record<string, string | null> = {}) => run(

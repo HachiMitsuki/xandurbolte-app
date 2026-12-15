@@ -40,11 +40,20 @@ export function createD1Stores(db: D1Database): Stores {
       findById: (id) => db.prepare('SELECT * FROM users WHERE id = ?').bind(id).first<UserRecord>(),
       async create(user) {
         const result = await db.prepare(`
-          INSERT INTO users (id, email, password_hash, password_salt, password_iterations, created_at)
-          VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO NOTHING
+          INSERT INTO users (id, email, password_hash, password_salt, password_iterations, created_at, signup_ip_hash, terms_accepted_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO NOTHING
         `).bind(user.id, user.email, user.password_hash, user.password_salt,
-          user.password_iterations, user.created_at).run();
+          user.password_iterations, user.created_at, user.signup_ip_hash ?? null, user.terms_accepted_at ?? null).run();
         return result.meta.changes === 1;
+      },
+      async countAll() {
+        return (await db.prepare('SELECT COUNT(*) AS n FROM users').first<{ n: number }>())?.n ?? 0;
+      },
+      async countCreatedSince(iso) {
+        return (await db.prepare('SELECT COUNT(*) AS n FROM users WHERE created_at >= ?').bind(iso).first<{ n: number }>())?.n ?? 0;
+      },
+      async countCreatedSinceByIp(ipHash, iso) {
+        return (await db.prepare('SELECT COUNT(*) AS n FROM users WHERE signup_ip_hash = ? AND created_at >= ?').bind(ipHash, iso).first<{ n: number }>())?.n ?? 0;
       },
     },
     sessions: {

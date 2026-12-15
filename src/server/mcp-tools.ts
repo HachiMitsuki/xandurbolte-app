@@ -8,6 +8,7 @@ import type { GrokQuestion } from '../shared/grok';
 import { buildGrokBotPayload, buildGrokRequest, callGrok, callGrokBot, extractCitations, grokDayStart,
   grokFailure, grokTimeoutMessage, GROK_BOT_MODEL, GROK_BOT_POLL_MS, GROK_BOT_STALE_MS, GROK_STALE_MS } from './grok';
 import { createClaudeRequest, registerMachine, replyClaudeRequest, RequestFailure, requestModelMissingMessage } from './claude-service';
+import { goalLimitMessage, UNTRUSTED_GOAL_LIMIT } from './access';
 import { canWrite, findGoalAccess, teamRef, viewerOnlyMessage, type GoalAccess } from './goal-access';
 import { isRequestEffort, isRequestModel, requestEffortGuide, requestEfforts, requestModelGuide, requestModels, type ClaudeRequest, type RequestModel } from '../shared/claude-requests';
 
@@ -18,7 +19,11 @@ export interface McpContext {
     apiKey?: string; botUrl?: string; botKey?: string; botOwnerUserId?: string;
     model: string; dailyLimit: number; fetch: typeof fetch; waitMs: number; pollMs?: number;
     waitUntil?: (p: Promise<unknown>) => void;
+    /** false なら xAI の API 経由（持ち主の費用）は使えない。Grok Bot（持ち主 ID 一致）には関係しない。 */
+    apiAllowed?: boolean;
   };
+  /** 量の上限を掛けるか（登録を開いたサーバーで、持ち主が許可していない人だけ true）。 */
+  limitGoals?: boolean;
 }
 
 function toGoalWriteResult(goal: Goal): GoalWriteResult {
@@ -216,6 +221,7 @@ async function askGrok(stores: Stores, userId: string, keyName: string, now: str
   const botOwnerUserId = config?.botOwnerUserId?.trim();
   const botConfigured = Boolean(botUrl?.startsWith('https://') && botKey && botOwnerUserId);
   const via = botConfigured && userId === botOwnerUserId ? 'bot' : 'api';
+  if (config && via === 'api' && config.apiAllowed === false) throw new ToolFailure('Grok の API は、持ち主が許可した人だけが使えます。');
   if (!config || (via === 'api' && !apiKey)) {
     if (botConfigured && userId !== botOwnerUserId) throw new ToolFailure('Grok Bot はこのサンダーボルトの持ち主だけが使えます。');
     throw new ToolFailure('Grok につなぐ設定がまだありません（Grok Bot のルーティンなら GROKBOT_WEBHOOK_URL・GROKBOT_WEBHOOK_KEY・GROKBOT_OWNER_USER_ID、xAI の API なら XAI_API_KEY を Cloudflare の秘密に入れてください）。');
@@ -456,6 +462,7 @@ export async function callTool(stores: Stores, user: PublicUser, keyName: string
       if (teamIdArg !== undefined && membership?.team_id !== teamIdArg) throw missing();
     } else if (teamIdArg !== undefined) membership = await membershipOf(teamIdArg);
     writable(membership);
+    if (context.limitGoals && await stores.goals.countOwnedLive(userId) >= UNTRUSTED_GOAL_LIMIT) throw new ToolFailure(goalLimitMessage);
     const goal: Goal = {
       id: crypto.randomUUID(), user_id: userId, parent_id: parentId, title: patch.title!, ideal: patch.ideal ?? '', body: patch.body ?? '',
       status: patch.status ?? 'none', due_date: patch.due_date ?? null, completed_at: patch.completed ? now : null,

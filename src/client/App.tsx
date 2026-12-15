@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { PublicUser } from '../shared/auth';
+import type { AuthConfig, SessionUser } from '../shared/auth';
 import type { InvitationPeek } from '../shared/teams';
-import { ApiError, authRequest, invitationApi, keyApi, teamApi, updateApi } from './api';
+import { ApiError, authConfigApi, authRequest, invitationApi, keyApi, teamApi, updateApi } from './api';
 import { GoalScreen } from './GoalScreen';
 import { TodayScreen } from './TodayScreen';
 import { AiScreen } from './AiScreen';
@@ -15,6 +15,8 @@ import { useTodayTodos } from './useTodayTodos';
 import { useTeams } from './useTeams';
 import { isDesktopApp } from './desktop-app';
 import { SetupDialog } from './SetupDialog';
+import { DesktopDownload } from './DesktopDownload';
+import { buildCredentials, needsTermsConsent, registerBlockedReason, restrictedConfig } from './signup-view';
 import { UpdateBanner } from './UpdateBanner';
 import { appVersion, appVersionText, updateBranch, updateRepoUrl, updateUpstream } from './build-info';
 import { checkForUpdate } from './update-check';
@@ -32,7 +34,9 @@ const errorMessage = (error: unknown) => error instanceof ApiError ? error.messa
 type InviteState = { token: string; peek: InvitationPeek | null; invalid: boolean };
 
 export function App() {
-  const [user, setUser] = useState<PublicUser | null>(null);
+  const [user, setUser] = useState<SessionUser | null>(null);
+  const [authConfig, setAuthConfig] = useState<AuthConfig>(restrictedConfig);
+  const [acceptTerms, setAcceptTerms] = useState(false);
   const [checking, setChecking] = useState(true);
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
@@ -50,6 +54,8 @@ export function App() {
   const [updatePermission, setUpdatePermission] = useState<{ userId: string; allowed: boolean } | null>(null);
   const userId = user?.id;
   const loggedIn = user !== null;
+  // 持ち主が許可していない人には、新しい版にする帯も、その確認の通信も出さない。
+  const trusted = user?.trusted === true;
   const today = useTodayTodos(user?.id);
   const teams = useTeams(user?.id);
   const inviteToken = route?.kind === 'join' ? route.token : null;
@@ -67,6 +73,13 @@ export function App() {
     return () => window.removeEventListener('hashchange', changed);
   }, []);
 
+  // ログイン前に登録の設定を 1 回だけ読む（読めなければ restricted＝今までの画面）。
+  useEffect(() => {
+    let active = true;
+    void authConfigApi().then((config) => { if (active) setAuthConfig(config); });
+    return () => { active = false; };
+  }, []);
+
   useEffect(() => {
     let active = true;
     void authRequest('me').then((data) => {
@@ -78,17 +91,17 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!loggedIn) return;
+    if (!loggedIn || !trusted) return;
     let active = true;
     // この App では一度だけ。StrictMode や再ログインでも同じ確認結果を使う。
     updateCheck.current ??= checkForUpdate(updateUpstream, setupStorage(), updateBranch);
     void updateCheck.current.then((latest) => { if (active) setLatestVersion(latest); });
     return () => { active = false; };
-  }, [loggedIn]);
+  }, [loggedIn, trusted]);
 
   useEffect(() => {
     setUpdatePermission(null);
-    if (!userId) return;
+    if (!userId || !trusted) return;
     let active = true;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15_000);
@@ -102,7 +115,7 @@ export function App() {
       finally { clearTimeout(timeout); }
     });
     return () => { active = false; clearTimeout(timeout); controller.abort(); };
-  }, [userId]);
+  }, [userId, trusted]);
 
   // ログインしていない人が招待リンクを開いたら、ログイン画面に招待の案内を出す（ログイン不要の peek）。
   useEffect(() => {
@@ -141,6 +154,8 @@ export function App() {
       setError('メールアドレスと10〜200文字のパスワードを入力してください。');
       return;
     }
+    const blocked = registerBlockedReason(authConfig, mode, acceptTerms);
+    if (blocked) { setError(blocked); return; }
     const joining = mode === 'register' && usableInvite;
     if (joining && !validTeamText(displayName)) {
       setError('グループでの表示名を、前後の空白を除いて1〜64文字で入力してください。');
@@ -148,9 +163,9 @@ export function App() {
     }
     setBusy(true);
     try {
-      const data = await authRequest(mode, joining
+      const data = await authRequest(mode, buildCredentials(authConfig, mode, joining
         ? { email: email.trim(), password, invite: joining.token, display_name: displayName }
-        : { email: email.trim(), password });
+        : { email: email.trim(), password }));
       setPassword('');
       if (joining) {
         // 招待付きの登録で入ったグループへ。返事にグループの ID が無いので、入ったばかりの一覧から名前で選ぶ。
@@ -209,6 +224,11 @@ export function App() {
               aria-describedby="invite-display-name-hint" onChange={(event) => setDisplayName(event.target.value)} disabled={busy} />
             <p className="field-hint" id="invite-display-name-hint">1〜64文字。グループのメンバーに見えます。</p>
           </>}
+          {needsTermsConsent(authConfig, mode) && <div className="terms-consent">
+            <input id="accept-terms" name="accept_terms" type="checkbox" required checked={acceptTerms}
+              onChange={(event) => setAcceptTerms(event.target.checked)} disabled={busy} />
+            <label htmlFor="accept-terms"><a href={authConfig.terms_url} target="_blank" rel="noopener noreferrer">利用規約とプライバシーの案内</a>に同意する</label>
+          </div>}
           {error && <p className="error-message" role="alert">{error}</p>}
           <button className="primary-button" type="submit" disabled={busy}>
             {busy ? '処理しています…' : mode === 'login' ? 'ログイン' : '登録してはじめる'}
@@ -218,6 +238,8 @@ export function App() {
           setMode(mode === 'login' ? 'register' : 'login'); setError(''); setPassword('');
         }}>{mode === 'login' ? 'はじめての方は登録する' : '登録済みの方はログイン'}</button>
       </section>
+      {!isDesktopApp() && <DesktopDownload variant="card" id="login-download" />}
+      {authConfig.signup === 'open' && <p className="auth-footer terms-link"><a href={authConfig.terms_url} target="_blank" rel="noopener noreferrer">利用規約・プライバシー</a></p>}
       <p className="auth-footer">Xandurbolte · あなたのためのワークスペース</p>
     </main>
   );
@@ -238,11 +260,7 @@ export function App() {
             {item === '今日のToDo' && !today.loading && !today.error && <span className="nav-count" aria-label={`未完了 ${today.todos.filter((row) => !row.completed_at).length}件`}>{today.todos.filter((row) => !row.completed_at).length}</span>}
           </button>)}
         </nav>
-        {!isDesktopApp() && <div className="desktop-download">
-          <a className="desktop-download-link" href="/downloads/Xandurbolte_x64-setup.exe" download
-            aria-describedby="desktop-download-hint">⬇ パソコン版をダウンロード</a>
-          <small id="desktop-download-hint">Windows 用・約 3MB。警告が出たら「保持する」→「詳細情報」→「実行」</small>
-        </div>}
+        {!isDesktopApp() && <DesktopDownload variant="sidebar" id="desktop-download" />}
         <div className="account">
           <span className="account-label">ログイン中</span>
           <span className="account-email">{user.email}</span>
@@ -255,7 +273,7 @@ export function App() {
         onLater={() => { saveSetup(setupStorage(), user.id, 'later'); setSetupOpen(false); }}
         onClose={() => setSetupOpen(false)} />}
       <main className={`main-content ${section === 'ゴール' || (section === 'グループ' && route?.kind === 'team') ? 'goals-main' : ''}`} id="main" tabIndex={-1}>
-        {latestVersion && shouldShowBanner(appVersion, latestVersion, dismissedVersion) && <UpdateBanner
+        {trusted && latestVersion && shouldShowBanner(appVersion, latestVersion, dismissedVersion) && <UpdateBanner
           key={user.id} canUpdate={updatePermission?.userId === user.id && updatePermission.allowed}
           current={appVersion} latest={latestVersion} upstream={updateUpstream} branch={updateBranch} repoUrl={updateRepoUrl}
           onLater={() => { saveDismissedVersion(setupStorage(), latestVersion); setDismissedVersion(latestVersion); }} />}

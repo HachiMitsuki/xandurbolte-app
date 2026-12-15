@@ -240,7 +240,7 @@ describe('0011 を当てても今のデータは変わらない', () => {
     try {
       const run = (sql: string, ...values: (string | number | null)[]) => fixture.sqlite.prepare(sql).run(...values);
       const ts = '2026-11-27T00:00:00.000Z';
-      run('INSERT INTO users VALUES (?, ?, ?, ?, 100000, ?)', 'owner', 'owner@example.com', 'hash', 'salt', ts);
+      run('INSERT INTO users (id, email, password_hash, password_salt, password_iterations, created_at) VALUES (?, ?, ?, ?, 100000, ?)', 'owner', 'owner@example.com', 'hash', 'salt', ts);
       run('INSERT INTO teams (id, name, created_by, created_at) VALUES (?, ?, ?, ?)', 'team', '家族', 'owner', ts);
       run(`INSERT INTO team_members (team_id, user_id, role, display_name, joined_at) VALUES ('team', 'owner', 'admin', '持ち主', ?)`, ts);
       run(`INSERT INTO team_messages (id, team_id, seq, user_id, text, created_at) VALUES ('m1', 'team', 1, 'owner', 'こんにちは', ?)`, ts);

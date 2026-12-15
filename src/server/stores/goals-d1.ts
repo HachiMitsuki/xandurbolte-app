@@ -92,6 +92,9 @@ export function createD1GoalStores(db: D1Database): Pick<Stores, 'goals' | 'goal
             goal.created_at, goal.updated_at, goal.last_ai_at, goal.last_ai_name, goal.user_id, goal.parent_id);
         await db.batch([insert, ...(goal.parent_id === null ? [] : [appendToday(goal.user_id, goal.id, goal.created_at, goal.parent_id)])]);
       },
+      async countOwnedLive(userId) {
+        return (await db.prepare('SELECT COUNT(*) AS n FROM goals WHERE user_id = ? AND deleted_at IS NULL').bind(userId).first<{ n: number }>())?.n ?? 0;
+      },
       async update(userId, id, patch, now, source) {
         const statements = [];
         if (patch.body !== undefined) {

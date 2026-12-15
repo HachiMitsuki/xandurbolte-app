@@ -1,4 +1,5 @@
-import type { AuthResponse } from '../shared/auth';
+import type { AuthConfig, AuthResponse } from '../shared/auth';
+import { normalizeAuthConfig, restrictedConfig } from './signup-view';
 import type { Goal, GoalSummary, GoalPatch, GoalComment } from '../shared/goals';
 import type { TodayTodo } from '../shared/today';
 import type { ApiKey, CreatedApiKey } from '../shared/keys';
@@ -120,7 +121,17 @@ export const invitationApi = {
 };
 
 /** 招待付きの登録だけ invite と display_name を足す（ALLOWED_EMAILS に無いメールでも登録できる）。 */
-type Credentials = { email: string; password: string; invite?: string; display_name?: string };
+type Credentials = { email: string; password: string; invite?: string; display_name?: string; accept_terms?: true };
+
+/** ログイン前に登録の設定を読む。読めなければ restricted＝今までの画面。 */
+export async function authConfigApi(signal?: AbortSignal): Promise<AuthConfig> {
+  try {
+    const response = await fetch('/api/auth/config', { credentials: 'same-origin', cache: 'no-store', ...(signal ? { signal } : {}) });
+    if (!response.ok) return restrictedConfig;
+    return normalizeAuthConfig(await response.json().catch(() => null));
+  } catch { return restrictedConfig; }
+}
+
 export async function authRequest(action: 'me' | 'login' | 'register' | 'logout', credentials?: Credentials): Promise<AuthResponse | null> {
   let response: Response;
   try {
@@ -145,5 +156,7 @@ export async function authRequest(action: 'me' | 'login' | 'register' | 'logout'
     || !('email' in data.user) || typeof data.user.email !== 'string') {
     throw new ApiError('ログイン情報を確認できませんでした。もう一度お試しください。', response.status);
   }
-  return { user: { id: data.user.id, email: data.user.email } };
+  // trusted が無い（古いサーバー）ときは true＝今までどおり全員が持ち主向けの機能を使える。
+  const trusted = 'trusted' in data.user ? data.user.trusted !== false : true;
+  return { user: { id: data.user.id, email: data.user.email, trusted } };
 }

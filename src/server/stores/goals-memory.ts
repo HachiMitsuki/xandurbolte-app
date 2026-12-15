@@ -123,6 +123,7 @@ export function createMemoryGoalStores(state: MemoryGoalState = createMemoryGoal
         goals.set(goal.id, { ...goal, team_id: null, sort_order: Math.max(-1, ...siblings.map((item) => item.sort_order)) + 1 });
         if (goal.parent_id !== null && todos.get(goal.user_id)?.has(goal.parent_id)) memoryAddToday(state, goal.user_id, goal.id, goal.created_at);
       },
+      async countOwnedLive(userId) { return [...goals.values()].filter((goal) => goal.user_id === userId && !goal.deleted_at).length; },
       async update(userId, id, patch, now, source) {
         if (!visible(userId, id)) return;
         const goal = goals.get(id)!;
