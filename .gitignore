@@ -16,3 +16,5 @@ desktop/src-tauri/gen/android/.kotlin/
 !desktop/dist/
 desktop/dist/*
 !desktop/dist/index.html
+!desktop/dist/setup.css
+!desktop/dist/setup.js

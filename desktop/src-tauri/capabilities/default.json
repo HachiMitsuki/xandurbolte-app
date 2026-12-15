@@ -1,8 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "手元の main ウィンドウだけに基本機能を許可します。本番ページへの権限は付与しません。",
+  "description": "手元の main ウィンドウの、アプリの中のページ（local）だけに基本機能と住所の保存を許可します。サーバーのページ（遠隔）には権限を付与しません。更新・案内の窓の権限も付けません（Rust の側だけで使います）。",
   "local": true,
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "allow-get-server-url",
+    "allow-save-server-url",
+    "allow-return-to-server"
+  ]
 }

@@ -1,4 +1,9 @@
 #[cfg(desktop)]
+mod server;
+#[cfg(desktop)]
+mod updates;
+
+#[cfg(desktop)]
 use std::{fs, io};
 
 #[cfg(desktop)]
@@ -16,13 +21,16 @@ use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
 #[cfg(desktop)]
-const APP_NAME: &str = "Xandurbolte";
-const MAIN_WINDOW: &str = "main";
-const APP_URL: &str = "https://xandurbolte.pages.dev/";
-const APP_HOST: &str = "xandurbolte.pages.dev";
+pub(crate) const APP_NAME: &str = "Xandurbolte";
+pub(crate) const MAIN_WINDOW: &str = "main";
+// スマホ版は今回の対象外（作らない・確かめない）。組み立てが壊れないよう、新しい本番の住所を固定で残すだけ。
+#[cfg(mobile)]
+const MOBILE_APP_URL: &str = "https://xandurbolte-app.pages.dev/";
+#[cfg(mobile)]
+const MOBILE_APP_HOST: &str = "xandurbolte-app.pages.dev";
 
 #[cfg(desktop)]
-fn window_state_flags() -> StateFlags {
+pub(crate) fn window_state_flags() -> StateFlags {
     // 表示・非表示と最小化を除き、位置・大きさ・最大化だけを記憶する。
     StateFlags::POSITION | StateFlags::SIZE | StateFlags::MAXIMIZED
 }
@@ -40,7 +48,7 @@ fn show_main_window(app: &AppHandle) -> tauri::Result<()> {
 }
 
 #[cfg(desktop)]
-fn show_or_log(app: &AppHandle) {
+pub(crate) fn show_or_log(app: &AppHandle) {
     if show_main_window(app).is_err() {
         eprintln!("Xandurbolte の窓を表示できませんでした。");
     }
@@ -111,7 +119,16 @@ fn open_external(app: &AppHandle, url: &tauri::Url) {
 
 #[cfg(desktop)]
 fn create_tray(app: &AppHandle) -> tauri::Result<()> {
+    let version = MenuItem::with_id(
+        app,
+        "version",
+        format!("{APP_NAME} {}", app.package_info().version),
+        false,
+        None::<&str>,
+    )?;
     let open = MenuItem::with_id(app, "open", "開く", true, None::<&str>)?;
+    let update = MenuItem::with_id(app, "update", "更新を確かめる", true, None::<&str>)?;
+    let change = MenuItem::with_id(app, "change", "つなぐ先を変える", true, None::<&str>)?;
     let autostart = CheckMenuItem::with_id(
         app,
         "autostart",
@@ -122,7 +139,7 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
     )?;
     sync_autostart_menu(app, &autostart);
     let quit = MenuItem::with_id(app, "quit", "終了", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &autostart, &quit])?;
+    let menu = Menu::with_items(app, &[&version, &open, &update, &change, &autostart, &quit])?;
     let icon = app
         .default_window_icon()
         .expect("先に npm run icon でアプリのアイコンを生成してください。")
@@ -136,6 +153,8 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "open" => show_or_log(app),
+            "update" => updates::check_manually(app.clone()),
+            "change" => server::open_setup_page(app),
             "autostart" => toggle_autostart(app, &autostart),
             "quit" => {
                 if app.save_window_state(window_state_flags()).is_err() {
@@ -181,7 +200,16 @@ pub fn run() {
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(window_state_flags())
                 .build(),
-        );
+        )
+        // 更新の確かめ・入れ替えと案内の窓は Rust の側だけで使う（capabilities に権限を足さない）。
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        // 住所の保存などの命令。アプリの中のページ（local）からだけ呼べる。
+        .invoke_handler(tauri::generate_handler![
+            server::get_server_url,
+            server::save_server_url,
+            server::return_to_server
+        ]);
 
     builder
         .plugin(
@@ -199,8 +227,19 @@ pub fn run() {
             let navigation_app = app.handle().clone();
             #[cfg(desktop)]
             let new_window_app = app.handle().clone();
-            let window =
-                WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::External(APP_URL.parse()?));
+            // つなぎ先が決まっていれば、その住所を開く。無ければ（初回）アプリの中の住所入力の画面を開く。
+            #[cfg(desktop)]
+            let start_url = {
+                let saved = server::load(app.handle());
+                app.manage(server::ServerState::new(saved.clone()));
+                match saved {
+                    Some(server) => WebviewUrl::External(server),
+                    None => WebviewUrl::App("index.html".into()),
+                }
+            };
+            #[cfg(mobile)]
+            let start_url = WebviewUrl::External(MOBILE_APP_URL.parse()?);
+            let window = WebviewWindowBuilder::new(app, MAIN_WINDOW, start_url);
             #[cfg(desktop)]
             let window = window
                 .title(APP_NAME)
@@ -211,11 +250,19 @@ pub fn run() {
                 .visible(false)
                 .focused(false);
             let window = window.on_navigation(move |url| {
-                // 似た名前のドメインや別ポートも許可せず、本番の HTTPS だけを表示する。
-                if url.scheme() == "https"
-                    && url.host_str() == Some(APP_HOST)
-                    && url.port_or_known_default() == Some(443)
-                {
+                // アプリの中の画面と、保存したつなぎ先（https・443 だけ）以外は窓に出さず、ブラウザへ渡す。
+                // 似た名前のドメインや別ポートも許可しない。
+                #[cfg(desktop)]
+                let allowed = server::is_local_page(url)
+                    || navigation_app
+                        .try_state::<server::ServerState>()
+                        .and_then(|state| state.get())
+                        .is_some_and(|saved| server::is_server_url(url, &saved));
+                #[cfg(mobile)]
+                let allowed = url.scheme() == "https"
+                    && url.host_str() == Some(MOBILE_APP_HOST)
+                    && url.port_or_known_default() == Some(443);
+                if allowed {
                     true
                 } else {
                     open_external(&navigation_app, url);
@@ -253,6 +300,7 @@ pub fn run() {
                 });
 
                 create_tray(app.handle())?;
+                updates::start_background(app.handle());
                 if autostart_launch {
                     window.hide()?;
                 } else {

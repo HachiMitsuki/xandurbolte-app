@@ -1,0 +1,11 @@
+{
+  "version": "0.2.0",
+  "notes": "Desktop 0.2.0: enter server address at first run, auto update",
+  "pub_date": "2026-12-15T07:07:54Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcDcxeE1xSmhveDdMalFnYWkwUFJFTWdqSUlKbVFGN09YS2lOZGxKLzNLY0V0WWVaTXRUWjQvTENtcmdRbnVKRE80b2p2ZHQrbk9uY3I2VEVCeHBoblAxTjBqMG8vancwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MzE4NDczCWZpbGU6WGFuZHVyYm9sdGVfMC4yLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuMi4wCkJmc1JiRG4vUTFWVi93MTdNQWxFQnlZbjVuVmgyTitsQ20yb1RtZXVNUDVXYVlxVFNSZnh2ZmNQQ1p6dW04L1hGcWV0RlQ1V2hoY2txOVNMVnBKM0JRPT0K",
+      "url": "Xandurbolte_x64-setup.exe"
+    }
+  }
+}

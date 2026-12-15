@@ -5,7 +5,9 @@ import { hashSessionToken, SESSION_COOKIE, SESSION_MAX_AGE } from '../src/server
 import { createMemoryStores } from '../src/server/stores/memory';
 
 const origin = 'https://xandurbolte.example';
-const path = '/downloads/Xandurbolte_x64-setup.exe';
+// ログインが要るファイル（更新用の公開ファイルとは別の名前）
+const path = '/downloads/private/Xandurbolte_x64-setup.exe';
+const installerPath = '/downloads/Xandurbolte_x64-setup.exe';
 const credentials = { email: 'you@example.com', password: 'test-password-only' };
 const installer = new Uint8Array([0x4d, 0x5a, 0x00, 0xff]);
 
@@ -157,5 +159,117 @@ describe('ログインした人だけに静的ファイルを渡す', () => {
     expect(response.status).toBe(404);
     expect(await response.text()).toBe('Not found');
     expect(response.headers.get('cache-control')).toBe('private, no-store');
+  });
+});
+
+describe('ログインなしで渡す更新用のファイル（パソコン版の自動更新が取りに来る）', () => {
+  const manifest = {
+    version: '0.2.0',
+    notes: 'テスト',
+    pub_date: '2026-12-15T00:00:00Z',
+    platforms: { 'windows-x86_64': { signature: 'c2lnbmF0dXJl', url: 'Xandurbolte_x64-setup.exe' } },
+  };
+  const json = (value: unknown) => new Response(JSON.stringify(value), {
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=3600' },
+  });
+
+  // stores を渡さない。ログインの確かめ（D1）を呼べば env.DB が無いので落ちる＝呼んでいないことの確認になる。
+  function publicRequest(
+    downloadPath: string,
+    next: () => Promise<Response>,
+    init: RequestInit = {},
+    base = origin,
+  ) {
+    return handleDownload(new Request(`${base}${downloadPath}`, init), {} as Bindings, next);
+  }
+
+  it.each(['GET', 'HEAD'])('latest.json はログインなしで返し、住所を呼ばれたサーバーに合わせる (%s)', async (method) => {
+    const next = vi.fn(async () => json(manifest));
+    const response = await publicRequest('/downloads/latest.json', next, { method });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/json; charset=UTF-8');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    if (method === 'HEAD') {
+      expect(await response.text()).toBe('');
+      return;
+    }
+    expect(await response.json()).toEqual({
+      ...manifest,
+      platforms: { 'windows-x86_64': { signature: 'c2lnbmF0dXJl', url: `${origin}/downloads/Xandurbolte_x64-setup.exe` } },
+    });
+  });
+
+  it('サーバーごとに、そのサーバーの住所へ書き換える', async () => {
+    const next = async () => json(manifest);
+    const other = 'https://friend-copy.pages.dev';
+    const body = await (await publicRequest('/downloads/latest.json', next, {}, other)).json() as typeof manifest;
+    expect(body.platforms['windows-x86_64'].url).toBe(`${other}/downloads/Xandurbolte_x64-setup.exe`);
+  });
+
+  it('同じサーバーの外を指す住所は渡さない。残りが無ければ 404', async () => {
+    const mixed = {
+      ...manifest,
+      platforms: {
+        'windows-x86_64': { signature: 'a', url: `${origin}/downloads/Xandurbolte_x64-setup.exe` },
+        'windows-aarch64': { signature: 'b', url: 'https://evil.example/x.exe' },
+        'darwin-x86_64': { signature: 'c', url: '//evil.example/x.exe' },
+        'linux-x86_64': { signature: 'd' },
+      },
+    };
+    const body = await (await publicRequest('/downloads/latest.json', async () => json(mixed))).json() as typeof manifest;
+    expect(Object.keys(body.platforms)).toEqual(['windows-x86_64']);
+    const none = { ...manifest, platforms: { 'windows-x86_64': { signature: 'a', url: 'https://evil.example/x.exe' } } };
+    expect((await publicRequest('/downloads/latest.json', async () => json(none))).status).toBe(404);
+  });
+
+  it.each([
+    ['未配置（静的配信が 404）', () => new Response('Not found', { status: 404 })],
+    ['SPA 代替の HTML', () => new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } })],
+    ['JSON ではない', () => new Response('not json', { headers: { 'Content-Type': 'application/json' } })],
+    ['版が無い', () => json({ platforms: manifest.platforms })],
+    ['platforms が無い', () => json({ version: '0.2.0' })],
+  ])('latest.json が使えない形なら 404 (%s)', async (_name, make) => {
+    const response = await publicRequest('/downloads/latest.json', async () => make());
+    expect(response.status).toBe(404);
+    expect(await response.text()).toBe('そのファイルはありません。');
+  });
+
+  it.each(['GET', 'HEAD'])('インストーラーと署名ファイルはログインなしで渡す (%s)', async (method) => {
+    for (const downloadPath of [installerPath, `${installerPath}.sig`]) {
+      const next = vi.fn(async () => new Response(method === 'HEAD' ? null : installer, {
+        headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'public, max-age=3600' },
+      }));
+      const response = await publicRequest(downloadPath, next, { method });
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('public, no-cache');
+      expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+      if (downloadPath === installerPath) {
+        expect(response.headers.get('content-disposition')).toBe('attachment; filename="Xandurbolte_x64-setup.exe"');
+      }
+    }
+  });
+
+  it.each([
+    '/downloads/private/latest.json',
+    '/downloads/latest.json.bak',
+    '/downloads/Latest.json',
+    '/downloads/Xandurbolte_x64-setup.exe.old',
+    '/downloads/other-setup.exe',
+  ])('名前がぴったり同じでないファイルは、今までどおりログインが要る (%s)', async (downloadPath) => {
+    const next = vi.fn(async () => new Response('x'));
+    const response = await handleDownload(new Request(`${origin}${downloadPath}`), {} as Bindings, next, {
+      stores: createMemoryStores(),
+    });
+    expect(response.status).toBe(401);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it.each(['POST', 'PUT', 'DELETE'])('公開ファイルも GET・HEAD 以外は 405 (%s)', async (method) => {
+    const next = vi.fn(async () => json(manifest));
+    const response = await publicRequest('/downloads/latest.json', next, { method });
+    expect(response.status).toBe(405);
+    expect(next).not.toHaveBeenCalled();
   });
 });

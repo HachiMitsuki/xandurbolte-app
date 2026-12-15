@@ -4,6 +4,26 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Xandurbolte</title>
+    <link rel="stylesheet" href="setup.css">
   </head>
-  <body>Xandurbolte を開いています…</body>
+  <body>
+    <main class="card">
+      <h1 id="title">つなぐサーバーを決めます</h1>
+      <p id="lead">Xandurbolte を用意した人（ふつうは自分）のサーバーの住所を入れてください。</p>
+      <p id="current" class="current" hidden>今のつなぎ先: <span id="current-url"></span></p>
+      <form id="form" novalidate>
+        <label for="url">サーバーの住所</label>
+        <p class="example" id="example">例: https://〇〇.pages.dev/</p>
+        <div class="row">
+          <input id="url" name="url" type="text" inputmode="url" autocomplete="off"
+            autocapitalize="off" spellcheck="false" placeholder="https://" aria-describedby="example message">
+          <button id="submit" type="submit">つなぐ</button>
+          <button id="cancel" type="button" class="secondary" hidden>やめる</button>
+        </div>
+        <p id="message" class="message" role="status" aria-live="polite"></p>
+      </form>
+      <p id="hint" class="hint">あとで変えるときは、画面右下のトレイのアイコンを右クリック →「つなぐ先を変える」</p>
+    </main>
+    <script src="setup.js"></script>
+  </body>
 </html>

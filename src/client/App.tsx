@@ -241,7 +241,7 @@ export function App() {
         {!isDesktopApp() && <div className="desktop-download">
           <a className="desktop-download-link" href="/downloads/Xandurbolte_x64-setup.exe" download
             aria-describedby="desktop-download-hint">⬇ パソコン版をダウンロード</a>
-          <small id="desktop-download-hint">Windows 用・約 2MB。警告が出たら「保持する」→「詳細情報」→「実行」</small>
+          <small id="desktop-download-hint">Windows 用・約 3MB。警告が出たら「保持する」→「詳細情報」→「実行」</small>
         </div>}
         <div className="account">
           <span className="account-label">ログイン中</span>

@@ -93,7 +93,11 @@
 
    Push-Location -LiteralPath $publicRepo
    try {
-       Remove-Item -LiteralPath 'public/downloads/Xandurbolte_x64-setup.exe', 'wrangler.toml' -Force -ErrorAction Stop
+       Remove-Item -LiteralPath 'wrangler.toml' -Force -ErrorAction Stop
+       # 0.1.1 以前のインストーラー（持ち主のサーバーの住所入り・更新なし）は、更新の知らせ latest.json と組でなければ入れない
+       if (-not (Test-Path -LiteralPath 'public/downloads/latest.json')) {
+           Remove-Item -LiteralPath 'public/downloads/Xandurbolte_x64-setup.exe' -Force -ErrorAction SilentlyContinue
+       }
        # 下の「公開しない物」と同じ条件。ファイル名だけを表示する
        rg --hidden --no-ignore -l -i 'mitsu[k]ii|desktop-uhs5hu[v]|D:[\\/]clau[d]e|@gmail[.]com' . -g '!.git/**' -g '!**/dist/**' -g '!**/node_modules/**' -g '!**/.wrangler/**'
        if ($LASTEXITCODE -ne 1) { throw '個人情報が残っているか、検索に失敗しました' }
@@ -118,7 +122,7 @@
 
 | ファイル | 理由・除外を外す条件 |
 | --- | --- |
-| `public/downloads/Xandurbolte_x64-setup.exe` | パソコン版が持ち主のサーバーの住所を中に持っているため。接続先を最初に入れる形（Q-c）ができたら、この除外を外す |
+| `public/downloads/Xandurbolte_x64-setup.exe`（`latest.json` が同じ所に無いとき） | `latest.json` が無い＝パソコン版 0.2.0 の出し方をまだしていない。この場合の installer は 0.1.1 以前で、持ち主のサーバーの住所が入っているため。`release-desktop.ps1` で 0.2.0 以降を作ったら、この除外は働かない |
 | `wrangler.toml` | 持ち主の D1 の番号と設定が入っているため。Cloudflare はこのファイルを設定の正本にするので、写した人の画面の設定が効かなくなる。写した人は [SETUP.md](SETUP.md) のとおり画面でつなぐ。新しいつなぎ先などの設定を足す版は「大」の版にし、`CHANGELOG.md` に相手の手作業を書く |
 
 除外するのは公開用へ展開したコピーだけ。開発用のファイルは残す。
@@ -139,4 +143,26 @@ wrangler と同じ `d1_migrations` にファイル名で記録するため、手
 - 公開用 `HachiMitsuki/xandurbolte-app` を作り、最初の配る版 `1.0.0` を出した（2026-12-12。`release` の枝とタグ `v1.0.0`）
 - `1.0.1` で公開用から `wrangler.toml` を外し、写した人が Cloudflare の画面で自分の D1 をつなげるようにする。[SETUP.md](SETUP.md) に初めの手順をまとめた。開発用の `wrangler.toml` は持ち主の本番とローカルの開発に使うため残す
 - 画面に版を出して帯で知らせる仕組みと、表の更新をアプリが自分で当てる仕組みは `1.0.0` に入っている。帯の無い版を配ると、その人には次の版の知らせが届かないため、この 2 つは外さない
-- パソコン版のインストーラーは公開用に入れていない（上の「公開しない物」）。ほかの人は、接続先を最初に入れる形ができるまでブラウザで使う
+- パソコン版（0.2.0 から）は、サーバーの住所を中に持たず、最初に入れてもらう形になった。そのため、インストーラー・署名ファイル・更新の知らせ（`public/downloads/` の 3 ファイル）を公開用にも入れる。写した人の画面の「パソコン版をダウンロード」はそのまま使える。出し方は下の「パソコン版の出し方」
+
+## パソコン版の出し方（持ち主・この PC で行う）
+
+パソコン版（`desktop/`・Tauri）の版の番号の正本は `desktop/src-tauri/tauri.conf.json` の `version`（ウェブの `package.json` とは別）。パソコン版は、サーバー（`保存した住所 + /downloads/latest.json`）を見て、自分より新しい版があれば入れ替える。**番号を上げずに出すと、入れている人には更新が届かない。**
+
+なぜこうしているか: パソコン版が、偽の更新を入れないよう、版に付けた署名（はちみつきさんだけが持つ鍵で付ける）を必ず確かめるため。署名の確かめは切れない（Tauri の決まり）。
+
+### 署名の鍵（最初の 1 回）
+
+1. `desktop` で `npm install`（Tauri の道具を入れる）
+2. `pwsh -File desktop/scripts/new-updater-key.ps1`（パスワードは、道具が聞いてくるので自分で決める。鍵は `~/.xandurbolte-signing/updater.key` と `updater.key.pub`）
+3. `updater.key` を PC の外にも 1 つ控え（USB メモリやパスワード管理ソフトの添付など）、パスワードは別の場所に控える。**鍵をなくすと、もう配った人に更新を届けられず、入れ直してもらうことになる。漏れると偽の更新を入れられる。** 鍵とパスワードは、チャット・ゴールの本文・記録・コミットに書かない
+
+### 版を出すとき
+
+1. `tauri.conf.json` の `version` を上げ、`CHANGELOG.md` に書く
+2. `pwsh -File desktop/scripts/release-desktop.ps1 -Notes "変わったこと（1 行）"`（パスワードを聞かれる。組み立て・署名・私的な文字列の検索・`public/downloads/` の 3 ファイルの更新までを行う。検索で 1 件でも見つかれば何もコピーせず止まる）
+3. `public/downloads/` の 3 ファイル（`Xandurbolte_x64-setup.exe`・`.exe.sig`・`latest.json`）をコミットする（開発用の `main`）
+4. 上の「出し方」のとおり、ウェブの版を出す。インストーラーは公開用にも入る（`latest.json` の住所は相対で、サーバーが自分の住所に書き換えて返す）
+5. 入れている人は、次に起動したとき（約 20 秒後）か、6 時間ごとの確かめで、自動で新しくなる。すぐ入れたいときはトレイの「更新を確かめる」
+
+**パソコン版 0.1.1 を入れている人は、更新の仕組みを持っていないので、0.2.0 を 1 回だけ手で入れ直す。** 最初の 1 回だけ、つなぐサーバーの住所を入れる。
