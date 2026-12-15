@@ -99,6 +99,15 @@ describe('1押しの更新 API', () => {
       method: 'POST', body: JSON.stringify({ branch: 'release' }),
     }));
   });
+  it('UPDATE_BRANCH が next なら next を、不正な値なら release を GitHub に送る', async () => {
+    for (const [value, sent] of [['next', 'next'], ['../x', 'release'], ['a b', 'release']] as const) {
+      env.UPDATE_BRANCH = value;
+      fetcher.mockClear();
+      fetcher.mockResolvedValue(Response.json({ merge_type: 'fast-forward' }));
+      expect((await request('apply')).status).toBe(200);
+      expect(fetcher).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.objectContaining({ body: JSON.stringify({ branch: sent }) }));
+    }
+  });
   it('招待で入った人（guest）も、許可リストになくても更新できる', async () => {
     expect((await safeBody(await request('status', guestCookie))).can_update).toBe(true);
     expect(fetcher).not.toHaveBeenCalled();

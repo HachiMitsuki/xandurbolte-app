@@ -31,6 +31,8 @@ export interface Bindings {
   ALLOWED_EMAILS?: string;
   UPDATE_GITHUB_TOKEN?: string;
   UPDATE_REPO_URL?: string;
+  /** 合わせる枝の名前（既定 release。先行の枝 next を受け取る本番だけ next にする）。 */
+  UPDATE_BRANCH?: string;
   LINE_NOTIFY_SHARED_SECRET?: string;
   LINE_DAI_CHANNEL_ACCESS_TOKEN?: string;
   LINE_NOTIFY_TO_USER_ID?: string;

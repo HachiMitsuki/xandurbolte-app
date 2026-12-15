@@ -21,9 +21,14 @@ export function isNewer(latest: string, current: string): boolean {
   return false;
 }
 
-export function latestVersionUrl(upstream: string): string | null {
+/** 配る版の枝の名前。既定は release。先行の枝 next などを環境変数 UPDATE_BRANCH で選ぶ。形が不正なら release に戻す。 */
+export function safeBranch(branch: string): string {
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(branch) && !branch.includes('..') ? branch : 'release';
+}
+
+export function latestVersionUrl(upstream: string, branch = 'release'): string | null {
   if (upstream.match(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/)?.[0] !== upstream) return null;
-  return `https://raw.githubusercontent.com/${upstream}/release/package.json`;
+  return `https://raw.githubusercontent.com/${upstream}/${safeBranch(branch)}/package.json`;
 }
 
 export function readLatestFromPackageJson(json: unknown): string | null {
@@ -31,12 +36,13 @@ export function readLatestFromPackageJson(json: unknown): string | null {
   return typeof json.version === 'string' && parseVersion(json.version) ? json.version : null;
 }
 
-export function updateLinks(upstream: string, repoUrl: string): { update: string; changelog: string } {
+export function updateLinks(upstream: string, repoUrl: string, branch = 'release'): { update: string; changelog: string } {
+  const ref = safeBranch(branch);
   const source = latestVersionUrl(upstream) ? upstream : 'HachiMitsuki/xandurbolte-app';
   const validRepo = repoUrl.match(/^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/?$/)?.[0] === repoUrl;
   return {
-    update: validRepo ? `${repoUrl.replace(/\/$/, '')}/tree/release` : `https://github.com/${source}/blob/release/UPDATING.md`,
-    changelog: `https://github.com/${source}/blob/release/CHANGELOG.md`,
+    update: validRepo ? `${repoUrl.replace(/\/$/, '')}/tree/${ref}` : `https://github.com/${source}/blob/${ref}/UPDATING.md`,
+    changelog: `https://github.com/${source}/blob/${ref}/CHANGELOG.md`,
   };
 }
 

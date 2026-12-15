@@ -3,12 +3,12 @@ import { ApiError, updateApi } from './api';
 import { bannerText, nextUpdateState, updateActionView, updateLinks, type UpdateState } from './update-view';
 import { watchUpdateVersion } from './update-poll';
 
-type Props = { current: string; latest: string; upstream: string; repoUrl: string; canUpdate?: boolean; onLater: () => void };
+type Props = { current: string; latest: string; upstream: string; branch?: string; repoUrl: string; canUpdate?: boolean; onLater: () => void };
 
-export function UpdateBanner({ current, latest, upstream, repoUrl, canUpdate = false, onLater }: Props) {
+export function UpdateBanner({ current, latest, upstream, branch = 'release', repoUrl, canUpdate = false, onLater }: Props) {
   const [state, setState] = useState<UpdateState>({ phase: 'idle' });
   const applying = useRef<AbortController | null>(null);
-  const links = updateLinks(upstream, repoUrl);
+  const links = updateLinks(upstream, repoUrl, branch);
   const view = updateActionView(canUpdate, state);
   const startedAt = state.phase === 'waiting' ? state.startedAt : null;
   useEffect(() => {

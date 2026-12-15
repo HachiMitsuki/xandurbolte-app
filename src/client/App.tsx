@@ -16,7 +16,7 @@ import { useTeams } from './useTeams';
 import { isDesktopApp } from './desktop-app';
 import { SetupDialog } from './SetupDialog';
 import { UpdateBanner } from './UpdateBanner';
-import { appVersion, appVersionText, updateRepoUrl, updateUpstream } from './build-info';
+import { appVersion, appVersionText, updateBranch, updateRepoUrl, updateUpstream } from './build-info';
 import { checkForUpdate } from './update-check';
 import { readDismissedVersion, saveDismissedVersion, shouldShowBanner } from './update-view';
 import { readSetup, saveSetup, setupStorage, shouldCheckSetup, shouldOfferSetup } from './setup-view';
@@ -81,7 +81,7 @@ export function App() {
     if (!loggedIn) return;
     let active = true;
     // この App では一度だけ。StrictMode や再ログインでも同じ確認結果を使う。
-    updateCheck.current ??= checkForUpdate(updateUpstream, setupStorage());
+    updateCheck.current ??= checkForUpdate(updateUpstream, setupStorage(), updateBranch);
     void updateCheck.current.then((latest) => { if (active) setLatestVersion(latest); });
     return () => { active = false; };
   }, [loggedIn]);
@@ -257,7 +257,7 @@ export function App() {
       <main className={`main-content ${section === 'ゴール' || (section === 'グループ' && route?.kind === 'team') ? 'goals-main' : ''}`} id="main" tabIndex={-1}>
         {latestVersion && shouldShowBanner(appVersion, latestVersion, dismissedVersion) && <UpdateBanner
           key={user.id} canUpdate={updatePermission?.userId === user.id && updatePermission.allowed}
-          current={appVersion} latest={latestVersion} upstream={updateUpstream} repoUrl={updateRepoUrl}
+          current={appVersion} latest={latestVersion} upstream={updateUpstream} branch={updateBranch} repoUrl={updateRepoUrl}
           onLater={() => { saveDismissedVersion(setupStorage(), latestVersion); setDismissedVersion(latestVersion); }} />}
         {section === '設定' && <header className="page-header"><p className="eyebrow">マイワークスペース</p><h1>{section}</h1></header>}
         {error && <p className="error-message" role="alert">{error}</p>}

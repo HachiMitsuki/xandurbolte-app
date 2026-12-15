@@ -43,7 +43,7 @@ vitest.config.cjs       テスト設定
 
 ログアウトの下に版を表示します（スマホも同じ）。組み立て時に `vite.config.ts` が `package.json` の `version` を `__APP_VERSION__` に、`CF_PAGES_COMMIT_SHA` または `WORKERS_CI_COMMIT_SHA` の先頭7文字を `__APP_COMMIT__` に埋め込みます。コミット番号が無ければ版だけを表示します。
 
-環境変数 `UPDATE_UPSTREAM`（既定 `HachiMitsuki/xandurbolte-app`）と `UPDATE_REPO_URL`（写しの GitHub の住所、既定は空）も**組み立て時**に読み、`__UPDATE_UPSTREAM__`・`__UPDATE_REPO_URL__` に埋め込みます。変更後は再度組み立てが必要です。写しの住所が未設定・不正なら、更新リンクは元の `release` の `UPDATING.md` を開きます。
+環境変数 `UPDATE_UPSTREAM`（既定 `HachiMitsuki/xandurbolte-app`）と `UPDATE_REPO_URL`（写しの GitHub の住所、既定は空）も**組み立て時**に読み、`__UPDATE_UPSTREAM__`・`__UPDATE_REPO_URL__` に埋め込みます。変更後は再度組み立てが必要です。環境変数 `UPDATE_BRANCH`（既定 `release`）で、帯が比べる枝と 1 押しで合わせる枝を選べます（組み立て時とサーバーの両方で読みます。持ち主の本番が先行の枝 `next` を見るための物で、ふつうは付けません）。写しの住所が未設定・不正なら、更新リンクは元の `release` の `UPDATING.md` を開きます。
 
 ログイン後、App の最初の表示で一度だけ元の `release/package.json` を確認します。10秒で中止し、定期的な読み直しはしません。結果は localStorage（端末の保存領域）の `xandurbolte.update.v1` に `{checked_at: ISO文字列, latest: string|null}` で6時間保存します。失敗の `null` も保存し、有効な控えがあれば通信しません。取得失敗は画面に出しません。
 

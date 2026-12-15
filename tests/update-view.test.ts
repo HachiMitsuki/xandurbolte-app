@@ -59,6 +59,14 @@ describe('配る枝と更新のリンク', () => {
     expect(latestVersionUrl(upstream)).toBe(`https://raw.githubusercontent.com/${upstream}/release/package.json`);
     expect(latestVersionUrl('my-org/app.name_v2-1')).toBe('https://raw.githubusercontent.com/my-org/app.name_v2-1/release/package.json');
   });
+  it('枝を next にすると、読む先・写しの画面・変更点が next になる。不正な枝名は release に戻す', () => {
+    expect(latestVersionUrl(upstream, 'next')).toBe(`https://raw.githubusercontent.com/${upstream}/next/package.json`);
+    expect(updateLinks(upstream, 'https://github.com/my-name/my.repo_1', 'next')).toEqual({
+      update: 'https://github.com/my-name/my.repo_1/tree/next',
+      changelog: `https://github.com/${upstream}/blob/next/CHANGELOG.md`,
+    });
+    for (const bad of ['', '../x', 'a/b', 'a b', '-x', 'a\n']) expect(latestVersionUrl(upstream, bad)).toBe(`https://raw.githubusercontent.com/${upstream}/release/package.json`);
+  });
   it.each(['', 'owner', '/repo', 'owner/', 'owner/repo/main', 'owner_name/repo', 'https://github.com/owner/repo', 'owner/repo?x', 'owner/repo#x', 'owner/repo\n', 'owner/repo ', 'owner/日本語'])('不正な upstream %j を使わない', (value) => {
     expect(latestVersionUrl(value)).toBeNull();
     expect(updateLinks(value, '').update).toBe(`https://github.com/${upstream}/blob/release/UPDATING.md`);

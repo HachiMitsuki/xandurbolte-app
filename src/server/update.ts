@@ -12,6 +12,12 @@ function updateRepository(env: Bindings): string | null {
   return env.UPDATE_GITHUB_TOKEN && match?.[0] === url ? match[1]! : null;
 }
 
+/** 合わせる枝。環境変数 UPDATE_BRANCH（既定 release）。形が不正なら release。 */
+function updateBranch(env: Bindings): string {
+  const value = env.UPDATE_BRANCH ?? 'release';
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value) && !value.includes('..') ? value : 'release';
+}
+
 export function createUpdateRoutes(now: () => Date, fetcher: typeof fetch) {
   const app = new Hono<AppEnv>();
   app.use('*', sessionAuthentication(now));
@@ -23,6 +29,7 @@ export function createUpdateRoutes(now: () => Date, fetcher: typeof fetch) {
 
   app.post('/apply', async (c) => {
     const repository = updateRepository(c.env);
+    const branch = updateBranch(c.env);
     if (!repository) return c.json({ error: '1 押しの更新は設定されていません。' }, 409);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15_000);
@@ -36,7 +43,7 @@ export function createUpdateRoutes(now: () => Date, fetcher: typeof fetch) {
           'User-Agent': 'xandurbolte-update',
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ branch: 'release' }),
+        body: JSON.stringify({ branch }),
       });
       // Workers が対応する manual で転送を止め、Authorization を転送先へ送らない。
       if (response.status >= 300 && response.status < 400) return c.json({ error: unavailable }, 502);

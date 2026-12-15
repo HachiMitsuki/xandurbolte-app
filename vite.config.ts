@@ -12,6 +12,7 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(version),
     __APP_COMMIT__: JSON.stringify((env.CF_PAGES_COMMIT_SHA || env.WORKERS_CI_COMMIT_SHA || '').slice(0, 7)),
     __UPDATE_UPSTREAM__: JSON.stringify(env.UPDATE_UPSTREAM || 'HachiMitsuki/xandurbolte-app'),
+    __UPDATE_BRANCH__: JSON.stringify(env.UPDATE_BRANCH || 'release'),
     __UPDATE_REPO_URL__: JSON.stringify(env.UPDATE_REPO_URL || ''),
   },
   server: {
