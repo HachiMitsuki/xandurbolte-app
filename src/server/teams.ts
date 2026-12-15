@@ -11,7 +11,7 @@ import { japanDay, runTranscription, wavSeconds } from './transcribe';
 import { logUnexpectedError } from './database-errors';
 import { isObject, readGoalPatch, validDate, validText } from './goal-validation';
 import { hashApiKey } from './keys';
-import { goalLimitMessage, isSignupOpen, isTrusted, teamLimitMessage, UNTRUSTED_GOAL_LIMIT, UNTRUSTED_TEAM_LIMIT } from './access';
+import { freeGoalLimit, freeTeamLimit, goalLimitMessage, isSignupOpen, isTrusted, reachedLimit, teamLimitMessage } from './access';
 import { createClaudeRequest, RequestFailure, requestEffortInvalidMessage, requestModelRequiredMessage } from './claude-service';
 import { isRequestEffort, isRequestModel } from '../shared/claude-requests';
 
@@ -75,8 +75,9 @@ export function createTeamRoutes(now: () => Date) {
     const displayName = isObject(data) ? readTeamText(data.display_name) : null;
     if (!name || !displayName) return c.json({ error: 'グループの名前と自分の表示名を、それぞれ前後の空白を除いて1〜64文字で入力してください。' }, 400);
     const userId = c.get('goalUser')!.id, timestamp = now().toISOString();
-    if (isSignupOpen(c.env) && !isTrusted(c.env, c.get('goalUser')!.email) && await c.get('stores').teams.countCreatedLive(userId) >= UNTRUSTED_TEAM_LIMIT) {
-      return c.json({ error: teamLimitMessage }, 400);
+    const teamLimit = freeTeamLimit(c.env);
+    if (isSignupOpen(c.env) && !isTrusted(c.env, c.get('goalUser')!.email) && reachedLimit(await c.get('stores').teams.countCreatedLive(userId), teamLimit)) {
+      return c.json({ error: teamLimitMessage(teamLimit) }, 400);
     }
     const team = { id: crypto.randomUUID(), name, created_by: userId, created_at: timestamp, deleted_at: null };
     await c.get('stores').teams.create(team, { team_id: team.id, user_id: userId, role: 'admin', display_name: displayName, joined_at: timestamp, invitation_id: null });
@@ -219,8 +220,9 @@ export function createTeamRoutes(now: () => Date) {
     const store = c.get('stores').teamGoals, teamId = result.ok.team_id, userId = result.ok.user_id;
     const parentId = data.parent_id as string | null | undefined ?? null;
     if (parentId !== null && !await store.findGoal(teamId, parentId)) return c.json(missing, 404);
-    if (isSignupOpen(c.env) && !isTrusted(c.env, c.get('goalUser')!.email) && await c.get('stores').goals.countOwnedLive(userId) >= UNTRUSTED_GOAL_LIMIT) {
-      return c.json({ error: goalLimitMessage }, 400);
+    const goalLimit = freeGoalLimit(c.env);
+    if (isSignupOpen(c.env) && !isTrusted(c.env, c.get('goalUser')!.email) && reachedLimit(await c.get('stores').goals.countOwnedLive(userId), goalLimit)) {
+      return c.json({ error: goalLimitMessage(goalLimit) }, 400);
     }
     const timestamp = now().toISOString();
     const goal: Goal = {

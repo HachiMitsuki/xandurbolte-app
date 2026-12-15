@@ -41,6 +41,10 @@ export interface Bindings {
   SIGNUP_TOTAL_LIMIT?: string;
   /** 同じ回線から 1 時間に受け付ける登録の数（既定 3・0 は上限なし）。 */
   SIGNUP_IP_HOURLY_LIMIT?: string;
+  /** 無料の人（許可リスト外）が作れるゴールの数（既定 100・0 は上限なし。登録を開いたときだけ効く）。 */
+  FREE_GOAL_LIMIT?: string;
+  /** 無料の人（許可リスト外）が作れるグループの数（既定 3・0 は上限なし。登録を開いたときだけ効く）。 */
+  FREE_TEAM_LIMIT?: string;
   UPDATE_GITHUB_TOKEN?: string;
   UPDATE_REPO_URL?: string;
   /** 合わせる枝の名前（既定 release。先行の枝 next を受け取る本番だけ next にする）。 */

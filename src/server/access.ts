@@ -7,13 +7,22 @@ export interface AccessEnv {
   SIGNUP_DAILY_LIMIT?: string;
   SIGNUP_TOTAL_LIMIT?: string;
   SIGNUP_IP_HOURLY_LIMIT?: string;
+  FREE_GOAL_LIMIT?: string;
+  FREE_TEAM_LIMIT?: string;
 }
 
-/** trusted でない人が作れるゴールの数・グループの数の上限（登録を開いたサーバーだけ）。 */
-export const UNTRUSTED_GOAL_LIMIT = 2000;
-export const UNTRUSTED_TEAM_LIMIT = 5;
-export const goalLimitMessage = `作れるゴールの数の上限（${UNTRUSTED_GOAL_LIMIT} 件）に達しました。`;
-export const teamLimitMessage = `作れるグループの数の上限（${UNTRUSTED_TEAM_LIMIT} 個）に達しました。`;
+/**
+ * 無料の人（許可リストに入っていない人）が作れるゴールの数・グループの数の上限（登録を開いたサーバーだけ）。
+ * 環境変数 FREE_GOAL_LIMIT・FREE_TEAM_LIMIT で変えられ、0 は「その上限を使わない」。
+ */
+export const DEFAULT_FREE_GOAL_LIMIT = 100;
+export const DEFAULT_FREE_TEAM_LIMIT = 3;
+export const freeGoalLimit = (env: AccessEnv | undefined): number => readLimit(env?.FREE_GOAL_LIMIT, DEFAULT_FREE_GOAL_LIMIT);
+export const freeTeamLimit = (env: AccessEnv | undefined): number => readLimit(env?.FREE_TEAM_LIMIT, DEFAULT_FREE_TEAM_LIMIT);
+/** 上限（0 は使わない）に、いまの数が達しているか。 */
+export const reachedLimit = (count: number, limit: number): boolean => limit > 0 && count >= limit;
+export const goalLimitMessage = (limit: number): string => `無料で作れるゴールは ${limit} 件までです。いらないゴールを消すと、また作れます。`;
+export const teamLimitMessage = (limit: number): string => `無料で作れるグループは ${limit} 個までです。いらないグループを消すと、また作れます。`;
 
 export const DEFAULT_SIGNUP_TOTAL_LIMIT = 200;
 export const DEFAULT_SIGNUP_DAILY_LIMIT = 20;

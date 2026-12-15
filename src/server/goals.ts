@@ -7,7 +7,7 @@ import { createTodayRoutes } from './today';
 import { createKeyRoutes } from './keys';
 import { createClaudeRoutes } from './claude-requests';
 import { createTeamRoutes } from './teams';
-import { goalLimitMessage, isSignupOpen, isTrusted, UNTRUSTED_GOAL_LIMIT } from './access';
+import { freeGoalLimit, goalLimitMessage, isSignupOpen, isTrusted, reachedLimit } from './access';
 
 const missing = { error: 'ゴールまたはコメントが見つかりません。' };
 
@@ -46,8 +46,9 @@ export function createGoalRoutes(now: () => Date) {
     const parentId = data.parent_id as string | null | undefined ?? null;
     if (parentId !== null && !await store.findVisible(userId, parentId)) return c.json(missing, 404);
     // 登録を開いたサーバーで、持ち主が許可していない人だけ、作れるゴールの数に上限がある。
-    if (isSignupOpen(c.env) && !isTrusted(c.env, c.get('goalUser')!.email) && await store.countOwnedLive(userId) >= UNTRUSTED_GOAL_LIMIT) {
-      return c.json({ error: goalLimitMessage }, 400);
+    const goalLimit = freeGoalLimit(c.env);
+    if (isSignupOpen(c.env) && !isTrusted(c.env, c.get('goalUser')!.email) && reachedLimit(await store.countOwnedLive(userId), goalLimit)) {
+      return c.json({ error: goalLimitMessage(goalLimit) }, 400);
     }
     const timestamp = now().toISOString();
     const goal: Goal = {

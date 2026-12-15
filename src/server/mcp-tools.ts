@@ -8,7 +8,7 @@ import type { GrokQuestion } from '../shared/grok';
 import { buildGrokBotPayload, buildGrokRequest, callGrok, callGrokBot, extractCitations, grokDayStart,
   grokFailure, grokTimeoutMessage, GROK_BOT_MODEL, GROK_BOT_POLL_MS, GROK_BOT_STALE_MS, GROK_STALE_MS } from './grok';
 import { createClaudeRequest, registerMachine, replyClaudeRequest, RequestFailure, requestModelMissingMessage } from './claude-service';
-import { goalLimitMessage, UNTRUSTED_GOAL_LIMIT } from './access';
+import { goalLimitMessage, reachedLimit } from './access';
 import { canWrite, findGoalAccess, teamRef, viewerOnlyMessage, type GoalAccess } from './goal-access';
 import { isRequestEffort, isRequestModel, requestEffortGuide, requestEfforts, requestModelGuide, requestModels, type ClaudeRequest, type RequestModel } from '../shared/claude-requests';
 
@@ -22,8 +22,8 @@ export interface McpContext {
     /** false なら xAI の API 経由（持ち主の費用）は使えない。Grok Bot（持ち主 ID 一致）には関係しない。 */
     apiAllowed?: boolean;
   };
-  /** 量の上限を掛けるか（登録を開いたサーバーで、持ち主が許可していない人だけ true）。 */
-  limitGoals?: boolean;
+  /** 作れるゴールの数の上限（登録を開いたサーバーで、持ち主が許可していない人だけ。0 か無指定なら掛けない）。 */
+  goalLimit?: number;
 }
 
 function toGoalWriteResult(goal: Goal): GoalWriteResult {
@@ -462,7 +462,7 @@ export async function callTool(stores: Stores, user: PublicUser, keyName: string
       if (teamIdArg !== undefined && membership?.team_id !== teamIdArg) throw missing();
     } else if (teamIdArg !== undefined) membership = await membershipOf(teamIdArg);
     writable(membership);
-    if (context.limitGoals && await stores.goals.countOwnedLive(userId) >= UNTRUSTED_GOAL_LIMIT) throw new ToolFailure(goalLimitMessage);
+    if (context.goalLimit && reachedLimit(await stores.goals.countOwnedLive(userId), context.goalLimit)) throw new ToolFailure(goalLimitMessage(context.goalLimit));
     const goal: Goal = {
       id: crypto.randomUUID(), user_id: userId, parent_id: parentId, title: patch.title!, ideal: patch.ideal ?? '', body: patch.body ?? '',
       status: patch.status ?? 'none', due_date: patch.due_date ?? null, completed_at: patch.completed ? now : null,

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, type Bindings } from '../src/server/app';
-import { isSignupOpen, isTrusted, readLimit, signupIpHash } from '../src/server/access';
+import { freeGoalLimit, freeTeamLimit, isSignupOpen, isTrusted, readLimit, reachedLimit, signupIpHash } from '../src/server/access';
 import { createMemoryStores } from '../src/server/stores/memory';
 import { createSession } from '../src/server/session';
 import type { Stores } from '../src/server/stores/types';
@@ -13,8 +13,8 @@ const termsError = '利用規約とプライバシーの案内に同意してく
 const totalError = 'いま新しい登録は受け付けていません。';
 const dailyError = '今日の新しい登録の受け付けは上限に達しました。明日もう一度お試しください。';
 const ipError = '短い間に登録が集中しています。1 時間ほどしてからもう一度お試しください。';
-const goalError = '作れるゴールの数の上限（2000 件）に達しました。';
-const teamError = '作れるグループの数の上限（5 個）に達しました。';
+const goalError = '無料で作れるゴールは 100 件までです。いらないゴールを消すと、また作れます。';
+const teamError = '無料で作れるグループは 3 個までです。いらないグループを消すと、また作れます。';
 const grokError = 'Grok の API は、持ち主が許可した人だけが使えます。';
 const updateError = '新しい版にできるのは、持ち主が許可した人だけです。';
 const transcribeError = '文字起こしは、持ち主が許可した人だけが使えます。';
@@ -48,6 +48,17 @@ describe('許可の判定（登録を開く設定・trusted・上限の読み方
     expect(isTrusted({ SIGNUP_MODE: 'open', ALLOWED_EMAILS: 'a@example.com' }, 'b@example.com')).toBe(false);
     expect(isTrusted({ SIGNUP_MODE: 'open' }, 'b@example.com')).toBe(false);
   });
+  it('無料のゴール・グループの上限の既定は 100 件・3 個。変数で変えられ、不正な値は既定に戻り、0 は使わない', () => {
+    expect(freeGoalLimit({})).toBe(100);
+    expect(freeTeamLimit({})).toBe(3);
+    expect(freeGoalLimit({ FREE_GOAL_LIMIT: ' 250 ' })).toBe(250);
+    expect(freeTeamLimit({ FREE_TEAM_LIMIT: 'abc' })).toBe(3);
+    expect(freeGoalLimit({ FREE_GOAL_LIMIT: '0' })).toBe(0);
+    expect(reachedLimit(100, 100)).toBe(true);
+    expect(reachedLimit(99, 100)).toBe(false);
+    expect(reachedLimit(10000, 0)).toBe(false);
+  });
+
   it('上限は 0 以上の整数の文字列だけ有効（前後の空白は除く）。不正なら既定値、0 は使わない', () => {
     expect(readLimit(undefined, 7)).toBe(7);
     expect(readLimit(' 12 ', 7)).toBe(12);
@@ -446,9 +457,9 @@ describe.each(['memory', 'D1 SQL'] as const)('だれでも登録できる設定 
     }
     const createGoal = (cookie: string, bindings: Partial<Bindings> = env) => api('goals', cookie, 'POST', { title: '新しいゴール' }, bindings);
 
-    it('個人のゴール: 1999 件までは作れ、2000 件に達したら 400。消した分は数えない。許可した人は超えられる', async () => {
+    it('個人のゴール: 99 件までは作れ、100 件に達したら 400。消した分は数えない。許可した人は超えられる', async () => {
       const guest = await login('guest'), owner = await login('owner');
-      await seedGoals('guest', 1999);
+      await seedGoals('guest', 99);
       expect((await createGoal(guest)).status).toBe(201);
       const denied = await createGoal(guest);
       expect(denied.status).toBe(400);
@@ -456,20 +467,20 @@ describe.each(['memory', 'D1 SQL'] as const)('だれでも登録できる設定 
       await stores.goals.softDelete('guest', 'guest-1', now.toISOString());
       expect((await createGoal(guest)).status).toBe(201);
       await login('owner');
-      await seedGoals('owner', 2000);
+      await seedGoals('owner', 100);
       expect((await createGoal(owner)).status).toBe(201);
     });
 
     it('開いていないサーバーでは、だれも上限を受けない', async () => {
       const guest = await login('guest');
-      await seedGoals('guest', 2000);
+      await seedGoals('guest', 100);
       expect((await createGoal(guest, { ...env, SIGNUP_MODE: undefined })).status).toBe(201);
     });
 
     it('グループのゴールと MCP の create_goal も同じ上限を受ける（自分が作ったゴールの合計）', async () => {
       const guest = await login('guest');
       const team = (await (await api('teams', guest, 'POST', { name: '家族', display_name: '客' })).json()).team;
-      await seedGoals('guest', 2000);
+      await seedGoals('guest', 100);
       const denied = await api(`teams/${team.id}/goals`, guest, 'POST', { title: 'グループのゴール' });
       expect(denied.status).toBe(400);
       expect(await denied.json()).toEqual({ error: goalError });
@@ -479,22 +490,36 @@ describe.each(['memory', 'D1 SQL'] as const)('だれでも登録できる設定 
       const viaMcpTeam = await mcp('guest', 'create_goal', { title: 'MCP のグループのゴール', team_id: team.id });
       expect(viaMcpTeam.value).toEqual({ error: goalError });
       await login('owner');
-      await seedGoals('owner', 2000);
+      await seedGoals('owner', 100);
       expect((await mcp('owner', 'create_goal', { title: '持ち主の MCP' })).isError).toBe(false);
     });
 
-    it('グループ: 作った消されていない物が 5 個に達したら 400。消した分は数えない。許可した人は超えられる', async () => {
+    it('グループ: 作った消されていない物が 3 個に達したら 400。消した分は数えない。許可した人は超えられる', async () => {
       const guest = await login('guest'), owner = await login('owner');
       const make = (cookie: string, name: string) => api('teams', cookie, 'POST', { name, display_name: '自分' });
       const ids: string[] = [];
-      for (let i = 0; i < 5; i++) { const r = await make(guest, `g${i}`); expect(r.status).toBe(201); ids.push((await r.json()).team.id); }
-      const denied = await make(guest, 'g5');
+      for (let i = 0; i < 3; i++) { const r = await make(guest, `g${i}`); expect(r.status).toBe(201); ids.push((await r.json()).team.id); }
+      const denied = await make(guest, 'g3');
       expect(denied.status).toBe(400);
       expect(await denied.json()).toEqual({ error: teamError });
       expect((await api(`teams/${ids[0]}`, guest, 'DELETE')).status).toBe(204);
       expect((await make(guest, 'g6')).status).toBe(201);
       for (let i = 0; i < 6; i++) expect((await make(owner, `o${i}`)).status).toBe(201);
       expect((await make(guest, 'g7')).status).toBe(400);
+    });
+
+    it('ゴールとグループの上限の数は環境変数で変えられる。0 は上限なし', async () => {
+      const guest = await login('guest');
+      await seedGoals('guest', 5);
+      expect((await createGoal(guest, { ...env, FREE_GOAL_LIMIT: '5' })).status).toBe(400);
+      expect((await createGoal(guest, { ...env, FREE_GOAL_LIMIT: '6' })).status).toBe(201);
+      expect((await createGoal(guest, { ...env, FREE_GOAL_LIMIT: '0' })).status).toBe(201);
+      const denied = await createGoal(guest, { ...env, FREE_GOAL_LIMIT: '6' });
+      expect(await denied.json()).toEqual({ error: '無料で作れるゴールは 6 件までです。いらないゴールを消すと、また作れます。' });
+      const make = (name: string, bindings: Partial<Bindings>) => api('teams', guest, 'POST', { name, display_name: '自分' }, bindings);
+      expect((await make('t1', { ...env, FREE_TEAM_LIMIT: '1' })).status).toBe(201);
+      expect((await make('t2', { ...env, FREE_TEAM_LIMIT: '1' })).status).toBe(400);
+      expect((await make('t3', { ...env, FREE_TEAM_LIMIT: '0' })).status).toBe(201);
     });
 
     it('開いていないサーバーでは、グループの数に上限が無い', async () => {
