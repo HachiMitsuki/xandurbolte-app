@@ -296,13 +296,14 @@ describe.each(['memory', 'D1 SQL'] as const)('グループのゴールと AI の
       expect((await api(`goals/${goal.id}/claude-requests`, method, body, 'editor')).status).toBe(404);
     }
     expect((await api(path, 'POST', { machine_id: pcs.admin!.machine.id, text: '', model: 'opus' }, 'editor')).status).toBe(404);
-    for (const body of [{ machine_id: pcs.editor!.machine.id }, { machine_id: pcs.editor!.machine.id, text: '', extra: 1 }, { machine_id: 1, text: '', model: 'opus' }]) {
+    for (const body of [{ machine_id: pcs.editor!.machine.id }, { machine_id: pcs.editor!.machine.id, text: '', extra: 1 }, { machine_id: 1, text: '', model: 'opus' },
+      { machine_id: pcs.editor!.machine.id, text: '', model: 'opus', effort: 'max' }]) {
       expect((await api(path, 'POST', body, 'editor')).status).toBe(400);
     }
-    const request: ClaudeRequest = (await call(path, 'POST', { machine_id: pcs.editor!.machine.id, text: '調べて', model: 'opus' }, 'editor', 201)).request;
-    expect(request).toMatchObject({ user_id: 'editor', goal_id: goal.id, requested_by: '本人', status: 'queued' });
+    const request: ClaudeRequest = (await call(path, 'POST', { machine_id: pcs.editor!.machine.id, text: '調べて', model: 'opus', effort: 'high' }, 'editor', 201)).request;
+    expect(request).toMatchObject({ user_id: 'editor', goal_id: goal.id, requested_by: '本人', status: 'queued', model: 'opus', effort: 'high' });
     expect((await call(`teams/${teamId}/goals/${goal.id}/comments`, 'GET', undefined, 'viewer', 200)).comments).toEqual([expect.objectContaining({
-      user_id: 'editor', display_name: 'editorさん', text: '依頼（本人 → editorのPC・Opus）: 調べて', ai_name: null })]);
+      user_id: 'editor', display_name: 'editorさん', text: '依頼（本人 → editorのPC・Opus・effort high）: 調べて', ai_name: null })]);
     // ほかのメンバーには、依頼の一覧にも1件読みにも出ず、返事・取り消しもできない。
     expect(ids((await call(path, 'GET', undefined, 'editor', 200)).requests)).toEqual([request.id]);
     for (const who of ['admin', 'viewer'] as const) {
@@ -315,8 +316,8 @@ describe.each(['memory', 'D1 SQL'] as const)('グループのゴールと AI の
     }
 
     const claimed = await (await machine('editor', 'claim')).json();
-    expect(claimed).toEqual({ id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: 'editorのPC', model: 'opus', claude_session_id: null,
-      prompt: `/goal 頼んだ人: 本人\nパソコン名: editorのPC\n使うモデル: Opus\nゴール名: ${goal.title}\nゴール ID: ${goal.id}\nグループ『家族』のゴール（グループ ID: ${teamId}）\n頼まれたこと: 調べて\n\n${requestInstructions}\n\n${goalCondition}` });
+    expect(claimed).toEqual({ id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: 'editorのPC', model: 'opus', effort: 'high', claude_session_id: null,
+      prompt: `/goal 頼んだ人: 本人\nパソコン名: editorのPC\n使うモデル: Opus（effort: high）\nゴール名: ${goal.title}\nゴール ID: ${goal.id}\nグループ『家族』のゴール（グループ ID: ${teamId}）\n頼まれたこと: 調べて\n\n${requestInstructions}\n\n${goalCondition}` });
     expect((await machine('admin', 'claim')).status).toBe(204);
     tick();
     expect((await finish('editor', request.id)).status).toBe(204);

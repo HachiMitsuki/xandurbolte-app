@@ -13,7 +13,7 @@ describe('Claude依頼の可視性とD1の読み取り範囲', () => {
   const comment = (userId: string, goalId: string): GoalComment => ({ id: crypto.randomUUID(), user_id: userId,
     goal_id: goalId, email: `${userId}@example.com`, text: '変更', created_at: later, deleted_at: null, ai_name: 'Claude' });
   const request = (userId: string, goalId: string, id = `${userId}-${goalId}`): ClaudeRequest => ({
-    id, user_id: userId, goal_id: goalId, machine_id: machine(userId).id, text: '依頼', model: 'sonnet', requested_by: '本人', status: 'queued',
+    id, user_id: userId, goal_id: goalId, machine_id: machine(userId).id, text: '依頼', model: 'sonnet', effort: null, requested_by: '本人', status: 'queued',
     pending_text: null, claude_session_id: null, result: null, error: null, created_at: now, updated_at: now, started_at: null, finished_at: null,
   });
   function read(id: string) { return fixture.sqlite.prepare('SELECT * FROM claude_requests WHERE id = ?').get(id); }

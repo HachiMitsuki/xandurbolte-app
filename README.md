@@ -236,7 +236,7 @@ JSON-RPC 2.0を1件ずつ送ります。`initialize` は `2025-06-18`・`2025-03
 | `remove_today_todo` | `{goal_id}` → `{removed:true}`。ゴールは残す。未登録はisError |
 | `list_machines` | `{}` → `{machines}`。外していない自分のパソコンの名前・停止状態・最後の受付時刻 |
 | `register_machine` | `{name}` → `{machine,secret}`。パソコンを足す。名前は前後の空白を除いて1〜64文字、同じ名前（外した物も含む）はisError。鍵は1回だけ返る |
-| `create_claude_request` | `{goal_id,machine,text,model}` → `{request}`。machineは自分のパソコンの名前かID、textは0〜4000文字、modelは `sonnet`・`opus`・`fable`（無いと依頼を入れず、目安つきで決め直しを返す）。頼んだ人は鍵の名前。グループのゴールは書ける人以上 |
+| `create_claude_request` | `{goal_id,machine,text,model,effort?}` → `{request}`。machineは自分のパソコンの名前かID、textは0〜4000文字、modelは `haiku`・`sonnet`・`opus`・`fable`（無いと依頼を入れず、目安つきで決め直しを返す）、effortは任意で `low`・`medium`・`high`・`xhigh`（決めないと Claude Code の今の設定のまま・ほかの値は入力の誤り）。頼んだ人は鍵の名前。グループのゴールは書ける人以上 |
 | `list_claude_requests` | `{goal_id?}` → `{requests}`。自分が頼んだ依頼だけ。省略すると最近20件、指定するとそのゴールの全件 |
 | `list_team_messages` | `{team_id,after_seq?,limit?}` → `{messages,last_seq,read_seq,has_more}`。グループのチャット。after_seq を省くと最新の分、渡すとそれより新しい分（新しい分が無ければ発言の表を読まない）。limit は既定50、1〜50。読んだ所は進めない |
 | `post_team_message` | `{team_id,text}` → `{message:{id,seq,text_length,created_at}}`。前後の空白を除いて1〜2000文字。書いた人は鍵の名前（AI）。見るだけの人も書ける |
@@ -317,17 +317,29 @@ Windowsで `npm.ps1` が実行ポリシーにより止まる場合は `npm.cmd` 
 
 ## Claude に頼む
 
-`0006_claude_requests.sql` で `machines` と `claude_requests` を追加し、`0009_claude_request_model.sql` で依頼を進めるモデルの欄（`model`）を足します。まず `npm run db:migrate:local` で未適用のマイグレーションを適用してください。
+`0006_claude_requests.sql` で `machines` と `claude_requests` を追加し、`0009_claude_request_model.sql` で依頼を進めるモデルの欄（`model`）を足し、`0013_claude_request_haiku_effort.sql` でモデルに `haiku` を加え、考える深さの欄（`effort`）を足します（0013 は列の CHECK を書き換えるため表を作り直して写します。今ある依頼の行はそのまま残ります）。まず `npm run db:migrate:local` で未適用のマイグレーションを適用してください。
 
 ### 依頼を進めるモデル
 
-依頼には、進める Claude のモデルを必ず 1 つ決めて入れます。値は `sonnet`・`opus`・`fable` の 3 つで、目安は次のとおりです。
+依頼には、進める Claude のモデルを必ず 1 つ決めて入れます。値は `haiku`・`sonnet`・`opus`・`fable` の 4 つで、目安は次のとおりです。Claude Max の 5 時間枠を食わないよう、考える系（設計・調査・レビュー）は高いモデル、手を動かす系（実装・修正）は軽いモデルで頼みます。
 
-- Sonnet: 調べもの・まとめ・簡単な直し・決まった手順の作業
+- Haiku: ちょっとした書き換え（語句の置き換え・書式直し・抜き出し）
+- Sonnet: 調べもの・まとめ・簡単な直し・決まった手順の作業・ふつうの実装
 - Opus: 設計・込み入った不具合・大きめのコード変更
 - Fable: いちばん難しい判断・失敗できない大事な作業
 
-AI が MCP の `create_claude_request` を `model` なし（または 3 つ以外）で呼ぶと、依頼もコメントも作らず、「頼む内容から model を決めて、もう一度入れてください」と上の目安を `isError` で返します。道具の説明（`tools/list`）にも同じ目安と「必須」が載るので、新しくつないだ AI も設定なしで従えます。大文字や前後の空白（`" Opus "`）は受け付けて小文字で保存します。画面から頼むときもモデルを選ばないと送れません。欄ができる前の依頼は「指定なし」（`null`）のまま残り、今までどおり動きます。
+AI が MCP の `create_claude_request` を `model` なし（または 4 つ以外）で呼ぶと、依頼もコメントも作らず、「頼む内容から model を決めて、もう一度入れてください」と上の目安を `isError` で返します。道具の説明（`tools/list`）にも同じ目安と「必須」が載るので、新しくつないだ AI も設定なしで従えます。大文字や前後の空白（`" Opus "`）は受け付けて小文字で保存します。画面から頼むときもモデルを選ばないと送れません。欄ができる前の依頼は「指定なし」（`null`）のまま残り、今までどおり動きます。
+
+### 依頼の考える深さ（effort）
+
+モデルのほかに、考える深さ（effort）を任意で決められます。値は `low`・`medium`・`high`・`xhigh` で、決めない（`null`）と Claude Code の今の設定のまま動きます。目安は次のとおりです。
+
+- low: ちょっとした書き換え
+- medium: ふつうの実装・修正・調べもの
+- high: 設計・込み入った不具合
+- xhigh: いちばん難しい作業
+
+MCP では `effort` に大文字や前後の空白を入れても小文字で受け付け、空の文字列は「決めない」として扱います。ほかの値（`max` など）は入力の誤りとして断ります。画面の「Claude に頼む」にも「考える深さ」の選択欄があります（初めは「決めない」）。受付役は `--effort` に渡し、アプリの中で動かすときは依頼文の `使うモデル:` の行に `（effort: high）` のように書きます。
 
 ### 受付役を入れる
 
@@ -347,14 +359,14 @@ AI の口の鍵（`xbk_`）を持つ物は、あなたのパソコンを追加�
 
 URLはHTTPSのorigin（末尾の `/` は可）を指定します。ローカル確認のみ `http://localhost:8788` などのHTTPも使えます。リダイレクト先へ鍵を転送しません。Claudeは `.exe` または `.ps1` を使い、npmの `.cmd` なら隣の `.ps1` を選びます。どちらもない場合は `RESULT=NG` になります。
 
-受付役は指定の作業フォルダで `claude -p --output-format json --permission-mode bypassPermissions` を動かします。依頼にモデルがあれば `--model sonnet`（`opus`・`fable`）も付けます。どれも Claude Code の別名なので、その時点の最新の版で動きます（https://code.claude.com/docs/en/model-config ）。モデルの無い前からの依頼には付けず、アプリで選んでいるモデルのまま動きます。返事（`--resume`）でも同じモデルを付けます。このモードではClaude自身の操作確認を省略するため、自分が作業を任せられるフォルダと設定を指定してください。判断が必要なときは、判断シートの道具（アプリの内蔵ブラウザと質問カード）がある会話（デスクトップアプリの中の会話や、画面なしで始まってアプリに取り込まれた会話）なら判断シートで聞き、道具が無い画面なしの会話でだけ最後に質問と選択肢を返して `【返事待ち】` で止まるようpromptに指示します。
+受付役は指定の作業フォルダで `claude -p --output-format json --permission-mode bypassPermissions` を動かします。依頼にモデルがあれば `--model sonnet`（`haiku`・`opus`・`fable`）、effort があれば `--effort high`（`low`・`medium`・`xhigh`）も付けます。モデルはどれも Claude Code の別名なので、その時点の最新の版で動きます（https://code.claude.com/docs/en/model-config ）。モデルの無い前からの依頼には付けず、アプリで選んでいるモデルのまま動きます。返事（`--resume`）でも同じモデルを付けます。このモードではClaude自身の操作確認を省略するため、自分が作業を任せられるフォルダと設定を指定してください。判断が必要なときは、判断シートの道具（アプリの内蔵ブラウザと質問カード）がある会話（デスクトップアプリの中の会話や、画面なしで始まってアプリに取り込まれた会話）なら判断シートで聞き、道具が無い画面なしの会話でだけ最後に質問と選択肢を返して `【返事待ち】` で止まるようpromptに指示します。
 promptの頭に `/goal` を付け、作業を終えたときか本人の判断待ちで止まったときに満たされる完了の条件を渡します。返事のpromptにも `/goal` と同じ完了の条件を付けます。`/goal ` の後ろが4000字（JavaScriptの `string.length`）を超えるときは、頼まれたことや返事の文だけを絵文字の途中で切らないように短くし、依頼IDと `list_claude_requests` で全文を読む案内の印を付けて、全体を4000字以内に収めます。
 
 設定と受付役のコピーは `%LOCALAPPDATA%\xandurbolte-receiver\` に置きます。`config.json` にはURL・作業フォルダ・Claudeの場所だけ、鍵は同じWindowsユーザーだけが復号できるDPAPIの `key.dpapi` に保存します。鍵はプロセスの引数・ログに出しません。ログは `receiver.log` に固定の英語メッセージを1行ずつ書き、1MBを超える前に古い内容を捨てます。
 
 ### 頼む・返事する・止める
 
-ゴールの「Claude に頼む」でパソコン・進めるモデル・ひとことを指定します。使えるパソコンが1台なら選択済みです。モデルは毎回選びます（前の選択は残しません）。依頼一覧と依頼のコメント（`依頼（本人 → パソコン名・Opus）: …`）にもモデルが出ます。ひとことが空なら理想と現状から次の1手を進めます。受付役は60秒間隔で1件ずつ受け取り、結果を「Claude（パソコン名）」のコメントに返します（アプリの中で動かす設定では、送ったあとは見張りに回し、終わるのを待たずに次を受け取ります）。依頼一覧は15秒ごとに更新します。
+ゴールの「Claude に頼む」でパソコン・進めるモデル・考える深さ（任意）・ひとことを指定します。使えるパソコンが1台なら選択済みです。モデルは毎回選びます（前の選択は残しません）。依頼一覧と依頼のコメント（`依頼（本人 → パソコン名・Opus）: …`）にもモデルが出ます。ひとことが空なら理想と現状から次の1手を進めます。受付役は60秒間隔で1件ずつ受け取り、結果を「Claude（パソコン名）」のコメントに返します（アプリの中で動かす設定では、送ったあとは見張りに回し、終わるのを待たずに次を受け取ります）。依頼一覧は15秒ごとに更新します。
 
 グループのゴールにも頼めます（書ける人以上・自分のパソコンだけ）。グループのゴールの詳細に「Claude への依頼」の欄が出ます（見るだけの人には出ません）。依頼と結果は頼んだ本人にだけ見え、同じグループのほかのメンバーには、依頼の一覧にも1件読み・返事・取り消しにも出ません。ただし、依頼・返事・結果のコメントはゴールのコメントなので、メンバー全員に見えます（個人と同じ動き）。コメントの書いた人は頼んだ本人（表示名）で、結果のコメントの `ai_name` は今と同じ「Claude（パソコン名）」です。結果を返すとグループのゴールの `last_ai_at`・`last_ai_name` を更新し、最後に直した人と更新時刻は変えません。Claude に渡す依頼文には、「ゴール ID:」の次に「グループ『名前』のゴール（グループ ID: …）」の1行が入ります。
 
@@ -366,7 +378,7 @@ Claude を動かし終えると、受付役は結果を返したあとに `claud
 
 `config.json` に `"remote_control": true` を足すと、受付役は依頼を見えない窓の中で動かし、その会話を Claude デスクトップアプリの横の一覧（と claude.ai/code）に出します。アプリの画面は切り替えず、窓も前に出さず、入力欄にも触りません。動き始めて数秒で一覧に出るので、開けば進み具合をそのまま見られます。
 
-- しくみ: 画面なし（`claude -p`）の会話はリモート操作（Remote Control）を使えず、アプリの一覧に出ません。そこで受付役は、見えない窓をもう 1 つ開き、その中で Claude Code を対話の形で `--permission-mode bypassPermissions --remote-control "【Xandurbolte】ゴール名"` で動かします（返事のときは `--resume 会話のID` も付けます）。依頼にモデルがあれば、画面なしのときと同じ `--model sonnet`（`opus`・`fable`）も付けます（返事のときも同じモデル）。モデルの無い前からの依頼には付けず、Claude Code でいつも使うモデルのまま動きます。依頼文は、この Windows ユーザーだけが読める暗号化ファイル（`remote-job-*.dpapi`）で渡し、見えない窓が読んだらすぐ消します。コマンドの文字列には入れません
+- しくみ: 画面なし（`claude -p`）の会話はリモート操作（Remote Control）を使えず、アプリの一覧に出ません。そこで受付役は、見えない窓をもう 1 つ開き、その中で Claude Code を対話の形で `--permission-mode bypassPermissions --remote-control "【Xandurbolte】ゴール名"` で動かします（返事のときは `--resume 会話のID` も付けます）。依頼にモデルがあれば、画面なしのときと同じ `--model sonnet`（`haiku`・`opus`・`fable`）も、effort があれば `--effort high` も付けます（返事のときも同じ）。モデルの無い前からの依頼には付けず、Claude Code でいつも使うモデルのまま動きます。依頼文は、この Windows ユーザーだけが読める暗号化ファイル（`remote-job-*.dpapi`）で渡し、見えない窓が読んだらすぐ消します。コマンドの文字列には入れません
 - 終わりの見分け方と見張りは「アプリの中で依頼を動かす」と同じです（`desktop-runs.json` に書き、`~/.claude/sessions` の状態が「待ち」に戻って 5 秒たったら返事を読んで返す。本人への質問の答え待ちは作業時間に数えない）。終わっても見えない窓は閉じずに残すので、一覧の会話はつながったままで、アプリから開いて続きを話せます。残した窓は `remote-kept.json` に書き、会話が 24 時間動かなかったら閉じます（5 つを超えたら、いちばん長く動いていない物から閉じる。アプリから続きを話している間は閉じない）。サンダーボルトから返事が来て同じ会話を続けるときは、残した窓を閉じてから新しい見えない窓で続けます。作業時間の上限（`config.json` に `"busy_limit_minutes": 90` のように 1 以上の分数を書いたときだけ。初めは上限なしで、長い作業も最後まで待ちます）を超えて止めたときと、見えない窓の中で Claude が始まらなかったときは、窓ごと止めます（一覧の会話は「つながっていない」印に変わって残ります）。パソコンを再起動したり、受付役を入れ替えたりすると、残した窓も閉じることがあります
 - 本人への質問: アプリの一覧から会話を開けば、そこで答えられます（リモート操作）。最後に `【返事待ち】` で止まった会話は、Xandurbolte の返事欄から続きを送ると `--resume` で再開します
 - 見えない窓を開けなかったときは、今までどおり画面なしで動かします（`Remote run unavailable; running headless.`）。見えない窓の中で Claude が 2 分たっても始まらないときは、窓を閉じて失敗として返します。このモードでは、画面なしで動かしたあとの「アプリで開く」（画面が切り替わる）は行いません
@@ -391,7 +403,7 @@ Claude を動かし終えると、受付役は結果を返したあとに `claud
 - 送信を押す前に何か 1 つでも合わないとき（アプリが無い・画面が読めない・入力欄に人の打ちかけの文がある・環境が違うなど）は、今までどおり画面なしで動かし、`receiver.log` に `… running headless.` を残します。送信を押したあとは二重に動かないよう、画面なしには切り替えません
 - 記録は `Desktop run sent.` → `Desktop run watching.`（ここから見張り）→ 終わったら `Desktop run finished.` → `Request finished; result saved.` → `Finish sent.`。作業時間の上限は、初めは設けていません（60 分で止めると、長い組み立ての途中で切れたため・2026-12-03）。`config.json` に `"busy_limit_minutes"` を書いたときだけ、アプリの Claude が作業している時間（答え待ちを除く）がその分数を超えたら、アプリの会話は動かしたまま、Xandurbolte には時間切れを返します
 - 依頼のたびにアプリの窓が前に出て、その会話の画面に切り替わります
-- アプリの中で動かすときは、受付役はモデルを選びません（アプリのモデル選択はリンクで渡せないため）。依頼文の頭に `使うモデル: Opus` の行が入るので、送信を押す前にアプリのモデルをそれに合わせてください（上の `"remote_control": true` なら、受付役が `--model` で選びます）
+- アプリの中で動かすときは、受付役はモデルを選びません（アプリのモデル選択はリンクで渡せないため）。依頼文の頭に `使うモデル: Opus`（effort があれば `使うモデル: Opus（effort: high）`）の行が入るので、送信を押す前にアプリのモデルと effort をそれに合わせてください（上の `"remote_control": true` なら、受付役が `--model` で選びます）
 
 返事待ち・終わった依頼の返事欄から送ると、`--resume` で同じ会話を再開します。依頼と返事もコメントに残ります。結果は20000文字まで保存し、コメントは4000文字以内に切って「…（続きは依頼の欄）」を付けます。依頼欄の結果を開くと保存した全文を読めます。画面なしで動かして 60 分で処理を打ち切った場合や、Claudeの起動・JSON読み取りに失敗した場合も失敗として返します（画面なしの 60 分は変えていません。受付役が 1 件ずつ待つ作りで、止まったままだと次の依頼を受け取れなくなるため）。
 
@@ -441,10 +453,10 @@ pwsh -NoProfile -File .\receiver\uninstall.ps1 -RemoveConfig
 | PATCH /api/machines/:id | `{paused:boolean}` → 204 |
 | DELETE /api/machines/:id | 204。revoked_atを設定 |
 | GET /api/goals/:id/claude-requests | 200 `{requests}`。新しい順、パソコン名付き |
-| POST /api/goals/:id/claude-requests | `{machine_id,text,model}` → 201 `{request}`。textは0〜4000文字、modelは `sonnet`・`opus`・`fable`（無い・違うと400）、頼んだ人は「本人」 |
+| POST /api/goals/:id/claude-requests | `{machine_id,text,model,effort?}` → 201 `{request}`。textは0〜4000文字、modelは `haiku`・`sonnet`・`opus`・`fable`（無い・違うと400）、effortは任意で `low`・`medium`・`high`・`xhigh`（無い・null は指定なし・違うと400）、頼んだ人は「本人」 |
 | POST /api/claude-requests/:id/reply | `{text}` → 200 `{request}`。waiting/doneだけqueuedへ戻す |
 | POST /api/claude-requests/:id/cancel | `{}` → 204。queuedだけcanceledへ |
-| POST /api/machine/claim | `{}` → 200 `{id,goal:{id,title},machine_name,model,prompt,claude_session_id}`（modelは前からの依頼だけ `null`）、対象なし・停止中は204 |
+| POST /api/machine/claim | `{}` → 200 `{id,goal:{id,title},machine_name,model,effort,prompt,claude_session_id}`（modelは前からの依頼だけ `null`、effortは決めなかった・前からの依頼で `null`）、対象なし・停止中は204 |
 | POST /api/machine/requests/:id/finish | `{status,result,claude_session_id,error?}` → 204。自分宛てのrunningだけ |
 
 claim と finish の窓口の形は、グループのゴールでも同じです。
@@ -524,7 +536,7 @@ admin が役割（editor か viewer）を選んで作ります。招待の文字
 | POST /api/teams/:id/goals/:goalId/comments | viewer 以上 | `{text}` → 201 `{comment}` |
 | DELETE /api/teams/:id/comments/:commentId | viewer 以上 | 204。自分のコメントだけ。他人の物・削除済みは404 |
 | GET /api/teams/:id/goals/:goalId/claude-requests | viewer 以上 | 200 `{requests}`。自分が頼んだ依頼だけ（新しい順、パソコン名付き）。ほかのメンバーの依頼は出ない |
-| POST /api/teams/:id/goals/:goalId/claude-requests | editor 以上 | `{machine_id,text}` → 201 `{request}`。自分のパソコンだけ、textは0〜4000文字、頼んだ人は「本人」。別のグループ・個人のゴールは404 |
+| POST /api/teams/:id/goals/:goalId/claude-requests | editor 以上 | `{machine_id,text,model,effort?}` → 201 `{request}`（model・effort は個人の窓口と同じ）。自分のパソコンだけ、textは0〜4000文字、頼んだ人は「本人」。別のグループ・個人のゴールは404 |
 | POST /api/goals/:id/move-to-team | editor 以上 | `{team_id,parent_id}` → 200 `{goal}`。自分の個人のゴールを、その個人の子孫ごと移す |
 | GET /api/teams/:id/messages | viewer 以上 | 200 `{messages:[{id,seq,user_id,display_name,text,created_at,deleted,ai_name}],last_seq,read_seq,has_more}`。古い順に最大50件。`?after=<番号>` はそれより新しい分、`?before=<番号>` はそれより前の分、どちらも無ければ最新の分。`has_more` は同じ向きにまだあるとき |
 | POST /api/teams/:id/messages | viewer 以上 | `{text}`（前後の空白を除いて1〜2000文字）→ 201 `{message}`。自分の読んだ所も進む |

@@ -9,7 +9,7 @@ import { buildGrokBotPayload, buildGrokRequest, callGrok, callGrokBot, extractCi
   grokFailure, grokTimeoutMessage, GROK_BOT_MODEL, GROK_BOT_POLL_MS, GROK_BOT_STALE_MS, GROK_STALE_MS } from './grok';
 import { createClaudeRequest, registerMachine, replyClaudeRequest, RequestFailure, requestModelMissingMessage } from './claude-service';
 import { canWrite, findGoalAccess, teamRef, viewerOnlyMessage, type GoalAccess } from './goal-access';
-import { isRequestModel, requestModelGuide, requestModels, type ClaudeRequest, type RequestModel } from '../shared/claude-requests';
+import { isRequestEffort, isRequestModel, requestEffortGuide, requestEfforts, requestModelGuide, requestModels, type ClaudeRequest, type RequestModel } from '../shared/claude-requests';
 
 export type GoalWriteResult = GoalSummary & { ideal_length: number; body_length: number };
 
@@ -92,9 +92,10 @@ export const mcpTools = [
   tool('register_machine', 'パソコンを足す。鍵は 1 回だけ返る。会話・記録・コメントに書かない。', {
     name: string('パソコンの名前（前後の空白を除いて1〜64文字）', 1, 64),
   }, ['name']),
-  tool('create_claude_request', `選んだ自分のパソコンの Claude にゴールの作業を頼む（グループは書ける人以上）。頼む内容から、進める Claude のモデル（model）を必ず決めて入れる。目安: ${requestModelGuide}。model が無いと依頼は入らない。依頼と結果は頼んだ本人にだけ見える。頼んだ人には鍵の名前を残す。`, {
+  tool('create_claude_request', `選んだ自分のパソコンの Claude にゴールの作業を頼む（グループは書ける人以上）。頼む内容から、進める Claude のモデル（model）を必ず決めて入れる。目安: ${requestModelGuide}。model が無いと依頼は入らない。考える深さ（effort）は決めてもよい（決めないと Claude Code の今の設定のまま）。目安: ${requestEffortGuide}。依頼と結果は頼んだ本人にだけ見える。頼んだ人には鍵の名前を残す。`, {
     goal_id: goalId, machine: string('パソコンの名前かID'), text: string('頼む内容。空ならゴールから次の一手を進める', 0, 4000),
     model: { type: 'string', enum: [...requestModels], description: `進める Claude のモデル。頼む内容から決める。目安: ${requestModelGuide}` },
+    effort: { type: 'string', enum: [...requestEfforts], description: `進める Claude の考える深さ（任意）。考える系は高く、手を動かす系は低めに。目安: ${requestEffortGuide}` },
   }, ['goal_id', 'machine', 'text', 'model']),
   tool('list_claude_requests', '自分が頼んだ Claude への依頼を読む。ゴールを省くと最近20件。', { goal_id: goalId }),
   tool('list_team_messages', 'グループのチャットの発言を古い順に読む（メンバーなら誰でも）。after_seq を渡すとそれより新しい分だけを読む。前回の返事の last_seq を after_seq に渡せば、読んだ分を読み直さずに済む。after_seq を省くと最新の分。消した発言は text が null。', {
@@ -167,6 +168,8 @@ export function readToolCall(params: unknown): { name: string; args: Record<stri
   // model が無い・決まった3つ以外の依頼は、ほかの引数を確かめたあとで、目安つきの「決めてもう一度」を返す（依頼は入れない）。
   // 「Opus」のような大文字や前後の空白は受け付ける。
   if (params.name === 'create_claude_request' && typeof args.model === 'string') args.model = args.model.trim().toLowerCase();
+  // effort も同じく大文字や前後の空白は受け付ける。空の文字列は「決めない」として外す。決まった値でないときは入力の誤りとして返す。
+  if (params.name === 'create_claude_request' && typeof args.effort === 'string') { args.effort = args.effort.trim().toLowerCase(); if (args.effort === '') delete args.effort; }
   const modelMissing = params.name === 'create_claude_request' && !isRequestModel(args.model);
   if (modelMissing) delete args.model;
   const { properties } = definition.inputSchema;
@@ -406,7 +409,7 @@ export async function callTool(stores: Stores, user: PublicUser, keyName: string
         if (access && !canWrite(access)) throw new ToolFailure(viewerOnlyMessage);
         throw new ToolFailure('パソコンが見つかりません。');
       }
-      return { request: await createClaudeRequest(stores, user, args.goal_id as string, machine.id, args.text as string, args.model as RequestModel, keyName, now, keyName) };
+      return { request: await createClaudeRequest(stores, user, args.goal_id as string, machine.id, args.text as string, args.model as RequestModel, keyName, now, keyName, undefined, isRequestEffort(args.effort) ? args.effort : null) };
     } catch (cause) { if (cause instanceof RequestFailure) throw new ToolFailure(cause.message); throw cause; }
   }
   if (name === 'list_today_todos') {

@@ -7,8 +7,8 @@ import type { Stores } from '../src/server/stores/types';
 import type { CreatedMachine, ClaudeRequest, ClaimedRequest, FinishRequest } from '../src/shared/claude-requests';
 import type { CreatedApiKey } from '../src/shared/keys';
 import type { Goal } from '../src/shared/goals';
-import { buildRequestPrompt, defaultRequestText, goalCondition, requestInstructions, requestModelMissingMessage, requestModelRequiredMessage } from '../src/server/claude-service';
-import { requestModelGuide } from '../src/shared/claude-requests';
+import { buildRequestPrompt, defaultRequestText, goalCondition, requestEffortInvalidMessage, requestInstructions, requestModelMissingMessage, requestModelRequiredMessage } from '../src/server/claude-service';
+import { requestEffortGuide, requestModelGuide } from '../src/shared/claude-requests';
 import { sqliteStores } from './today-sqlite';
 
 const origin = 'https://xandurbolte.example';
@@ -34,8 +34,8 @@ describe.each(['memory', 'D1 SQL'] as const)('Claude requests (%s)', (kind) => {
     const response = await api('machines', 'POST', { name }, cookie);
     expect(response.status).toBe(201); return response.json();
   }
-  async function create(text = '', goalId = goal.id, machineId = pc.machine.id, model = 'opus'): Promise<ClaudeRequest> {
-    const response = await api(`goals/${goalId}/claude-requests`, 'POST', { machine_id: machineId, text, model });
+  async function create(text = '', goalId = goal.id, machineId = pc.machine.id, model = 'opus', effort?: string): Promise<ClaudeRequest> {
+    const response = await api(`goals/${goalId}/claude-requests`, 'POST', effort === undefined ? { machine_id: machineId, text, model } : { machine_id: machineId, text, model, effort });
     expect(response.status).toBe(201); return (await response.json()).request;
   }
   async function claim(): Promise<ClaimedRequest> { const response = await machine('claim'); expect(response.status).toBe(200); return response.json(); }
@@ -125,7 +125,7 @@ describe.each(['memory', 'D1 SQL'] as const)('Claude requests (%s)', (kind) => {
     const comments = await stores.goalComments.list(goal.id);
     expect(comments).toHaveLength(1);
     expect(comments[0]).toMatchObject({ text: `依頼（本人 → ${pc.machine.name}・Opus）: ${defaultRequestText}`, ai_name: null });
-    expect(await claim()).toEqual({ id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: pc.machine.name, model: 'opus',
+    expect(await claim()).toEqual({ id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: pc.machine.name, model: 'opus', effort: null,
       claude_session_id: null, prompt: `/goal 頼んだ人: 本人\nパソコン名: ${pc.machine.name}\n使うモデル: Opus\nゴール名: ${goal.title}\nゴール ID: ${goal.id}\n頼まれたこと: ${defaultRequestText}\n\n${requestInstructions}\n\n${goalCondition}` });
     const row = await stores.claudeRequests.findVisible('owner', request.id);
     expect(row).toMatchObject({ status: 'running', started_at: now.toISOString() });
@@ -365,7 +365,7 @@ describe.each(['memory', 'D1 SQL'] as const)('Claude requests (%s)', (kind) => {
   });
 
   it('MCP refuses a request without a known model and returns only the instruction with the guide', async () => {
-    for (const model of [undefined, '', 'haiku', 'claude-opus-5-5', 3, null]) {
+    for (const model of [undefined, '', 'turbo', 'claude-opus-5-5', 3, null]) {
       const args: Record<string, unknown> = { goal_id: goal.id, machine: pc.machine.id, text: '直してください' };
       if (model !== undefined) args.model = model;
       const response = await tool('create_claude_request', args);
@@ -374,7 +374,7 @@ describe.each(['memory', 'D1 SQL'] as const)('Claude requests (%s)', (kind) => {
       expect(JSON.parse(response.result.content[0].text)).toEqual({ error: requestModelMissingMessage });
     }
     expect(requestModelMissingMessage).toContain('もう一度入れてください');
-    for (const words of ['Sonnet＝調べもの', 'Opus＝設計', 'Fable＝いちばん難しい判断']) expect(requestModelMissingMessage).toContain(words);
+    for (const words of ['Haiku＝ちょっとした書き換え', 'Sonnet＝調べもの', 'Opus＝設計', 'Fable＝いちばん難しい判断', 'haiku・sonnet・opus・fable']) expect(requestModelMissingMessage).toContain(words);
     expect((await value('list_claude_requests', { goal_id: goal.id })).requests).toEqual([]);
     expect(await stores.goalComments.list(goal.id)).toEqual([]);
     expect((await machine('claim')).status).toBe(204);
@@ -391,26 +391,71 @@ describe.each(['memory', 'D1 SQL'] as const)('Claude requests (%s)', (kind) => {
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
     const definition = (await response.json()).result.tools.find((t: { name: string }) => t.name === 'create_claude_request');
     expect(definition.inputSchema.required).toEqual(['goal_id', 'machine', 'text', 'model']);
-    expect(definition.inputSchema.properties.model).toMatchObject({ type: 'string', enum: ['sonnet', 'opus', 'fable'] });
+    expect(definition.inputSchema.properties.model).toMatchObject({ type: 'string', enum: ['haiku', 'sonnet', 'opus', 'fable'] });
+    // effort は決めなくてよい（必須に入れない）が、道具の説明に決め方の目安が載る。
+    expect(definition.inputSchema.properties.effort).toMatchObject({ type: 'string', enum: ['low', 'medium', 'high', 'xhigh'] });
+    expect(definition.inputSchema.properties.effort.description).toContain(requestEffortGuide);
+    expect(definition.description).toContain(requestEffortGuide);
     expect(definition.description).toContain(requestModelGuide);
     expect(definition.inputSchema.properties.model.description).toContain(requestModelGuide);
   });
 
-  it('the screen API requires one of the three models and keeps it on the request', async () => {
+  it('the screen API requires one of the four models and keeps it on the request', async () => {
     const path = `goals/${goal.id}/claude-requests`;
-    for (const data of [{ machine_id: pc.machine.id, text: '' }, { machine_id: pc.machine.id, text: '', model: 'haiku' }, { machine_id: pc.machine.id, text: '', model: 'Opus' }]) {
+    for (const data of [{ machine_id: pc.machine.id, text: '' }, { machine_id: pc.machine.id, text: '', model: 'turbo' }, { machine_id: pc.machine.id, text: '', model: 'Opus' }]) {
       const response = await api(path, 'POST', data);
       expect(response.status).toBe(400);
       expect((await response.json()).error).toBe(requestModelRequiredMessage);
     }
     expect(await stores.goalComments.list(goal.id)).toEqual([]);
-    for (const model of ['sonnet', 'opus', 'fable']) {
+    for (const model of ['haiku', 'sonnet', 'opus', 'fable']) {
       now = new Date(now.getTime() + 1000);
       const request = await create('', goal.id, pc.machine.id, model);
       expect(request.model).toBe(model);
     }
-    expect((await (await api(path)).json()).requests.map((r: ClaudeRequest) => r.model)).toEqual(['fable', 'opus', 'sonnet']);
+    expect((await (await api(path)).json()).requests.map((r: ClaudeRequest) => r.model)).toEqual(['fable', 'opus', 'sonnet', 'haiku']);
   });
+
+  it('effort is optional: the screen API and MCP keep it, the prompt and receiver get it, unknown values are refused', async () => {
+    const path = `goals/${goal.id}/claude-requests`;
+    // 決まった値でない effort は、画面の窓口でも道具でも依頼を入れない。
+    for (const effort of ['max', 'High', '', 3, 'ultra']) {
+      const response = await api(path, 'POST', { machine_id: pc.machine.id, text: '', model: 'opus', effort });
+      expect(response.status).toBe(400);
+      expect((await response.json()).error).toBe(requestEffortInvalidMessage);
+    }
+    for (const effort of ['max', 'ultra', 3, true]) expect((await tool('create_claude_request', { goal_id: goal.id, machine: pc.machine.id, text: '', model: 'opus', effort })).error.code).toBe(-32602);
+    expect(requestEffortInvalidMessage).toContain('low・medium・high・xhigh');
+    expect(await stores.goalComments.list(goal.id)).toEqual([]);
+    expect((await machine('claim')).status).toBe(204);
+    // 画面の窓口: effort を入れた依頼と、入れない（または null の）依頼。
+    const withEffort = await create('深く考えて', goal.id, pc.machine.id, 'opus', 'xhigh');
+    expect(withEffort).toMatchObject({ model: 'opus', effort: 'xhigh' });
+    expect((await stores.goalComments.list(goal.id))[0]!.text).toBe(`依頼（本人 → ${pc.machine.name}・Opus・effort xhigh）: 深く考えて`);
+    const claimed = await claim();
+    expect(claimed).toMatchObject({ id: withEffort.id, model: 'opus', effort: 'xhigh' });
+    expect(claimed.prompt).toContain('\n使うモデル: Opus（effort: xhigh）\n');
+    await finish(withEffort.id);
+    now = new Date(now.getTime() + 1000);
+    const none = (await (await api(path, 'POST', { machine_id: pc.machine.id, text: '', model: 'haiku', effort: null })).json()).request;
+    expect(none).toMatchObject({ model: 'haiku', effort: null });
+    const claimedNone = await claim();
+    expect(claimedNone).toMatchObject({ id: none.id, model: 'haiku', effort: null });
+    expect(claimedNone.prompt).toContain('\n使うモデル: Haiku\n');
+    expect(claimedNone.prompt).not.toContain('effort');
+    await finish(none.id);
+    // MCP: 大文字・前後の空白は受け付けて小文字で保存する。空の文字列は「決めない」。
+    now = new Date(now.getTime() + 1000);
+    const viaTool = (await value('create_claude_request', { goal_id: goal.id, machine: pc.machine.id, text: '', model: ' Sonnet ', effort: ' Medium ' })).request;
+    expect(viaTool).toMatchObject({ model: 'sonnet', effort: 'medium', requested_by: 'グロック' });
+    expect((await claim()).prompt).toContain('\n使うモデル: Sonnet（effort: medium）\n');
+    now = new Date(now.getTime() + 1000);
+    const viaToolBlank = (await value('create_claude_request', { goal_id: goal.id, machine: pc.machine.id, text: '', model: 'sonnet', effort: '  ' })).request;
+    expect(viaToolBlank.effort).toBeNull();
+    // 一覧にも effort が出る。
+    expect((await (await api(path)).json()).requests.map((r: ClaudeRequest) => r.effort)).toEqual([null, 'medium', null, 'xhigh']);
+  });
+
 
   it('keeps requests made before the model field: no model line and null for the receiver', async () => {
     if (!fixture) return;

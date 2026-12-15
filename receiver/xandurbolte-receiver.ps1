@@ -548,7 +548,7 @@ function Start-RemoteRun([object]$Request) {
         $known = @(Get-ClaudeSessionEntries 'cli' | ForEach-Object { [string]$_.pid })
         $arguments = [Collections.Generic.List[string]]::new()
         foreach ($part in @('--permission-mode', 'bypassPermissions')) { $arguments.Add($part) }
-        # Same model as a headless run would use (none for requests made before the model field).
+        # Same model and effort as a headless run would use (none for requests made before those fields).
         foreach ($part in Get-ModelArguments $Request) { $arguments.Add([string]$part) }
         if ($resumeId) { $arguments.Add('--resume'); $arguments.Add($resumeId) }
         $arguments.Add('--remote-control')
@@ -834,12 +834,16 @@ function Send-Outbox {
 }
 
 function Get-ModelArguments([object]$Request) {
-    # The server sends the model chosen for the request (an alias that follows the latest version).
-    # Requests made before the model field, or values this receiver does not know, keep the default model.
+    # The server sends the model chosen for the request (an alias that follows the latest version) and,
+    # optionally, the effort (how hard Claude thinks: low, medium, high, xhigh).
+    # Requests made before the model / effort fields, or values this receiver does not know, keep the default.
     # Used by both the headless run (Invoke-Claude) and the hidden-console run (Start-RemoteRun).
+    $arguments = [Collections.Generic.List[string]]::new()
     $model = $Request.model
-    if ($model -is [string] -and $model -cin @('sonnet', 'opus', 'fable')) { return @('--model', $model) }
-    return @()
+    if ($model -is [string] -and $model -cin @('haiku', 'sonnet', 'opus', 'fable')) { $arguments.Add('--model'); $arguments.Add($model) }
+    $effort = $Request.effort
+    if ($effort -is [string] -and $effort -cin @('low', 'medium', 'high', 'xhigh')) { $arguments.Add('--effort'); $arguments.Add($effort) }
+    return $arguments.ToArray()
 }
 
 function Invoke-Claude([object]$Request) {

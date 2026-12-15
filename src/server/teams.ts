@@ -11,8 +11,8 @@ import { japanDay, runTranscription, wavSeconds } from './transcribe';
 import { logUnexpectedError } from './database-errors';
 import { isObject, readGoalPatch, validDate, validText } from './goal-validation';
 import { hashApiKey } from './keys';
-import { createClaudeRequest, RequestFailure, requestModelRequiredMessage } from './claude-service';
-import { isRequestModel } from '../shared/claude-requests';
+import { createClaudeRequest, RequestFailure, requestEffortInvalidMessage, requestModelRequiredMessage } from './claude-service';
+import { isRequestEffort, isRequestModel } from '../shared/claude-requests';
 
 export const INVITATION_DAYS = 7;
 const rank: Record<TeamRole, number> = { viewer: 1, editor: 2, admin: 3 };
@@ -454,13 +454,14 @@ export function createTeamRoutes(now: () => Date) {
     const result = await member(c, c.req.param('id'), 'editor');
     if ('response' in result) return result.response;
     const data: unknown = await c.req.json().catch(() => null);
-    if (!isObject(data) || !onlyKeys(data, ['machine_id', 'text', 'model'])
+    if (!isObject(data) || !onlyKeys(data, ['machine_id', 'text', 'model', 'effort'])
       || !validText(data.machine_id, 1, 200) || !validText(data.text, 0, 4000)) return c.json({ error: 'パソコンと4000文字以内の本文を指定してください。' }, 400);
     if (!isRequestModel(data.model)) return c.json({ error: requestModelRequiredMessage }, 400);
+    if (data.effort !== undefined && data.effort !== null && !isRequestEffort(data.effort)) return c.json({ error: requestEffortInvalidMessage }, 400);
     try {
       // このグループのゴールだけ（別のグループ・個人のゴールは見つからない扱い）。
       const request = await createClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('goalId'), data.machine_id, data.text, data.model, '本人',
-        now().toISOString(), null, result.ok.team_id);
+        now().toISOString(), null, result.ok.team_id, isRequestEffort(data.effort) ? data.effort : null);
       return c.json({ request }, 201);
     } catch (cause) {
       if (cause instanceof RequestFailure) return c.json({ error: cause.message }, cause.status);

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { isRequestModel, requestModelHints, requestModelLabels, requestModels, requestStatusLabels, type ClaudeRequestView, type Machine, type RequestModel } from '../shared/claude-requests';
+import { isRequestEffort, isRequestModel, requestEffortHints, requestEfforts, requestModelHints, requestModelLabels, requestModels, requestStatusLabels, type ClaudeRequestView, type Machine, type RequestEffort, type RequestModel } from '../shared/claude-requests';
 import { ApiError, claudeApi, machineApi } from './api';
 import { GoalDialog } from './GoalDialog';
 import { isPageHidden, requestPollingInterval, startPolling } from './polling';
@@ -23,6 +23,8 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
   const [machineId, setMachineId] = useState('');
   // 毎回、頼む内容に合わせて選んでもらう（前の選択を残さない）。
   const [model, setModel] = useState<RequestModel | ''>('');
+  // effort（考える深さ）は決めなくてよい。空のときは指定なしで送る。
+  const [effort, setEffort] = useState<RequestEffort | ''>('');
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -83,7 +85,7 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
   return <section className="goal-section claude-requests" aria-labelledby="claude-requests-title" aria-busy={busy}>
     <div className="section-heading"><h2 id="claude-requests-title">Claude への依頼</h2>
       <button className="goal-button lime" disabled={busy || loading} onClick={() => {
-        setMachineId(available.length === 1 ? available[0]!.id : ''); setModel(''); setText(''); setError(''); setOpen(true);
+        setMachineId(available.length === 1 ? available[0]!.id : ''); setModel(''); setEffort(''); setText(''); setError(''); setOpen(true);
         void refreshMachines(true).catch((cause) => { if (mounted.current) setError(message(cause)); });
       }}>Claude に頼む</button></div>
     {error && !open && <p role="alert" className="error-message">{error}</p>}
@@ -93,7 +95,7 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
     {teamId && <p className="field-hint">ここに出るのは自分の依頼だけです。依頼と結果のコメントは、グループのメンバー全員に見えます。</p>}
     <ul className="request-list">{requests.map((request) => <li key={request.id} className="request-card">
       <div className="request-meta"><strong className={`request-status status-${request.status}`}>{requestStatusLabels[request.status]}</strong>
-        <span>{request.machine_name}</span><span>モデル: {request.model ? requestModelLabels[request.model] : '指定なし'}</span><span>頼んだ人: {request.requested_by}</span>
+        <span>{request.machine_name}</span><span>モデル: {request.model ? requestModelLabels[request.model] : '指定なし'}</span>{request.effort && <span>effort: {request.effort}</span>}<span>頼んだ人: {request.requested_by}</span>
         <time dateTime={request.updated_at} title="最後に変わった時刻">{new Date(request.updated_at).toLocaleString('ja-JP')}</time></div>
       <p className="request-text">{request.text || 'ゴールから次の1手を進める'}</p>
       {request.result && <details><summary>結果: {[...request.result].slice(0, 120).join('')}{[...request.result].length > 120 ? '…' : ''}</summary><pre>{request.result}</pre></details>}
@@ -105,7 +107,7 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
     {open && <GoalDialog title="Claude に頼む" busy={busy} onClose={() => setOpen(false)}>
       <form onSubmit={(event) => {
         event.preventDefault(); if (!isRequestModel(model)) return;
-        void run(() => claudeApi.create(goalId, machineId, text, model, teamId)).then((saved) => { if (saved && mounted.current) setOpen(false); });
+        void run(() => claudeApi.create(goalId, machineId, text, model, teamId, isRequestEffort(effort) ? effort : null)).then((saved) => { if (saved && mounted.current) setOpen(false); });
       }}>
         <label>動かすパソコン<select autoFocus required value={machineId} disabled={busy} onChange={(e) => setMachineId(e.target.value)}>
           <option value="">選んでください</option>{available.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
@@ -115,6 +117,10 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
           <option value="">頼む内容に合わせて選んでください</option>{requestModels.map((m) => <option key={m} value={m}>{requestModelLabels[m]}（{requestModelHints[m]}）</option>)}
         </select></label>
         <p id="request-model-hint" className="field-hint">画面なしで動くときはこのモデルで動きます。アプリの中で動くときは、送信を押す前にアプリのモデルをこれに合わせてください。</p>
+        <label>考える深さ（effort・決めなくてもよい）<select value={effort} disabled={busy} aria-describedby="request-effort-hint" onChange={(e) => setEffort(isRequestEffort(e.target.value) ? e.target.value : '')}>
+          <option value="">決めない（Claude Code の今の設定のまま）</option>{requestEfforts.map((e) => <option key={e} value={e}>{e}（{requestEffortHints[e]}）</option>)}
+        </select></label>
+        <p id="request-effort-hint" className="field-hint">考える系（設計・調べもの）は高く、手を動かす系（実装・修正）は低めにすると、Claude の使用枠を食いにくくなります。アプリの中で動くときは、送信を押す前にアプリの effort もこれに合わせてください。</p>
         <label>ひとこと<textarea rows={4} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} placeholder="空なら、ゴールの理想と現状から次の1手を進めます" /></label>
         <p className="field-hint">{[...text].length} / 4000文字。パソコンが依頼を受け取ると動きはじめます。</p>
         {error && <p role="alert" className="error-message">{error}</p>}

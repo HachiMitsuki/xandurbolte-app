@@ -35,12 +35,20 @@ describe('Claude requests D1 constraints and transactions', () => {
     const request = await create();
     for (const [column, invalid] of [
       ['text', 'a'.repeat(4001)], ['pending_text', 'a'.repeat(4001)], ['result', 'a'.repeat(20001)],
-      ['status', 'unknown'], ['requested_by', ''], ['requested_by', 'a'.repeat(65)], ['model', 'haiku'], ['model', 'Opus'], ['model', ''],
+      ['status', 'unknown'], ['requested_by', ''], ['requested_by', 'a'.repeat(65)], ['model', 'turbo'], ['model', 'Opus'], ['model', ''],
+      ['effort', 'max'], ['effort', 'High'], ['effort', ''],
     ]) expect(() => fixture.sqlite.prepare(`UPDATE claude_requests SET ${column} = ? WHERE id = ?`).run(invalid!, request.id)).toThrow('CHECK');
     expect(fixture.sqlite.prepare('SELECT model FROM claude_requests WHERE id = ?').get(request.id)?.model).toBe('opus');
     // モデルの欄ができる前の依頼（NULL）も読める。
     fixture.sqlite.prepare('UPDATE claude_requests SET model = NULL WHERE id = ?').run(request.id);
     expect((await fixture.stores.claudeRequests.findVisible(user.id, request.id))?.model).toBeNull();
+    fixture.sqlite.prepare("UPDATE claude_requests SET model = 'opus' WHERE id = ?").run(request.id);
+    // haiku と effort（4 つ）は通る。effort の欄ができる前・決めなかった依頼は NULL のまま読める。
+    for (const model of ['haiku', 'sonnet', 'opus', 'fable']) fixture.sqlite.prepare('UPDATE claude_requests SET model = ? WHERE id = ?').run(model, request.id);
+    for (const effort of ['low', 'medium', 'high', 'xhigh']) fixture.sqlite.prepare('UPDATE claude_requests SET effort = ? WHERE id = ?').run(effort, request.id);
+    expect((await fixture.stores.claudeRequests.findVisible(user.id, request.id))).toMatchObject({ model: 'fable', effort: 'xhigh' });
+    fixture.sqlite.prepare('UPDATE claude_requests SET effort = NULL WHERE id = ?').run(request.id);
+    expect((await fixture.stores.claudeRequests.findVisible(user.id, request.id))?.effort).toBeNull();
     fixture.sqlite.prepare("UPDATE claude_requests SET model = 'opus' WHERE id = ?").run(request.id);
     for (const column of ['user_id', 'machine_id', 'goal_id']) expect(() => fixture.sqlite.prepare(`UPDATE claude_requests SET ${column} = 'missing' WHERE id = ?`).run(request.id)).toThrow('FOREIGN KEY');
     expect(fixture.sqlite.prepare('PRAGMA index_info(idx_claude_requests_machine_status_created)').all().map((r) => r.name)).toEqual(['machine_id', 'status', 'created_at']);

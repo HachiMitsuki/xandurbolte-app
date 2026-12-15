@@ -10,16 +10,30 @@ export interface Machine {
 export interface CreatedMachine { machine: Machine; secret: string }
 export type RequestStatus = 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'canceled';
 // 依頼を進める Claude のモデル。受付役は画面なしで動かすとき `claude --model <この値>` に渡す（別名なので最新の版を指す）。
-export const requestModels = ['sonnet', 'opus', 'fable'] as const;
+// 小さい順（haiku が軽く、fable が重い）。Claude Max の 5 時間枠を食わないよう、手を動かす仕事は軽いモデルで頼む。
+export const requestModels = ['haiku', 'sonnet', 'opus', 'fable'] as const;
 export type RequestModel = typeof requestModels[number];
-export const requestModelLabels: Record<RequestModel, string> = { sonnet: 'Sonnet', opus: 'Opus', fable: 'Fable' };
+export const requestModelLabels: Record<RequestModel, string> = { haiku: 'Haiku', sonnet: 'Sonnet', opus: 'Opus', fable: 'Fable' };
 export const isRequestModel = (value: unknown): value is RequestModel => typeof value === 'string' && (requestModels as readonly string[]).includes(value);
 export const requestModelHints: Record<RequestModel, string> = {
-  sonnet: '調べもの・まとめ・簡単な直し・決まった手順の作業',
+  haiku: 'ちょっとした書き換え（語句の置き換え・書式直し・抜き出し）',
+  sonnet: '調べもの・まとめ・簡単な直し・決まった手順の作業・ふつうの実装',
   opus: '設計・込み入った不具合・大きめのコード変更',
   fable: 'いちばん難しい判断・失敗できない大事な作業',
 };
 export const requestModelGuide = requestModels.map((model) => `${requestModelLabels[model]}＝${requestModelHints[model]}`).join('／');
+// 依頼を進める Claude の考える深さ（effort）。決めなくてもよい（決めないと Claude Code の今の設定のまま）。
+// 受付役は `claude --effort <この値>` に渡す。考える系（設計・調査）は高く、手を動かす系（実装・修正）は低めに。
+export const requestEfforts = ['low', 'medium', 'high', 'xhigh'] as const;
+export type RequestEffort = typeof requestEfforts[number];
+export const isRequestEffort = (value: unknown): value is RequestEffort => typeof value === 'string' && (requestEfforts as readonly string[]).includes(value);
+export const requestEffortHints: Record<RequestEffort, string> = {
+  low: 'ちょっとした書き換え',
+  medium: 'ふつうの実装・修正・調べもの',
+  high: '設計・込み入った不具合',
+  xhigh: 'いちばん難しい作業',
+};
+export const requestEffortGuide = requestEfforts.map((effort) => `${effort}＝${requestEffortHints[effort]}`).join('／');
 export interface ClaudeRequest {
   id: string;
   user_id: string;
@@ -28,6 +42,8 @@ export interface ClaudeRequest {
   text: string;
   // モデルの欄ができる前の依頼は null。
   model: RequestModel | null;
+  // effort の欄ができる前の依頼と、決めなかった依頼は null（Claude Code の今の設定のまま動く）。
+  effort: RequestEffort | null;
   requested_by: string;
   status: RequestStatus;
   pending_text: string | null;
@@ -44,6 +60,7 @@ export interface ClaimedRequest {
   id: string;
   goal: { id: string; title: string };
   model: RequestModel | null;
+  effort: RequestEffort | null;
   prompt: string;
   claude_session_id: string | null;
   machine_name: string;

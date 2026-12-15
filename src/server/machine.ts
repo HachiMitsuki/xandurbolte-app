@@ -25,7 +25,7 @@ export function createMachineRoutes(now: () => Date) {
     if (!access) return c.body(null, 204);
     const goal = access.goal;
     const team = access.kind === 'team' ? { id: access.membership.team_id, name: access.membership.team_name } : null;
-    return c.json({ id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: machine.name, model: request.model ?? null,
+    return c.json({ id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: machine.name, model: request.model ?? null, effort: request.effort ?? null,
       prompt: buildRequestPrompt(request, machine.name, goal.title, team),
       claude_session_id: request.pending_text === null ? null : request.claude_session_id });
   });

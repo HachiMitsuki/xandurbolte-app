@@ -5,7 +5,7 @@ import { createD1Stores } from '../src/server/stores/d1';
 
 export const migrationFiles = ['0001_init.sql', '0002_goals.sql', '0003_today_todos.sql', '0004_ai_mouth.sql',
   '0006_claude_requests.sql', '0007_line_notifications.sql', '0008_teams.sql', '0009_claude_request_model.sql', '0010_team_messages.sql',
-  '0011_team_minutes.sql', '0012_grok_questions.sql'];
+  '0011_team_minutes.sql', '0012_grok_questions.sql', '0013_claude_request_haiku_effort.sql'];
 export function applyMigration(sqlite: DatabaseSync, file: string) {
   sqlite.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
 }

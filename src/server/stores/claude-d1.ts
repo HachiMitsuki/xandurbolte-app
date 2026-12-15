@@ -71,11 +71,11 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
         WHERE r.user_id = ? AND r.id = ?`).bind(id, userId, userId, userId, userId, userId, id).first<ClaudeRequest>(),
       async create(request, comment) {
         const results = await db.batch([
-          db.prepare(`${requestVisibility('SELECT ?', true)} INSERT INTO claude_requests (id, user_id, goal_id, machine_id, text, model, requested_by, status, created_at, updated_at)
-            SELECT ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ? WHERE EXISTS (SELECT 1 FROM allowed WHERE id = ?)
+          db.prepare(`${requestVisibility('SELECT ?', true)} INSERT INTO claude_requests (id, user_id, goal_id, machine_id, text, model, effort, requested_by, status, created_at, updated_at)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ? WHERE EXISTS (SELECT 1 FROM allowed WHERE id = ?)
             AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND user_id = ? AND paused = 0 AND revoked_at IS NULL)`)
             .bind(request.goal_id, request.user_id, request.user_id, request.user_id, request.id, request.user_id, request.goal_id, request.machine_id, request.text,
-              request.model, request.requested_by, request.created_at, request.updated_at, request.goal_id, request.machine_id, request.user_id),
+              request.model, request.effort, request.requested_by, request.created_at, request.updated_at, request.goal_id, request.machine_id, request.user_id),
           ...commentStatements(comment),
         ]);
         return results[0]!.meta.changes === 1;
