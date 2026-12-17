@@ -1,0 +1,79 @@
+import {
+  anyMachineLabel, freeMachineWindowMinutes, overviewQueuedMinutes, requestEventKindLabels,
+  type Machine, type OpenRequest, type RequestEventKind, type RequestEventPage, type RequestOverview,
+} from '../shared/claude-requests';
+import type { Stores } from './stores/types';
+import { staleEventText } from './claude-service';
+
+// 段 6（タスクを速く回す仕組み）: Duet などの人と話す AI が、定期の見回りで 1 回呼んで「今、人に伝えることがあるか」を知る道具。
+// 土台は知らせ箱（段 1）。読んだ印は付けない（伝えたあとで mark_request_events_read を呼ぶのは見回る AI の仕事）。
+
+/** 2 つの時刻の差（分・切り捨て・負は 0）。 */
+const minutesBetween = (from: string, to: string) => Math.max(0, Math.floor((Date.parse(to) - Date.parse(from)) / 60000));
+/** 知らせの種類を伝える順（急ぐ物から）。 */
+const kindOrder: RequestEventKind[] = ['waiting', 'check_failed', 'failed', 'stale', 'done'];
+
+/** 待ちの依頼が取られていない理由（行き先のパソコンの様子から）。分からなければ空。 */
+function queuedReason(request: OpenRequest, machines: Machine[], now: string): string {
+  if (request.target === 'any') {
+    const usable = machines.filter((m) => m.paused === 0 && m.last_seen_at !== null && minutesBetween(m.last_seen_at, now) <= freeMachineWindowMinutes);
+    if (usable.length === 0) return '動いているパソコンがありません';
+    return usable.every((m) => m.running_count >= m.capacity) ? 'どのパソコンも動かせる数がいっぱいです' : '';
+  }
+  const machine = machines.find((m) => m.id === request.machine_id);
+  if (!machine) return '';
+  if (machine.paused === 1) return `${machine.name}を止めています`;
+  if (machine.last_seen_at === null) return `${machine.name}はまだ一度も見に来ていません`;
+  const seen = minutesBetween(machine.last_seen_at, now);
+  if (seen > freeMachineWindowMinutes) return `${machine.name}が ${seen} 分見に来ていません（電源・受け取り役を確かめる）`;
+  return machine.running_count >= machine.capacity ? `${machine.name}は動かせる数がいっぱいです` : '';
+}
+
+/** 材料（まだ読んでいない知らせ・終わっていない依頼・パソコン）から見回りの結果を作る。読み書きはしない。 */
+export function buildRequestOverview(now: string, unread: RequestEventPage, open: OpenRequest[], machines: Machine[], queuedMinutes = overviewQueuedMinutes): RequestOverview {
+  const byKind: Partial<Record<RequestEventKind, number>> = {};
+  for (const event of unread.events) byKind[event.kind] = (byKind[event.kind] ?? 0) + 1;
+  const attention: string[] = [];
+  const counted = kindOrder.filter((kind) => byKind[kind]).map((kind) => `${requestEventKindLabels[kind]} ${byKind[kind]} 件`);
+  if (counted.length > 0) {
+    attention.push(`まだ伝えていない知らせ: ${counted.join('・')}${unread.has_more ? '（ほかにもあります）' : ''}。list_request_events で読んで伝え、last_seq を mark_request_events_read に渡す`);
+  }
+  const queued = open.filter((r) => r.status === 'queued').map((r) => {
+    const minutes = minutesBetween(r.updated_at, now);
+    return { request_id: r.id, goal_id: r.goal_id, goal_title: r.goal_title, machine_name: r.machine_name, is_reply: r.is_reply, minutes,
+      long: minutes >= queuedMinutes, reason: queuedReason(r, machines, now) };
+  });
+  for (const r of queued.filter((q) => q.long)) {
+    const where = r.machine_name === anyMachineLabel ? 'どのパソコンでもよい' : r.machine_name;
+    attention.push(`「${r.goal_title}」の${r.is_reply ? '返事' : '依頼'}（${where}）が ${r.minutes} 分取られていません${r.reason ? `。${r.reason}` : ''}`);
+  }
+  const running = open.filter((r) => r.status === 'running').map((r) => ({
+    request_id: r.id, goal_id: r.goal_id, goal_title: r.goal_title, machine_name: r.machine_name, model: r.model, effort: r.effort,
+    minutes: minutesBetween(r.started_at ?? r.updated_at, now),
+    // 期限を付けない古い受け取り役の件は分からない（null）。
+    alive: r.lease_until === null ? null : r.lease_until > now,
+  }));
+  return {
+    checked_at: now,
+    attention,
+    unread: { count: unread.events.length, more: unread.has_more, by_kind: byKind },
+    running,
+    queued: queued.map(({ reason: _reason, ...rest }) => rest),
+    machines: machines.map((m) => {
+      const seen = m.last_seen_at === null ? null : minutesBetween(m.last_seen_at, now);
+      return { name: m.name, paused: m.paused === 1, online: seen !== null && seen <= freeMachineWindowMinutes, last_seen_minutes: seen,
+        running_count: m.running_count, capacity: m.capacity };
+    }),
+  };
+}
+
+/** 見回り。期限が過ぎた動いている依頼を stale として知らせ箱に入れてから（list_request_events と同じ）、材料を読んでまとめる。 */
+export async function readRequestOverview(stores: Stores, userId: string, now: string, queuedMinutes = overviewQueuedMinutes): Promise<RequestOverview> {
+  await stores.requestEvents.notifyStale(userId, now, staleEventText);
+  const [unread, open, machines] = await Promise.all([
+    stores.requestEvents.list(userId, { afterSeq: null, unreadOnly: true, limit: 50 }),
+    stores.claudeRequests.listOpen(userId),
+    stores.machines.listActive(userId),
+  ]);
+  return buildRequestOverview(now, unread, open, machines, queuedMinutes);
+}

@@ -1,5 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types';
-import { accountRunningCap, anyMachineLabel, freeMachineWindowMinutes, legacyRunningMinutes, requestLeaseMinutes, type Machine, type ClaudeRequest, type ClaudeRequestView, type FinishRequest, type RequestEvent, type RequestEventKind } from '../../shared/claude-requests';
+import { accountRunningCap, anyMachineLabel, freeMachineWindowMinutes, legacyRunningMinutes, overviewRequestsMax, requestLeaseMinutes, type Machine, type ClaudeRequest, type ClaudeRequestView, type FinishRequest, type OpenRequest, type RequestEvent, type RequestEventKind } from '../../shared/claude-requests';
 import type { GoalComment } from '../../shared/goals';
 import type { MachineRecord, Stores } from './types';
 import { visibilityFromSeeds } from './goals-d1';
@@ -78,6 +78,17 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
           JOIN allowed v ON v.id = r.goal_id JOIN machines m ON m.id = r.machine_id
           WHERE r.user_id = ? AND (? IS NULL OR r.goal_id = ?) ORDER BY r.created_at DESC, r.id DESC LIMIT ?`)
           .bind(goalId ?? userId, userId, userId, userId, anyMachineLabel, userId, goalId ?? null, goalId ?? null, goalId === undefined ? 20 : -1).all<ClaudeRequestView>()).results;
+      },
+      async listOpen(userId) {
+        // 種は待ち・動いている依頼のゴールだけ（終わった依頼が増えても読む行は増えない）。
+        const visibility = requestVisibility("SELECT DISTINCT goal_id FROM claude_requests WHERE user_id = ? AND status IN ('queued', 'running')", false);
+        const rows = (await db.prepare(`${visibility} SELECT r.id, r.goal_id, g.title AS goal_title, r.machine_id,
+          CASE WHEN r.target = 'any' THEN ? ELSE m.name END AS machine_name, r.target, r.status, r.model, r.effort,
+          CASE WHEN r.pending_text IS NULL THEN 0 ELSE 1 END AS is_reply, r.created_at, r.updated_at, r.started_at, r.lease_until
+          FROM claude_requests r JOIN allowed v ON v.id = r.goal_id JOIN goals g ON g.id = r.goal_id JOIN machines m ON m.id = r.machine_id
+          WHERE r.user_id = ? AND r.status IN ('queued', 'running') ORDER BY r.created_at, r.id LIMIT ?`)
+          .bind(userId, userId, userId, userId, anyMachineLabel, userId, overviewRequestsMax).all<Omit<OpenRequest, 'is_reply'> & { is_reply: number }>()).results;
+        return rows.map((row) => ({ ...row, is_reply: row.is_reply === 1 }));
       },
       findVisible: (userId, id) => db.prepare(`${requestVisibility(requestSeed, false)} SELECT r.* FROM claude_requests r JOIN allowed v ON v.id = r.goal_id
         WHERE r.user_id = ? AND r.id = ?`).bind(id, userId, userId, userId, userId, userId, id).first<ClaudeRequest>(),

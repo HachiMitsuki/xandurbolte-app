@@ -1,7 +1,7 @@
 import type { PublicUser } from '../../shared/auth';
 import type { GrokQuestion } from '../../shared/grok';
 import type { ApiKey } from '../../shared/keys';
-import type { Machine, ClaudeRequest, ClaudeRequestView, FinishRequest, RequestEventPage } from '../../shared/claude-requests';
+import type { Machine, ClaudeRequest, ClaudeRequestView, FinishRequest, OpenRequest, RequestEventPage } from '../../shared/claude-requests';
 import type { TodayTodo } from '../../shared/today';
 import type { Goal, GoalSummary, GoalUpdate, GoalComment, GoalBodyVersion } from '../../shared/goals';
 import type { InvitationRole, TeamComment, TeamGoal, TeamGoalUpdate, TeamInvitation, TeamListItem, TeamMember, TeamRole } from '../../shared/teams';
@@ -129,6 +129,8 @@ export interface MachineStore {
  */
 export interface ClaudeRequestStore {
   listVisible(userId: string, goalId?: string): Promise<ClaudeRequestView[]>;
+  /** 段 6: まだ終わっていない（待ち・動いている）見える依頼を古い順に overviewRequestsMax 件まで。見回りの材料。 */
+  listOpen(userId: string): Promise<OpenRequest[]>;
   findVisible(userId: string, id: string): Promise<ClaudeRequest | null>;
   create(request: ClaudeRequest, comment: GoalComment): Promise<boolean>;
   reply(userId: string, id: string, text: string, comment: GoalComment): Promise<boolean>;

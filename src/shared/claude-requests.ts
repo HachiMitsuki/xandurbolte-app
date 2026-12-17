@@ -199,3 +199,40 @@ export interface RequestEventPage {
   /** 同じ条件で、まだ先（古い順なら新しい側・新しい順なら古い側）に知らせがある。 */
   has_more: boolean;
 }
+
+// 段 6: Duet などが定期の見回りで 1 回呼ぶ get_request_overview。知らせ箱（まだ読んでいない物の数）と、
+// 待っている・動いている依頼、パソコンの様子をまとめ、人に伝えることを短い文（attention）にする。読んだ印は付けない。
+/** 待ちの依頼がこの分数より長く取られていなければ、伝えることに出す（既定）。 */
+export const overviewQueuedMinutes = 15;
+/** 見回りで一度に返す、待っている・動いている依頼の数の上限。 */
+export const overviewRequestsMax = 50;
+/** まだ終わっていない依頼（待ち・動いている）。見回りの材料。 */
+export interface OpenRequest {
+  id: string;
+  goal_id: string;
+  goal_title: string;
+  machine_id: string;
+  /** 行き先のパソコンの名前（「どれでも」でまだ取られていない物は「どれでも」）。 */
+  machine_name: string;
+  target: RequestTarget;
+  status: 'queued' | 'running';
+  model: RequestModel | null;
+  effort: RequestEffort | null;
+  /** 返事で続けるために待っている物。 */
+  is_reply: boolean;
+  created_at: string;
+  updated_at: string;
+  started_at: string | null;
+  lease_until: string | null;
+}
+export interface RequestOverview {
+  checked_at: string;
+  /** 人に伝えること（日本語の短い文）。空なら伝えることは無い。 */
+  attention: string[];
+  /** 知らせ箱のまだ読んでいない物。中身は list_request_events で読み、伝えたら mark_request_events_read。 */
+  unread: { count: number; more: boolean; by_kind: Partial<Record<RequestEventKind, number>> };
+  running: { request_id: string; goal_id: string; goal_title: string; machine_name: string; model: RequestModel | null; effort: RequestEffort | null;
+    minutes: number; alive: boolean | null }[];
+  queued: { request_id: string; goal_id: string; goal_title: string; machine_name: string; is_reply: boolean; minutes: number; long: boolean }[];
+  machines: { name: string; paused: boolean; online: boolean; last_seen_minutes: number | null; running_count: number; capacity: number }[];
+}

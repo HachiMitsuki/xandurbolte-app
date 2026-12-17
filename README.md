@@ -264,8 +264,9 @@ JSON-RPC 2.0を1件ずつ送ります。`initialize` は `2025-06-18`・`2025-03
 | `get_team_minutes` | `{team_id,minutes_id}` → `{minutes}`。題・開いた日・出た人・本文・つないだゴール・版 |
 | `write_team_minutes` | `{team_id,minutes_id?,title?,held_on?,attendees?,body?,body_mode?,goal_id?}` → `{minutes}`（本文と出た人を除き `body_length` を付けた短い結果）。minutes_id が無ければ作る（title・held_on が要る）、あれば直す。body_mode は `replace`（既定）か `append`（空行を挟んで後ろに足す。ほかの人と重なったら1回だけ読み直して足し直す）。書ける人以上 |
 | `reply_claude_request` | `{request_id,text}` → `{request}`。返事待ち・終わった依頼に0〜4000文字の返事を送り、待ちへ戻す。`request` は依頼の文（`text`）・返事（`pending_text`）・前の結果（`result`）・失敗の文（`error`）を除いた短い結果で、代わりに `text_length`・`pending_text_length`・`result_length`・`error_length`（無ければ0）を返す。全文は `list_claude_requests` で読む。グループのゴールは書ける人以上 |
-| `list_request_events` | `{unread_only?,after_seq?,limit?}` → `{events,last_seq,has_more}`。知らせ箱（下の「知らせ箱」）を読む。既定はまだ読んでいない物を古い順に20件（limit は1〜50）。after_seq を渡すとそれより新しい物を古い順に、unread_only:false で読んだ物も含める（after_seq も無ければ新しい側から limit 件）。各知らせは `seq`・`request_id`・`goal_id`・`goal_title`・`machine_name`・`kind`（`done`・`waiting`・`failed`・`stale`）・`summary`（結果の最初の3行・300字まで。`stale` は「パソコン『名前』から 15 分以上知らせがありません…」の文）・`created_at`・`read_at`。自分が頼んだ依頼の知らせだけで、見えなくなったゴールの物は返さない |
+| `list_request_events` | `{unread_only?,after_seq?,limit?}` → `{events,last_seq,has_more}`。知らせ箱（下の「知らせ箱」）を読む。既定はまだ読んでいない物を古い順に20件（limit は1〜50）。after_seq を渡すとそれより新しい物を古い順に、unread_only:false で読んだ物も含める（after_seq も無ければ新しい側から limit 件）。各知らせは `seq`・`request_id`・`goal_id`・`goal_title`・`machine_name`・`kind`（`done`・`waiting`・`failed`・`stale`・`check_failed`）・`summary`（結果の最初の3行・300字まで。`stale` は「パソコン『名前』から 15 分以上知らせがありません…」の文）・`created_at`・`read_at`。自分が頼んだ依頼の知らせだけで、見えなくなったゴールの物は返さない |
 | `mark_request_events_read` | `{up_to_seq}` → `{marked}`。up_to_seq（1以上）以下のまだ読んでいない自分の知らせに読んだ印を付け、付けた件数を返す。知らせは消さない |
+| `get_request_overview` | `{queued_minutes?}` → `{checked_at,attention,unread,running,queued,machines}`。見回り（下の「Duet の見回り」）。`attention` は人に伝えることの短い文で、空なら伝えることは無い。`unread` は知らせ箱のまだ読んでいない物の数（`count`・`more`・種類ごとの `by_kind`）、`queued` は待っている依頼（`minutes`＝取られていない分数・`long`＝queued_minutes〈1〜1440・既定15〉以上か・`is_reply`）、`running` は動いている依頼（`minutes`・`alive`＝期限が生きているか、古い受け取り役は `null`）、`machines` はパソコン（`paused`・`online`＝3分以内に見に来た・`last_seen_minutes`・`running_count`・`capacity`）。読む前に stale を入れる（list_request_events と同じ）。読んだ印は付けない |
 | `ask_grok` | `{question,x_handles?,from_date?,to_date?}` → `{question,next?}`。Grok に X の投稿・トレンドを調べてもらう。`question.id` を次の `question_id` に渡す。質問と答えは鍵の持ち主にだけ見える |
 | `get_grok_reply` | `{question_id?}` → `{question}`。省略すると `{questions}`（最近10件、答えは先頭300文字と `answer_length`）。xAI の API は5分、Grok Bot は30分を超えた調査中の質問を時間切れにする |
 | `answer_grok_question` | `{question_id,answer}` → `{question}`。Grok Bot が本人の調査中の質問に答えを書き戻す。答えは前後の空白を除いて1〜20000文字。本文の https の URL を出典として保存する |
@@ -503,6 +504,16 @@ finishのstatusはdone/waiting/failed、resultは0〜20000文字、errorはnull�
 
 人と話す AI への一文の例（Claude Duet の指示やメモリーに入れる）: 「話しかけられたら、返事の前にサンダーボルトの list_request_events を読み、知らせがあれば最初に 1 件ずつ短く伝えてから、last_seq を mark_request_events_read に渡す」。
 
+### Duet の見回り（段 6・版 1.8.0）
+
+人と話す AI（Claude Duet など）が、話しかけられなくても定期の見回り（Duet の「数時間ごとにチェック」など）で、終わった・止まった依頼を人に知らせるための道具 `get_request_overview` です。土台は上の知らせ箱で、設計は `docs/2026-12-17_タスクを速く回す仕組みの設計.md`（PR #74）の 5 章の B（Duet に定期の見回りを頼む）・段 6 です。LINE への知らせ（E）は作っていません（はちみつきさんの決め・12-17）。
+
+- **1 回で分かる**: 見回りで呼ぶと、`attention` に人に伝えることが短い文で並びます。空なら伝えることは無く、見回る AI は何も言わずに終われます。出るのは次の 2 種類です
+  - まだ伝えていない知らせ（種類ごとの数・急ぐ順＝返事待ち・確かめが通らない・失敗・パソコンから知らせが無い・終わった）。中身は `list_request_events` で読んで伝え、伝えたら `last_seq` を `mark_request_events_read` に渡します
+  - 15 分（`queued_minutes` で変えられる）以上取られていない依頼・返事と、その理由（そのパソコンを止めている・N 分見に来ていない＝電源や受け取り役を確かめる・動かせる数がいっぱい・「どれでも」なのに動いているパソコンが無い）。知らせ箱には入らない種類の「止まっている」を、ここで拾います
+- **読んだ印は付けません**: 見回りを何度呼んでも、話しかけられたときの知らせ箱の読み方（段 1）は変わりません
+- **読む量**: 知らせ箱のまだ読んでいない物（50 件まで）・待ち／動いている依頼（50 件まで・終わった依頼は読まない）・パソコンの一覧だけです
+- **見回る AI への一文の例**（Duet の見回りの頼みに入れる。Duet の指示は Duet の側で決めます）: 「見回りのたびにサンダーボルトの get_request_overview を呼び、attention が空なら何も伝えない。あれば、知らせは list_request_events で読んで 1 件ずつ短く伝え、last_seq を mark_request_events_read に渡す。長く取られていない依頼は、理由と一緒に伝える」
 ### 空いたパソコンが拾う（段 2・版 1.4.0）
 
 依頼の行き先を「どのパソコンでもよい」にできます（画面の「動かすパソコン」で「どれでも（空いたパソコン）」・MCP の `create_claude_request` で machine を省く・API で `machine_id:"any"`）。設計は `docs/2026-12-17_タスクを速く回す仕組みの設計.md`（PR #74）の段 2 です。

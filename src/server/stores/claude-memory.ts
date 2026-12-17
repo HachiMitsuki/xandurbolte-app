@@ -1,4 +1,4 @@
-import { accountRunningCap, anyMachineLabel, freeMachineWindowMinutes, legacyRunningMinutes, requestLeaseMinutes, type ClaudeRequest, type RequestEvent } from '../../shared/claude-requests';
+import { accountRunningCap, anyMachineLabel, freeMachineWindowMinutes, legacyRunningMinutes, overviewRequestsMax, requestLeaseMinutes, type ClaudeRequest, type RequestEvent } from '../../shared/claude-requests';
 import type { GoalComment } from '../../shared/goals';
 import type { MachineRecord, Stores } from './types';
 import { memoryGoalAccessible, type MemoryGoalState } from './goals-memory';
@@ -63,6 +63,15 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
           .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
         return (goalId === undefined ? rows.slice(0, 20) : rows).map((r) => ({ ...r,
           machine_name: r.target === 'any' ? anyMachineLabel : machines.get(r.machine_id)!.name }));
+      },
+      async listOpen(userId) {
+        return [...requests.values()].filter((r) => r.user_id === userId && (r.status === 'queued' || r.status === 'running')
+          && memoryGoalAccessible(state, userId, r.goal_id))
+          .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)).slice(0, overviewRequestsMax)
+          .map((r) => ({ id: r.id, goal_id: r.goal_id, goal_title: state.goals.get(r.goal_id)!.title, machine_id: r.machine_id,
+            machine_name: r.target === 'any' ? anyMachineLabel : machines.get(r.machine_id)!.name, target: r.target,
+            status: r.status as 'queued' | 'running', model: r.model, effort: r.effort, is_reply: r.pending_text !== null,
+            created_at: r.created_at, updated_at: r.updated_at, started_at: r.started_at, lease_until: r.lease_until }));
       },
       async findVisible(userId, id) { return copy(visible(userId, id) ?? undefined); },
       async create(request, comment) {
