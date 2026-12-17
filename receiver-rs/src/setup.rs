@@ -6,7 +6,7 @@
 //! The order of the steps and the reason codes are in receiver-rs/README.md. A key (xbc_ / xbm_ / xbk_) is never
 //! printed, logged or put in an error text.
 use crate::{
-    claude, http,
+    claude, codex, http,
     util::{self, Record, Result, Secret},
     winapi,
 };
@@ -40,6 +40,8 @@ pub struct SetupArgs {
     pub workdir: Option<PathBuf>,
     pub no_mcp: bool,
     pub task_name: String,
+    /// `claude` or `codex`; None picks Claude Code when it is there, else Codex.
+    pub runner: Option<String>,
 }
 impl Default for SetupArgs {
     fn default() -> Self {
@@ -50,6 +52,7 @@ impl Default for SetupArgs {
             workdir: None,
             no_mcp: false,
             task_name: DEFAULT_TASK.into(),
+            runner: None,
         }
     }
 }
@@ -80,6 +83,8 @@ pub enum Login {
     /// The short call failed for another reason (no answer in time, a usage limit, the network): `--setup` goes on
     /// with a note (a request that fails later still says what to do, see `claude::login_failure`).
     Unsure,
+    /// Codex only: the model in the Codex settings cannot be used with this account: `--setup` stops.
+    NoModel,
 }
 
 /// Everything OS-specific. Tests use a fake.
@@ -90,6 +95,12 @@ pub trait Platform {
     /// claude.exe on PATH, then the claude.ps1 next to a claude.cmd on PATH, then ~/.local/bin/claude.exe.
     fn find_claude(&self) -> Option<PathBuf>;
     fn pwsh_available(&self) -> bool;
+    /// codex.exe (then codex.cmd) on PATH on Windows; `codex` on PATH and the usual folders on macOS.
+    fn find_codex(&self) -> Option<PathBuf>;
+    /// The login of Codex, checked the way the resident will use it (see `check_codex_login`).
+    fn codex_login(&self, codex: &Path) -> Login;
+    /// `codex mcp get xandurbolte` exits with 0.
+    fn codex_mcp_exists(&self, codex: &Path) -> bool;
     /// The login of the terminal Claude Code, checked the way the resident will use it (see `check_login`).
     fn claude_login(&self, claude: &Path) -> Login;
     /// `claude mcp get xandurbolte` exits with 0.
@@ -121,16 +132,25 @@ const TASK_FAILED: &str = "常駐の設定（ログインしたときに受け�
 const NOT_LOGGED_IN: &str = "このパソコンのターミナル版 Claude Code（claude コマンド）のログインが切れているか、ログインしていません（Claude のアプリのログインとは別です）。PowerShell などのターミナルで claude auth login をしてログインしてから、指示文をもう一度貼ってください（30 分を過ぎたら、サンダーボルトでコピーし直してください）。";
 #[cfg(target_os = "macos")]
 const NOT_LOGGED_IN: &str = "このパソコンのターミナル版 Claude Code（claude コマンド）のログインが切れているか、ログインしていません（Claude のアプリのログインとは別です）。Mac の「ターミナル」アプリで claude auth login をしてログインしてから、指示文をもう一度貼ってください（30 分を過ぎたら、サンダーボルトでコピーし直してください）。";
+#[cfg(windows)]
+const CODEX_NOT_LOGGED_IN: &str = "このパソコンの Codex（codex コマンド）にログインしていないか、ログインが切れています。PowerShell などのターミナルで codex login をしてから、指示文をもう一度貼ってください（30 分を過ぎたら、サンダーボルトでコピーし直してください）。";
+#[cfg(target_os = "macos")]
+const CODEX_NOT_LOGGED_IN: &str = "このパソコンの Codex（codex コマンド）にログインしていないか、ログインが切れています。Mac の「ターミナル」アプリで codex login をしてから、指示文をもう一度貼ってください（30 分を過ぎたら、サンダーボルトでコピーし直してください）。";
+const CODEX_MODEL_UNAVAILABLE: &str = "このパソコンの Codex の設定にあるモデルが、このアカウントでは使えません。Codex の設定（ユーザーのフォルダの .codex/config.toml の model）を使えるモデルに直すか消してから、指示文をもう一度貼ってください（30 分を過ぎたら、サンダーボルトでコピーし直してください）。";
+const CODEX_LOGIN_UNSURE: &str = "注意: Codex を短く動かしてログインを確かめましたが、ログイン以外の理由で確かめきれませんでした。このまま続けます。テストの依頼が失敗したら、ターミナルで codex login をしてください。";
 const LOGIN_UNSURE: &str = "注意: ターミナル版 Claude Code を短く動かしてログインを確かめましたが、ログイン以外の理由（時間切れ・使用量の上限・ネットなど）で確かめきれませんでした。このまま続けます。テストの依頼が失敗したら、ターミナルで claude auth login をしてください。";
 pub const REASONS: &[(&str, &str)] = &[
     ("bad-server", "サーバーの住所が正しくありません（https で始まる住所だけ使えます）。サンダーボルトの画面で指示文をもう一度コピーして貼ってください。"),
     ("bad-code", "指示文のつなぐ鍵の形が正しくありません。サンダーボルトの画面で指示文をもう一度コピーして貼ってください。"),
     ("bad-args", "指定した内容（パソコンの名前や引数）が正しくありません。名前は前後の空白を除いて 1〜64 文字にして、指示文をもう一度コピーして貼ってください。"),
     ("already-installed", "このパソコンにはもう受け取り役が入っています。入れ直すときは、先に --uninstall --remove-config で外してください。"),
-    ("no-claude", "Claude Code が見つかりません。公式の入れ方（https://code.claude.com/docs/en/setup ）で入れてログインしてから、サンダーボルトで指示文をもう一度コピーして貼ってください。"),
+    ("no-claude", "Claude Code も Codex も見つかりません。Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れてログインするか、Codex を入れて codex login をしてから、サンダーボルトで指示文をもう一度コピーして貼ってください。"),
+    ("no-codex", "Codex が見つかりません。Codex を入れて codex login をしてから、サンダーボルトで指示文をもう一度コピーして貼ってください。"),
     // Never given on macOS (PowerShell is not used there).
     ("no-pwsh", "Claude Code の起動に PowerShell 7（pwsh）が要りますが見つかりません。PowerShell 7 を入れるか、Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れ直してから、指示文をもう一度コピーして貼ってください。"),
     ("claude-not-logged-in", NOT_LOGGED_IN),
+    ("codex-not-logged-in", CODEX_NOT_LOGGED_IN),
+    ("codex-model-unavailable", CODEX_MODEL_UNAVAILABLE),
     ("workdir-failed", "作業フォルダを使えません（作れない・フォルダではない）。--workdir で別のフォルダを指定するか、フォルダの場所を確かめてから、指示文をもう一度コピーして貼ってください。"),
     ("copy-failed", "受け取り役の実行ファイルを設定フォルダへ写せませんでした。フォルダの場所・空き容量・他のプログラムが使っていないかを確かめて、指示文をもう一度コピーして貼ってください。"),
     ("name-taken", "同じ名前のパソコンがすでに登録されています。--name で別の名前を指定し、サンダーボルトで指示文をもう一度コピーして貼ってください。"),
@@ -345,6 +365,7 @@ struct Undo<'a> {
     created_workdir: Option<PathBuf>,
     copied_exe: Option<PathBuf>,
     wrote_key: bool,
+    wrote_ai_key: bool,
     wrote_config: bool,
     mcp_claude: Option<PathBuf>,
     task_created: bool,
@@ -363,6 +384,9 @@ impl Undo<'_> {
         }
         if self.wrote_key {
             let _ = std::fs::remove_file(self.dir.join("key.dpapi"));
+        }
+        if self.wrote_ai_key {
+            let _ = std::fs::remove_file(self.dir.join("ai-key.dpapi"));
         }
         if self.wrote_config {
             let _ = std::fs::remove_file(self.dir.join("config.json"));
@@ -405,6 +429,7 @@ pub fn setup(p: &dyn Platform, default_dir: &Path, dir: &Path, args: SetupArgs, 
         created_workdir: None,
         copied_exe: None,
         wrote_key: false,
+        wrote_ai_key: false,
         wrote_config: false,
         mcp_claude: None,
         task_created: false,
@@ -448,21 +473,39 @@ fn run_setup(
     if dir.join("config.json").exists() || dir.join("key.dpapi").exists() {
         return Err(("already-installed", false));
     }
-    // 3. Claude Code
-    let claude = p.find_claude().ok_or(("no-claude", false))?;
-    if claude::extension(&claude.to_string_lossy()) == "ps1" && !p.pwsh_available() {
+    // 3. the AI of this PC: Claude Code (the way it always was), or Codex when asked for (`--runner codex`) or when
+    // there is no Claude Code. Nothing changes for a PC that has Claude Code and no `--runner`.
+    let (tool, use_codex) = match args.runner.as_deref() {
+        Some("codex") => (p.find_codex().ok_or(("no-codex", false))?, true),
+        Some(_) => (p.find_claude().ok_or(("no-claude", false))?, false),
+        None => match p.find_claude() {
+            Some(c) => (c, false),
+            None => (p.find_codex().ok_or(("no-claude", false))?, true),
+        },
+    };
+    if !use_codex && claude::extension(&tool.to_string_lossy()) == "ps1" && !p.pwsh_available() {
         return Err(("no-pwsh", false));
     }
-    // 4. logged in (the terminal Claude Code; the desktop app's login is separate). Before the connect code is
-    // spent, so the same instruction text still works after `claude auth login`.
-    match p.claude_login(&claude) {
-        Login::Ok => {}
-        Login::No => return Err(("claude-not-logged-in", false)),
-        Login::Unsure => say(out, LOGIN_UNSURE),
+    // 4. logged in (the terminal Claude Code or Codex; the desktop app's login is separate). Before the connect
+    // code is spent, so the same instruction text still works after `claude auth login` / `codex login`.
+    if use_codex {
+        match p.codex_login(&tool) {
+            Login::Ok => {}
+            Login::No => return Err(("codex-not-logged-in", false)),
+            Login::NoModel => return Err(("codex-model-unavailable", false)),
+            Login::Unsure => say(out, CODEX_LOGIN_UNSURE),
+        }
+    } else {
+        match p.claude_login(&tool) {
+            Login::Ok => {}
+            Login::No | Login::NoModel => return Err(("claude-not-logged-in", false)),
+            Login::Unsure => say(out, LOGIN_UNSURE),
+        }
     }
     // 4b. Is the AI door (MCP) already set? Ask the server for an AI key only when it is missing: a key that is
     // never used would otherwise stay in the user's key list on the server.
-    let need_mcp = !args.no_mcp && !p.mcp_exists(&claude);
+    let need_mcp = !args.no_mcp
+        && !if use_codex { p.codex_mcp_exists(&tool) } else { p.mcp_exists(&tool) };
     // 5. working folder
     let workdir = std::path::absolute(args.workdir.clone().unwrap_or_else(|| p.default_workdir()))
         .map_err(|_| ("workdir-failed", false))?;
@@ -519,20 +562,37 @@ fn run_setup(
     // 8. key and config
     p.write_key(&dir.join("key.dpapi"), &machine_key.0).map_err(|_| ("save-failed", true))?;
     undo.wrote_key = true;
-    let config = json!({"url": origin_url(&origin), "working_directory": workdir.display().to_string(), "claude_path": claude.display().to_string()});
+    let config = if use_codex {
+        json!({"url": origin_url(&origin), "working_directory": workdir.display().to_string(), "runner": "codex", "codex_path": tool.display().to_string()})
+    } else {
+        json!({"url": origin_url(&origin), "working_directory": workdir.display().to_string(), "claude_path": tool.display().to_string()})
+    };
     let bytes = serde_json::to_vec_pretty(&config).map_err(|_| ("save-failed", true))?;
     util::atomic(&dir.join("config.json"), &bytes).map_err(|_| ("save-failed", true))?;
     undo.wrote_config = true;
-    // 9. the AI door (MCP)
+    // 9. the AI door (MCP). Claude Code: added to its settings. Codex: the key is only saved here, and the receiver
+    // hands it to Codex (an environment variable) when it runs one; the Codex settings file is not touched.
     if !args.no_mcp {
         if !need_mcp {
-            say(out, "AI の口（xandurbolte）はもう設定されているので、そのままにしました。");
+            say(
+                out,
+                if use_codex {
+                    "AI の口（xandurbolte）は Codex にもう設定されているので、そのままにしました。"
+                } else {
+                    "AI の口（xandurbolte）はもう設定されているので、そのままにしました。"
+                },
+            );
+        } else if use_codex {
+            let key = ai_key.as_ref().ok_or(("mcp-failed", true))?;
+            p.write_key(&dir.join("ai-key.dpapi"), &key.0).map_err(|_| ("mcp-failed", true))?;
+            undo.wrote_ai_key = true;
+            say(out, "AI の口（xandurbolte）は、受け取り役が Codex を動かすときにだけ付けます（Codex の設定ファイルは変えません）。");
         } else {
             let key = ai_key.as_ref().ok_or(("mcp-failed", true))?;
-            if !p.mcp_add(&claude, &format!("{}/mcp", origin_url(&origin)), &key.0) {
+            if !p.mcp_add(&tool, &format!("{}/mcp", origin_url(&origin)), &key.0) {
                 return Err(("mcp-failed", true));
             }
-            undo.mcp_claude = Some(claude.clone());
+            undo.mcp_claude = Some(tool.clone());
         }
     }
     drop(ai_key);
@@ -549,6 +609,9 @@ fn run_setup(
     // 12. start the resident (a failure is not fatal)
     if !p.task_run(&args.task_name) {
         say(out, "常駐の起動は次のログオンで始まります（今すぐ動かせませんでした）。");
+    }
+    if use_codex {
+        say(out, "依頼はこのパソコンの Codex で動きます（モデルは Codex の設定のまま。サンダーボルトで選ぶモデルは使いません）。");
     }
     Ok(final_name)
 }
@@ -579,7 +642,8 @@ pub fn uninstall(p: &dyn Platform, dir: &Path, args: &UninstallArgs, out: &mut d
                 say(out, "注意: サーバーに「このパソコンを外す」を知らせられませんでした。サンダーボルトの画面でパソコンを外してください。");
             }
         }
-        for path in [&key_path, &config_path] {
+        let ai_key_path = dir.join("ai-key.dpapi");
+        for path in [&key_path, &ai_key_path, &config_path] {
             if path.exists() && !remove_with_retry(path) {
                 return finish_ng(out, "remove-failed");
             }
@@ -634,6 +698,11 @@ fn run_quiet(mut cmd: Command, seconds: u64) -> Option<i32> {
 }
 fn claude_run(claude: &Path, args: &[&str]) -> Option<i32> {
     let mut cmd = claude::command(&Record::new(), &claude.to_string_lossy(), false).ok()?;
+    cmd.args(args);
+    run_quiet(cmd, 60)
+}
+fn codex_run(codex_path: &Path, args: &[&str]) -> Option<i32> {
+    let mut cmd = codex::command(&codex_path.to_string_lossy()).ok()?;
     cmd.args(args);
     run_quiet(cmd, 60)
 }
@@ -759,6 +828,43 @@ pub fn login_from_probe(ended_ok: bool, stdout: &str, stderr: &str) -> Login {
         Login::Unsure
     }
 }
+/// The login of Codex, the way the resident will use it: `codex login status` (quick, only reads what is saved),
+/// then one short real call (not kept as a session, in the temp folder).
+fn check_codex_login(codex_path: &Path) -> Login {
+    let command = |args: &[&str]| -> Option<Command> {
+        let mut cmd = codex::command(&codex_path.to_string_lossy()).ok()?;
+        cmd.args(args);
+        Some(cmd)
+    };
+    let Some(status) = command(&["login", "status"]) else {
+        return Login::No;
+    };
+    if run_quiet(status, 60) != Some(0) {
+        return Login::No;
+    }
+    let tmp = env::temp_dir();
+    let Some(call) = command(&["exec", "--json", "--skip-git-repo-check", "--ephemeral", "-C", &tmp.to_string_lossy(), PROBE])
+    else {
+        return Login::Unsure;
+    };
+    match run_capture(call, 120) {
+        Some((ended_ok, out, err)) => login_from_codex_probe(ended_ok, &out, &err),
+        None => Login::Unsure,
+    }
+}
+/// Reads the short real call of Codex: a finished turn is Ok; a model that cannot be used is NoModel; a login error
+/// is No; anything else is Unsure.
+pub fn login_from_codex_probe(ended_ok: bool, stdout: &str, stderr: &str) -> Login {
+    if stdout.contains("\"turn.completed\"") {
+        return Login::Ok;
+    }
+    let reply = codex::parse_events(stdout, stderr, ended_ok, &Record::new(), &[]);
+    match reply["error"].as_str() {
+        Some(e) if e == codex::MODEL_UNAVAILABLE => Login::NoModel,
+        Some(e) if e == codex::LOGIN_EXPIRED => Login::No,
+        _ => Login::Unsure,
+    }
+}
 #[cfg(windows)]
 fn schtasks(args: &[&str]) -> Option<i32> {
     let mut cmd = Command::new(env_path("SystemRoot").join("System32").join("schtasks.exe"));
@@ -791,6 +897,17 @@ impl Platform for Windows {
     }
     fn pwsh_available(&self) -> bool {
         claude::pwsh(&Record::new()).is_some()
+    }
+    fn find_codex(&self) -> Option<PathBuf> {
+        let path = env::var_os("PATH").unwrap_or_default();
+        let dirs: Vec<PathBuf> = env::split_paths(&path).collect();
+        ["codex.exe", "codex.cmd"].iter().find_map(|name| dirs.iter().map(|d| d.join(name)).find(|p| p.is_file()))
+    }
+    fn codex_login(&self, codex: &Path) -> Login {
+        check_codex_login(codex)
+    }
+    fn codex_mcp_exists(&self, codex: &Path) -> bool {
+        codex_run(codex, &["mcp", "get", MCP_NAME]) == Some(0)
     }
     fn claude_login(&self, claude: &Path) -> Login {
         check_login(claude)
@@ -944,6 +1061,23 @@ impl Platform for Mac {
     }
     fn pwsh_available(&self) -> bool {
         true
+    }
+    fn find_codex(&self) -> Option<PathBuf> {
+        let path = env::var_os("PATH").unwrap_or_default();
+        env::split_paths(&path)
+            .map(|d| d.join("codex"))
+            .chain([
+                home().join(".local/bin/codex"),
+                PathBuf::from("/opt/homebrew/bin/codex"),
+                PathBuf::from("/usr/local/bin/codex"),
+            ])
+            .find(|p| is_program(p))
+    }
+    fn codex_login(&self, codex: &Path) -> Login {
+        check_codex_login(codex)
+    }
+    fn codex_mcp_exists(&self, codex: &Path) -> bool {
+        codex_run(codex, &["mcp", "get", MCP_NAME]) == Some(0)
     }
     fn claude_login(&self, claude: &Path) -> Login {
         check_login(claude)
@@ -1151,6 +1285,9 @@ mod tests {
     struct FakePlatform {
         root: PathBuf,
         claude: Option<PathBuf>,
+        codex: Option<PathBuf>,
+        codex_login: Login,
+        codex_mcp_exists: bool,
         pwsh: bool,
         login: Login,
         mcp_exists: bool,
@@ -1166,6 +1303,9 @@ mod tests {
             Self {
                 root: root.to_path_buf(),
                 claude: Some(PathBuf::from("C:\\fake\\claude.exe")),
+                codex: Some(PathBuf::from("C:\\fake\\codex.cmd")),
+                codex_login: Login::Ok,
+                codex_mcp_exists: false,
                 pwsh: true,
                 login: Login::Ok,
                 mcp_exists: false,
@@ -1198,6 +1338,17 @@ mod tests {
         }
         fn pwsh_available(&self) -> bool {
             self.pwsh
+        }
+        fn find_codex(&self) -> Option<PathBuf> {
+            self.codex.clone()
+        }
+        fn codex_login(&self, _: &Path) -> Login {
+            self.log("codex_auth");
+            self.codex_login
+        }
+        fn codex_mcp_exists(&self, _: &Path) -> bool {
+            self.log("codex_mcp_get");
+            self.codex_mcp_exists
         }
         fn claude_login(&self, _: &Path) -> Login {
             self.log("auth");
@@ -1406,6 +1557,7 @@ mod tests {
         let dir = t.0.join("cfg");
         let mut p = FakePlatform::new(&t.0);
         p.claude = None;
+        p.codex = None;
         assert_eq!(last(&run(&p, &dir, args(&fake)).1), "RESULT=NG no-claude");
         let mut p = FakePlatform::new(&t.0);
         p.claude = Some(PathBuf::from("C:\\fake\\claude.ps1"));
@@ -1486,6 +1638,107 @@ mod tests {
         eprintln!("check_login took {} ms", start.elapsed().as_millis());
     }
 
+    fn codex_only(t: &Temp) -> FakePlatform {
+        let mut p = FakePlatform::new(&t.0);
+        p.claude = None;
+        p
+    }
+    #[test]
+    fn codex_only_pc_installs_with_codex_and_saves_the_ai_key() {
+        let t = Temp::new();
+        let fake = good_server();
+        let p = codex_only(&t);
+        let dir = t.0.join("cfg");
+        let (code, text) = run(&p, &dir, args(&fake));
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains("依頼はこのパソコンの Codex で動きます"));
+        assert!(text.contains("Codex の設定ファイルは変えません"));
+        let config = util::read_record(&dir.join("config.json")).unwrap();
+        assert_eq!(util::s(&config, "runner"), "codex");
+        assert_eq!(util::s(&config, "codex_path"), "C:\\fake\\codex.cmd");
+        assert!(config.get("claude_path").is_none() && config.get("in_app").is_none() && config.get("remote_control").is_none());
+        assert_eq!(config.len(), 4);
+        assert!(dir.join("ai-key.dpapi").is_file() && dir.join("key.dpapi").is_file());
+        assert_eq!(p.events(), ["codex_auth", "codex_mcp_get", "write_key", "write_key", "task_create", "task_run"]);
+        assert!(fake.seen.lock().unwrap()[0].body.contains("\"ai_key\":true"));
+    }
+    #[test]
+    fn codex_with_its_own_door_asks_for_no_ai_key() {
+        let t = Temp::new();
+        let fake = good_server();
+        let mut p = codex_only(&t);
+        p.codex_mcp_exists = true;
+        let dir = t.0.join("cfg");
+        let (code, text) = run(&p, &dir, args(&fake));
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains("Codex にもう設定されている"));
+        assert!(fake.seen.lock().unwrap()[0].body.contains("\"ai_key\":false"));
+        assert!(!dir.join("ai-key.dpapi").exists());
+    }
+    #[test]
+    fn runner_codex_wins_even_when_claude_is_there_and_claude_wins_without_it() {
+        let t = Temp::new();
+        let fake = good_server();
+        let p = FakePlatform::new(&t.0);
+        let mut a = args(&fake);
+        a.runner = Some("codex".into());
+        let dir = t.0.join("cfg");
+        assert_eq!(run(&p, &dir, a).0, 0);
+        assert_eq!(util::s(&util::read_record(&dir.join("config.json")).unwrap(), "runner"), "codex");
+        assert!(!p.events().contains(&"auth".to_string()));
+        // no --runner and Claude Code present: Claude, as before
+        let t = Temp::new();
+        let fake = good_server();
+        let p = FakePlatform::new(&t.0);
+        let dir = t.0.join("cfg");
+        assert_eq!(run(&p, &dir, args(&fake)).0, 0);
+        assert!(util::read_record(&dir.join("config.json")).unwrap().get("runner").is_none());
+        // --runner claude without Claude Code stops, even with Codex there
+        let t = Temp::new();
+        let fake = good_server();
+        let p = codex_only(&t);
+        let mut a = args(&fake);
+        a.runner = Some("claude".into());
+        assert_eq!(last(&run(&p, &t.0.join("cfg"), a).1), "RESULT=NG no-claude");
+        // --runner codex without Codex
+        let t = Temp::new();
+        let mut p = FakePlatform::new(&t.0);
+        p.codex = None;
+        let mut a = args(&fake);
+        a.runner = Some("codex".into());
+        assert_eq!(last(&run(&p, &t.0.join("cfg"), a).1), "RESULT=NG no-codex");
+    }
+    #[test]
+    fn codex_login_problems_stop_before_the_code_is_used() {
+        for (login, expect) in [(Login::No, "codex-not-logged-in"), (Login::NoModel, "codex-model-unavailable")] {
+            let t = Temp::new();
+            let fake = good_server();
+            let mut p = codex_only(&t);
+            p.codex_login = login;
+            let dir = t.0.join("cfg");
+            let (code, text) = run(&p, &dir, args(&fake));
+            assert_eq!((code, last(&text)), (1, format!("RESULT=NG {expect}").as_str()));
+            assert!(fake.paths().is_empty() && !dir.exists(), "the connect code is not spent");
+            assert_eq!(p.events(), ["codex_auth"]);
+        }
+        let t = Temp::new();
+        let fake = good_server();
+        let mut p = codex_only(&t);
+        p.codex_login = Login::Unsure;
+        let (code, text) = run(&p, &t.0.join("cfg"), args(&fake));
+        assert_eq!(code, 0, "{text}");
+        assert!(text.starts_with("注意: Codex を短く動かして"), "{text}");
+    }
+    #[test]
+    fn codex_probe_is_read_like_a_request() {
+        let ok = "{\"type\":\"thread.started\",\"thread_id\":\"a\"}\n{\"type\":\"turn.completed\",\"usage\":{}}\n";
+        assert_eq!(login_from_codex_probe(true, ok, ""), Login::Ok);
+        let msg = "{\"type\":\"error\",\"status\":400,\"error\":{\"message\":\"The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.\",\"code\":\"model_not_found\"}}";
+        let bad = format!("{}\n{}\n", json!({"type":"error","message":msg}), json!({"type":"turn.failed","error":{"message":msg}}));
+        assert_eq!(login_from_codex_probe(false, &bad, ""), Login::NoModel);
+        assert_eq!(login_from_codex_probe(false, "", "Not logged in"), Login::No);
+        assert_eq!(login_from_codex_probe(false, "", "network down"), Login::Unsure);
+    }
     #[test]
     fn mcp_already_there_is_left_alone_and_no_mcp_skips_it() {
         let t = Temp::new();
@@ -1587,6 +1840,9 @@ mod tests {
             fn default_workdir(&self) -> PathBuf { self.0.default_workdir() }
             fn find_claude(&self) -> Option<PathBuf> { self.0.find_claude() }
             fn pwsh_available(&self) -> bool { self.0.pwsh_available() }
+            fn find_codex(&self) -> Option<PathBuf> { self.0.find_codex() }
+            fn codex_login(&self, c: &Path) -> Login { self.0.codex_login(c) }
+            fn codex_mcp_exists(&self, c: &Path) -> bool { self.0.codex_mcp_exists(c) }
             fn claude_login(&self, c: &Path) -> Login { self.0.claude_login(c) }
             fn mcp_exists(&self, c: &Path) -> bool { self.0.mcp_exists(c) }
             fn mcp_add(&self, c: &Path, u: &str, k: &str) -> bool { self.0.mcp_add(c, u, k) }
@@ -1655,7 +1911,8 @@ mod tests {
     #[test]
     fn every_reason_code_has_a_japanese_line_and_ascii_code() {
         let used = [
-            "bad-server", "bad-code", "bad-args", "already-installed", "no-claude", "no-pwsh", "claude-not-logged-in",
+            "bad-server", "bad-code", "bad-args", "already-installed", "no-claude", "no-codex", "no-pwsh", "claude-not-logged-in",
+            "codex-not-logged-in", "codex-model-unavailable",
             "workdir-failed", "copy-failed", "name-taken", "code-unusable", "network", "save-failed", "mcp-failed",
             "task-failed", "first-contact-failed", "remove-failed",
         ];
@@ -1694,6 +1951,16 @@ mod tests {
         assert_eq!(fake.paths().last().unwrap(), "/api/machine/unregister");
         assert!(!dir.join("key.dpapi").exists() && !dir.join("config.json").exists() && !dir.join(EXE_NAME).exists());
         assert!(dir.join("receiver.log").exists(), "other files are left alone");
+        // Codex: the saved AI key goes with the config
+        let t = Temp::new();
+        let fake = good_server();
+        let p = codex_only(&t);
+        let dir = t.0.join("cfg");
+        assert_eq!(run(&p, &dir, args(&fake)).0, 0);
+        assert!(dir.join("ai-key.dpapi").exists());
+        let mut out = Vec::new();
+        assert_eq!(uninstall(&p, &dir, &all, &mut out), 0);
+        assert!(!dir.join("ai-key.dpapi").exists());
     }
 
     #[test]
@@ -1711,7 +1978,16 @@ mod tests {
         let un = parse(&["--uninstall", "--remove-config", "--config-dir", "D:\\x"]).unwrap();
         assert_eq!(un.mode, crate::Mode::Uninstall(UninstallArgs { remove_config: true, task_name: DEFAULT_TASK.into() }));
         assert_eq!(un.dir, PathBuf::from("D:\\x"));
+        let codex = parse(&["--setup", "--server", "https://x.example", "--code", CODE, "--runner", "codex"]).unwrap();
+        match codex.mode {
+            crate::Mode::Setup(a) => assert_eq!(a.runner.as_deref(), Some("codex")),
+            other => panic!("{other:?}"),
+        }
         for bad in [
+            &["--setup", "--server", "https://x.example", "--code", CODE, "--runner", "foo"][..],
+            &["--runner", "codex"],
+            &["--uninstall", "--runner", "codex"],
+            &["--setup", "--server", "https://x.example", "--code", CODE, "--runner"],
             &["--setup"][..],
             &["--setup", "--server", "https://x.example"],
             &["--setup", "--code", CODE],

@@ -2,6 +2,7 @@
 #![cfg(any(windows, target_os = "macos"))]
 mod check;
 mod claude;
+mod codex;
 mod http;
 mod inapp;
 mod receiver;
@@ -66,6 +67,7 @@ fn parse_args(args: Vec<OsString>, default: PathBuf) -> std::result::Result<Opti
     let mut watch_seconds = false;
     let (mut server, mut code, mut pc_name, mut workdir, mut task_name) = (None, None, None, None, None);
     let (mut no_mcp, mut remove_config) = (false, false);
+    let mut runner: Option<String> = None;
     let mut seen = std::collections::HashSet::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -99,6 +101,7 @@ fn parse_args(args: Vec<OsString>, default: PathBuf) -> std::result::Result<Opti
             "--name" => pc_name = Some(value()?.into_string().map_err(|_| app)?),
             "--workdir" => workdir = Some(PathBuf::from(value()?)),
             "--task-name" => task_name = Some(value()?.into_string().map_err(|_| app)?),
+            "--runner" => runner = Some(value()?.into_string().map_err(|_| app)?),
             "--no-mcp" => no_mcp = true,
             "--remove-config" => remove_config = true,
             _ => return Err(false),
@@ -117,6 +120,10 @@ fn parse_args(args: Vec<OsString>, default: PathBuf) -> std::result::Result<Opti
             a.name = pc_name.take();
             a.workdir = workdir.take();
             a.no_mcp = std::mem::take(&mut no_mcp);
+            a.runner = runner.take();
+            if a.runner.as_deref().is_some_and(|r| !matches!(r, "claude" | "codex")) {
+                return Err(app);
+            }
             if let Some(t) = task_name.take() {
                 a.task_name = t;
             }
@@ -136,6 +143,7 @@ fn parse_args(args: Vec<OsString>, default: PathBuf) -> std::result::Result<Opti
         || workdir.is_some()
         || task_name.is_some()
         || no_mcp
+        || runner.is_some()
         || remove_config
     {
         return Err(app);
@@ -152,16 +160,26 @@ fn check(dir: &Path, home: &Path, out: &mut impl Write) -> i32 {
     let config_ok = loaded.is_ok();
     let url_ok = http::Origin::parse(s(&config, "url")).is_ok();
     let key_ok = winapi::read_protected(&dir.join("key.dpapi")).is_ok_and(|key| machine_key(&key.0));
+    let is_codex = codex::is_codex(&config);
     // Windows starts Claude through an .exe or a .ps1; macOS runs any file that is there.
-    let launcher_ok = Path::new(s(&config, "claude_path")).is_file()
-        && (cfg!(target_os = "macos")
-            || matches!(claude::extension(s(&config, "claude_path")).as_str(), "exe" | "ps1"));
-    // PowerShell is not used on macOS, so it is never a reason to fail there.
+    // Codex: an .exe or a .cmd on Windows, any file on macOS.
+    let launcher_ok = if is_codex {
+        Path::new(s(&config, "codex_path")).is_file()
+            && (cfg!(target_os = "macos")
+                || matches!(claude::extension(s(&config, "codex_path")).as_str(), "exe" | "cmd"))
+    } else {
+        Path::new(s(&config, "claude_path")).is_file()
+            && (cfg!(target_os = "macos")
+                || matches!(claude::extension(s(&config, "claude_path")).as_str(), "exe" | "ps1"))
+    };
+    // PowerShell is not used on macOS, so it is never a reason to fail there (nor with Codex).
     let pwsh_ok = cfg!(target_os = "macos") || (config_ok && claude::pwsh(&config).is_some());
     let sessions_ok = std::fs::read_dir(home.join("sessions")).is_ok_and(|mut files| files.all(|e| e.is_ok()));
     let listener = inapp::listener(&dir.join("in-app"), now_ms());
     let login = sessions::full_login(home, now_ms());
-    let mode = if yes(&config, "in_app") && listener {
+    let mode = if is_codex {
+        "headless"
+    } else if yes(&config, "in_app") && listener {
         "in_app"
     } else if yes(&config, "remote_control") {
         "remote_control"
@@ -172,7 +190,7 @@ fn check(dir: &Path, home: &Path, out: &mut impl Write) -> i32 {
         ("config", config_ok),
         ("url", url_ok),
         ("key", key_ok),
-        ("claude_path", launcher_ok),
+        (if is_codex { "codex_path" } else { "claude_path" }, launcher_ok),
         ("pwsh", pwsh_ok),
         ("sessions", sessions_ok),
         ("in_app_listener", listener),
@@ -184,6 +202,12 @@ fn check(dir: &Path, home: &Path, out: &mut impl Write) -> i32 {
     }
     if inapp::line(out, &format!("CHECK mode={mode}")).is_err() {
         return 1;
+    }
+    if inapp::line(out, &format!("CHECK runner={}", if is_codex { "codex" } else { "claude" })).is_err() {
+        return 1;
+    }
+    if is_codex {
+        return i32::from(!(config_ok && url_ok && key_ok && launcher_ok));
     }
     i32::from(
         !(config_ok

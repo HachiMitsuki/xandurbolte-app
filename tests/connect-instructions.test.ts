@@ -63,8 +63,18 @@ describe('AI に貼る指示文', () => {
     const lines = text.split('\n');
     expect(lines[lines.indexOf(line!) - 1]).toMatch(/^2\. /);
     // 手順 6 の「同じコマンドをくり返さない」は、この NG だけ別だと書いてある
-    expect(text).toContain('同じコマンドをくり返さない（claude-not-logged-in だけは別');
+    expect(text).toContain('同じコマンドをくり返さない（claude-not-logged-in・codex-not-logged-in・codex-model-unavailable だけは別');
     expect(text).toContain('5 分にする');
+  });
+
+  it('v4: Claude Code が無ければ Codex で動かし、Codex の NG の直し方を持ち主に頼ませる', () => {
+    const text = buildConnectInstructions(input);
+    expect(text).toContain('・v4）');
+    expect(text).toContain('Claude Code（無ければ Codex）を動かして');
+    expect(text).toContain('`codex --version` を確かめる');
+    expect(text).toContain('RESULT=NG codex-not-logged-in なら持ち主にターミナルで `codex login`');
+    expect(text).toContain('RESULT=NG codex-model-unavailable なら');
+    expect(text).toContain('Claude Code や Codex を自分で入れること');
   });
 
   it('住所の末尾の / があってもなくても同じ文になる', () => {

@@ -26,9 +26,9 @@ export function buildConnectInstructions(input: ConnectInstructionInput): string
   const { code, expires } = input;
   const win = input.receiver.files['windows-x64'], mac = input.receiver.files['macos-universal'];
   const lines: (string | null)[] = [
-    '# サンダーボルト：このパソコンをつなぐ（AI への手順書・v3）',
+    '# サンダーボルト：このパソコンをつなぐ（AI への手順書・v4）',
     '',
-    'あなた（このパソコンの Claude Code か Codex）へ。持ち主に頼まれて、サンダーボルトの「受け取り役」をこのパソコンに入れます。受け取り役は、持ち主がサンダーボルト（ゴール管理のサイト）で「Claude に頼む」を押すと、このパソコンの Claude Code を動かして結果を返す常駐プログラムです。入れると、持ち主がログオンしている間、1 分おきにサーバーへ依頼を見に行きます。依頼の作業は確認なしの Claude Code で動きます。',
+    'あなた（このパソコンの Claude Code か Codex）へ。持ち主に頼まれて、サンダーボルトの「受け取り役」をこのパソコンに入れます。受け取り役は、持ち主がサンダーボルト（ゴール管理のサイト）で「Claude に頼む」を押すと、このパソコンの Claude Code（無ければ Codex）を動かして結果を返す常駐プログラムです。入れると、持ち主がログオンしている間、1 分おきにサーバーへ依頼を見に行きます。依頼の作業は確認なしで動きます。',
     '',
     '## 値（書き換えない・推測で補わない）',
     `- サーバー: ${origin}`,
@@ -44,8 +44,9 @@ export function buildConnectInstructions(input: ConnectInstructionInput): string
     '## 手順',
     `0. 持ち主に 1 つだけ聞く:「サーバーの住所 ${origin} は、あなたがいつも開いているサンダーボルトの住所と同じですか？」違う・分からないなら止まる。`,
     '1. このパソコンの種類を確かめる。Windows（64bit）か Mac（`uname -s` が Darwin）なら次へ。それ以外なら止まり、「受け取り役は Windows と Mac だけです」と伝える。',
-    '2. `claude --version` が動くか確かめる。動かなければ止まり、「受け取り役は依頼を Claude Code で動かすので、先に Claude Code を入れてログインしてください（https://code.claude.com/docs/en/setup ）。入れたら、サイトで指示文をもう一度コピーして貼ってください」と伝える。Claude Code を自分で入れない。',
+    '2. `claude --version` が動くか確かめる。動かなければ `codex --version` を確かめる。どちらも動かなければ止まり、「受け取り役は依頼を Claude Code か Codex で動かすので、先にどちらかを入れてログインしてください（Claude Code: https://code.claude.com/docs/en/setup ）。入れたら、サイトで指示文をもう一度コピーして貼ってください」と伝える。自分で入れない。',
     '   受け取り役が使うのはターミナル版 Claude Code（`claude` コマンド）のログインで、Claude のアプリのログインとは別。手順 5 で RESULT=NG claude-not-logged-in が出たら、持ち主にターミナル（Mac は「ターミナル」アプリ、Windows は PowerShell）で `claude auth login` をしてもらい（あなたが代わりに動かさない）、済んだら手順 5 からやり直す（この NG では鍵はまだ使われていない）。',
+    '   Codex で動かすときは、RESULT=NG codex-not-logged-in なら持ち主にターミナルで `codex login` をしてもらう。RESULT=NG codex-model-unavailable なら、持ち主に Codex の設定のモデル（.codex/config.toml の model）を直してもらう（あなたが書き換えない）。どちらも鍵はまだ使われていないので、済んだら手順 5 からやり直す。',
     '3〜5 は、Codex ではサンドボックスの外での実行が要る（ネットと、作業フォルダの外への書き込みを使う）。承認を求めるときは「受け取り役を落として入れるため」と添える。コマンドごとに今いるフォルダが戻ることがあるので、ファイルは必ずフルパスで指す。',
     '3. 一時フォルダへ落とす（このパソコンに合う 1 つ）',
     ...(win ? [
@@ -68,11 +69,11 @@ export function buildConnectInstructions(input: ConnectInstructionInput): string
     ...(mac ? [`   - Mac: chmod +x "$TMPDIR/${mac.file}" のあと "$TMPDIR/${mac.file}" --setup --server ${origin} --code ${code}`] : [`   - Mac: ${missing('Mac')}`]),
     '6. 最後の行で判断する',
     '   - RESULT=OK: 「つながりました。サンダーボルトの画面に戻ってください。1〜2 分でテストの依頼が返り、緑になります」と伝えて終える。',
-    '   - RESULT=NG <理由コード>: その前の日本語の 1 行（次にすることも書いてある）をそのまま見せて止まる。日本語が化けて読めないときは、理由コードをそのまま伝える。つなぐ鍵は 1 回しか使えないので、同じコマンドをくり返さない（claude-not-logged-in だけは別。手順 2 の下の行のとおり）。',
+    '   - RESULT=NG <理由コード>: その前の日本語の 1 行（次にすることも書いてある）をそのまま見せて止まる。日本語が化けて読めないときは、理由コードをそのまま伝える。つなぐ鍵は 1 回しか使えないので、同じコマンドをくり返さない（claude-not-logged-in・codex-not-logged-in・codex-model-unavailable だけは別。手順 2 の下の行のとおり）。',
     '',
     '## してはいけないこと',
     '- つなぐ鍵を、手順 5 のコマンドの外（ファイル・メモ・ゴール・コメント）に書く',
-    '- 手順にないコマンド、ほかのファイルを消す・書き換える操作、Claude Code を自分で入れること',
+    '- 手順にないコマンド、ほかのファイルを消す・書き換える操作、Claude Code や Codex を自分で入れること',
     '- 指紋が合わないファイル、上の住所と違う所から落としたファイルを動かす',
   ];
   return lines.filter((line): line is string => line !== null).join('\n');

@@ -57,8 +57,12 @@ export const connectApi = {
   offer: (recreate = false) => goalRequest<{ goal_id: string | null; created: boolean }>('connect-goal', 'POST', recreate ? { recreate: true } : {}),
   status: () => goalRequest<ConnectStatus>('connect-goal/status'),
   retest: () => goalRequest<{ test: { id: string; status: string; error: string | null } }>('connect-goal/retest', 'POST', {}),
-  /** つなぐ鍵（xbc_）を作る。作ったときだけ返る。前の鍵は使えなくなる。 */
-  issueCode: (goal_id: string) => goalRequest<{ code: string; expires_at: string }>('machine-connect-codes', 'POST', { goal_id }),
+  /**
+   * つなぐ鍵（xbc_）を作る。作ったときだけ返る。前の鍵は使えなくなる。
+   * goal_id は「PCとつなぐ」ゴール（つながったらそのゴールに知らせとテストが入る）。省くと、ゴールにつながない鍵
+   * （「AI の口」の「パソコンを足す」で 2 台目からを足すとき）。
+   */
+  issueCode: (goal_id?: string) => goalRequest<{ code: string; expires_at: string }>('machine-connect-codes', 'POST', goal_id ? { goal_id } : {}),
   /** 受け取り役の配布の目録。まだ無ければ null（404）。 */
   async receiver(): Promise<ReceiverManifest | null> {
     let response: Response;

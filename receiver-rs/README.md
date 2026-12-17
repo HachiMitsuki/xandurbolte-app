@@ -197,9 +197,12 @@ MacBook で、アプリにはログインしていたのにターミナル版の
 | `bad-code` | 指示文のつなぐ鍵の形が正しくありません。サンダーボルトの画面で指示文をもう一度コピーして貼ってください。 |
 | `bad-args` | 指定した内容（パソコンの名前や引数）が正しくありません。名前は前後の空白を除いて 1〜64 文字にして、指示文をもう一度コピーして貼ってください。 |
 | `already-installed` | このパソコンにはもう受け取り役が入っています。入れ直すときは、先に --uninstall --remove-config で外してください。 |
-| `no-claude` | Claude Code が見つかりません。公式の入れ方（https://code.claude.com/docs/en/setup ）で入れてログインしてから、サンダーボルトで指示文をもう一度コピーして貼ってください。 |
+| `no-claude` | Claude Code も Codex も見つかりません。Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れてログインするか、Codex を入れて codex login をしてから、サンダーボルトで指示文をもう一度コピーして貼ってください。 |
+| `no-codex` | Codex が見つかりません。Codex を入れて codex login をしてから、サンダーボルトで指示文をもう一度コピーして貼ってください。 |
 | `no-pwsh` | Claude Code の起動に PowerShell 7（pwsh）が要りますが見つかりません。PowerShell 7 を入れるか、Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れ直してから、指示文をもう一度コピーして貼ってください。 |
 | `claude-not-logged-in` | このパソコンのターミナル版 Claude Code（claude コマンド）のログインが切れているか、ログインしていません（Claude のアプリのログインとは別です）。PowerShell などのターミナル（Mac は「ターミナル」アプリ）で claude auth login をしてログインしてから、指示文をもう一度貼ってください（30 分を過ぎたら、サンダーボルトでコピーし直してください）。 |
+| `codex-not-logged-in` | このパソコンの Codex（codex コマンド）にログインしていないか、ログインが切れています。ターミナル（Mac は「ターミナル」アプリ）で codex login をしてから、指示文をもう一度貼ってください（30 分を過ぎたら、サンダーボルトでコピーし直してください）。 |
+| `codex-model-unavailable` | このパソコンの Codex の設定にあるモデルが、このアカウントでは使えません。Codex の設定（ユーザーのフォルダの .codex/config.toml の model）を使えるモデルに直すか消してから、指示文をもう一度貼ってください（30 分を過ぎたら、サンダーボルトでコピーし直してください）。 |
 | `workdir-failed` | 作業フォルダを使えません（作れない・フォルダではない）。--workdir で別のフォルダを指定するか、フォルダの場所を確かめてから、指示文をもう一度コピーして貼ってください。 |
 | `copy-failed` | 受け取り役の実行ファイルを設定フォルダへ写せませんでした。フォルダの場所・空き容量・他のプログラムが使っていないかを確かめて、指示文をもう一度コピーして貼ってください。 |
 | `name-taken` | 同じ名前のパソコンがすでに登録されています。--name で別の名前を指定し、サンダーボルトで指示文をもう一度コピーして貼ってください。 |
@@ -210,6 +213,25 @@ MacBook で、アプリにはログインしていたのにターミナル版の
 | `task-failed` | 常駐の予定（ログオン時に受け取り役を起動する設定）を作れませんでした。入れかけた物は元に戻しました。指示文をもう一度コピーして貼ってください。 |
 | `first-contact-failed` | サーバーへの最初の連絡に失敗しました。入れかけた物は元に戻しました。ネットのつながりを確かめ、サンダーボルトで指示文をもう一度コピーして貼ってください。 |
 | `remove-failed` | 鍵や設定のファイルを消せませんでした。受け取り役のプログラムが動いていないか確かめて、もう一度 --uninstall を実行してください。 |
+
+### Codex で動かす（Claude Code が無い人・2026-12-18）
+
+Claude Code を持たず Codex だけを持つ人も、ゴールから依頼を出すと、この PC の Codex が動いて結果が返ります。Claude Code の PC の動きは変わりません。
+
+- **選び方**: `--setup` は、`--runner codex` なら Codex、`--runner claude` なら Claude Code。指定なしは、Claude Code があれば Claude Code（今までどおり）、無ければ Codex、どちらも無ければ `no-claude`。選んだ結果は config.json の `"runner": "codex"` と `"codex_path"` に入る（Codex のときは `claude_path`・`in_app`・`remote_control`・`run_in_desktop` を書かない）。
+- **Codex の探し方**: Windows は PATH の `codex.exe`、無ければ `codex.cmd`（npm で入れた形）。Mac は PATH の `codex`・`~/.local/bin`・`/opt/homebrew/bin`・`/usr/local/bin`。
+- **ログインの確かめ**: `codex login status`（0 でなければ `codex-not-logged-in`）のあと、短い本物の呼び出し（`codex exec --json --skip-git-repo-check --ephemeral`）を 1 回。`turn.completed` が出れば OK。モデルが使えない文は `codex-model-unavailable`、ログインの文は `codex-not-logged-in`、ほかは注意の 1 行を出して続ける。どれもつなぐ鍵を使う前。
+- **依頼の動かし方**: `codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -C <作業フォルダ> [-m <codex_model>] [-c model_reasoning_effort="<effort>"] [-c mcp_servers.xandurbolte.url=… -c mcp_servers.xandurbolte.bearer_token_env_var="XANDURBOLTE_AI_KEY"] [resume <thread_id>] -`。依頼文は標準入力で渡す（引数に入れない）。出力は 1 行 1 つの JSON で、`thread_id`・最後の `agent_message`・`turn.completed`／`turn.failed`／`error` を読む（`item.type == "error"` は警告なので失敗にしない）。
+- **確認なしで動く理由**: Claude Code の受け取り役も `bypassPermissions` で動かしていて、同じ扱いにするため。Windows では Codex のサンドボックスの中で PowerShell・Python・鍵の暗号化が動かない記録があり、サンドボックスありでは多くの依頼が失敗するため。
+- **モデル**: 依頼のモデル名（haiku・sonnet・opus・fable は Claude の名前）は Codex に渡さず、Codex の設定のモデルで動く。設定のモデルがそのアカウントで使えないときの逃げ道として、config.json に手で `"codex_model": "<名前>"`（英数字と `.` `_` `-` の 64 字まで）を足すと `-m` で渡す（`--setup` は書かない）。
+- **AI の口（xandurbolte）**: Codex に無いときだけ AI の鍵を頼み、設定フォルダの `ai-key.dpapi`（`key.dpapi` と同じ暗号化）に保存する。Codex を動かすときにだけ、`-c` で口の住所と鍵の入れ物の名前を渡し、鍵の値は環境変数 `XANDURBOLTE_AI_KEY` で子にだけ渡す。Codex の設定ファイルは書き換えない（持ち主の設定を壊さない・鍵を平文で置かないため）。`--uninstall --remove-config` で `ai-key.dpapi` も消す。
+- **返事待ちと続き**: 会話の id は Codex の `thread_id`（今の `claude_session_id` の欄にそのまま入る）。続きは `codex exec resume <thread_id>`。
+- **使わないもの**: Claude のアプリで開く機能・見えない窓（remote_control）・アプリの中の実行（in_app）は Codex では使わない（画面なしで動かすだけ）。
+- **`--check`**: Codex のときは `CHECK codex_path=` と `CHECK mode=headless`。最後に `CHECK runner=claude|codex`（Claude のときも出す）。pwsh は条件にしない。
+- **確かめたこと**: Windows の codex-cli 0.153.4 で、成功・モデルが使えない（終わりの番号 1）・resume の出力を実物で読んだ。ログインが切れた実物の出力は未確認（文の読み取りは既知の形による）。
+- **本物で通したこと（2026-12-18・Windows・npm の `codex.cmd` 経由）**:
+  - `real_codex_door_probe`（`#[ignore]`・環境変数 `XB_PROBE_URL`・`XB_PROBE_AI_KEY`）で、受け取り役と同じ `invoke` から、`"` 入りの `-c`（effort と口の 2 つ）を付けて Codex を動かし、口の読む道具（`list_machines`）と書く道具（`add_comment`）を 1 回ずつ呼べた。承認で断られなかった（`--dangerously-bypass-approvals-and-sandbox` のとき、`default_tools_approval_mode` を付けなくても通る）。結果に AI の鍵は出なかった
+  - 本物の exe の `--setup --runner codex`（別の `--config-dir`・別の `--task-name`・使えないつなぐ鍵）で、設定のモデルが使えない PC は 5 秒で `RESULT=NG codex-model-unavailable` を出して止まり、フォルダも予定タスクも作らなかった（つなぐ鍵を使う前）
 
 ### 確かめたこと（2026-12-17）
 

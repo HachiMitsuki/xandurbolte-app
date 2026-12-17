@@ -1,18 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CreatedMachine, Machine } from '../shared/claude-requests';
-import { ApiError, machineApi } from './api';
+import type { Machine } from '../shared/claude-requests';
+import type { ReceiverManifest } from '../shared/connect-instructions';
+import { buildConnectInstructions } from '../shared/connect-instructions';
+import { ApiError, connectApi, machineApi } from './api';
 import { GoalDialog } from './GoalDialog';
 import { lastUsedLabel } from './ai-view';
 import { startPolling } from './polling';
+import { desktopConnectUrl, desktopNonce } from './desktop-connect';
+import { expiresLabel, hhmm } from './connect-view';
 
-type Modal = { kind: 'create' } | { kind: 'created'; result: CreatedMachine } | { kind: 'revoke'; machine: Machine };
+type Modal = { kind: 'add' } | { kind: 'revoke'; machine: Machine };
 const message = (cause: unknown) => cause instanceof ApiError ? cause.message : '処理に失敗しました。もう一度お試しください。';
 export function MachinePanel() {
   const [machines, setMachines] = useState<Machine[]>([]);
   const [modal, setModal] = useState<Modal | null>(null);
-  const [name, setName] = useState('');
   const [busy, setBusy] = useState(false), [loading, setLoading] = useState(true);
-  const [error, setError] = useState(''), [copied, setCopied] = useState('');
+  const [error, setError] = useState(''), [note, setNote] = useState('');
+  // 「パソコンを足す」の窓: 受け取り役の配布の目録（undefined は読み込み中・null はまだ無い）・作った鍵の期限・写せなかったときの指示文。
+  const [receiver, setReceiver] = useState<ReceiverManifest | null | undefined>(undefined);
+  const [expires, setExpires] = useState<string | null>(null), [manual, setManual] = useState<string | null>(null);
+  // パソコン版（新しい版）の中だけ、合言葉が差し込まれて「このパソコンで受け取る」が出る（ConnectPanel と同じ）。
+  const [nonce, setNonce] = useState<string | null>(() => desktopNonce());
   const mounted = useRef(false), locked = useRef(false), number = useRef(0);
   const polling = useRef<ReturnType<typeof startPolling> | null>(null);
   async function refresh() {
@@ -28,8 +36,16 @@ export function MachinePanel() {
       onError: (cause) => { if (mounted.current) { setError(message(cause)); setLoading(false); } },
     });
     polling.current = controller;
-    return () => { mounted.current = false; number.current++; controller.stop(); polling.current = null; };
+    const sync = () => setNonce(desktopNonce());
+    window.addEventListener('xandurbolte-desktop', sync); sync();
+    return () => { mounted.current = false; number.current++; controller.stop(); polling.current = null; window.removeEventListener('xandurbolte-desktop', sync); };
   }, []);
+  // 鍵を渡して待っている間は、新しいパソコンが一覧に出るのを 10 秒おきに見る。
+  useEffect(() => {
+    if (modal?.kind !== 'add' || !expires) return;
+    const timer = window.setInterval(() => { void refresh().catch(() => {}); }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [modal?.kind, expires]);
   async function run(action: () => Promise<void>) {
     if (locked.current) return;
     locked.current = true; number.current++; setBusy(true); setError('');
@@ -37,18 +53,42 @@ export function MachinePanel() {
     catch (cause) { if (mounted.current) setError(message(cause)); }
     finally { locked.current = false; if (mounted.current) setBusy(false); }
   }
-  const close = () => { setModal(null); setError(''); setCopied(''); };
-  const command = `pwsh -NoProfile -File .\\receiver\\install.ps1 -Url '${location.origin.replace(/'/g, "''")}' -WorkingDirectory 'C:\\作業フォルダ'`;
-  async function copy(value: string) {
-    try { await navigator.clipboard.writeText(value); setCopied('コピーしました。'); }
-    catch { setCopied('文字を選んでコピーしてください。'); }
+  const close = () => { setModal(null); setError(''); setNote(''); setManual(null); setExpires(null); };
+  function openAdd() {
+    setError(''); setNote(''); setManual(null); setExpires(null); setReceiver(undefined); setModal({ kind: 'add' });
+    void connectApi.receiver().then((manifest) => { if (mounted.current) setReceiver(manifest); })
+      .catch((cause: unknown) => { if (mounted.current) { setReceiver(null); setError(message(cause)); } });
+  }
+  // 指示文をコピー: ゴールにつながない、つなぐ鍵（30 分・1 回だけ）を作り、指示文に入れて写す。
+  async function copyInstructions() {
+    if (busy || !receiver) return;
+    setBusy(true); setError(''); setNote(''); setManual(null);
+    try {
+      const issued = await connectApi.issueCode();
+      setExpires(issued.expires_at);
+      const text = buildConnectInstructions({ origin: location.origin, code: issued.code, expires: expiresLabel(issued.expires_at), receiver });
+      try { await navigator.clipboard.writeText(text); setNote('コピーしました。足したいパソコンの Claude Code か Codex に貼ってください。'); }
+      catch { setManual(text); setNote('コピーできませんでした。下の文を選んで写してください。'); }
+    } catch (cause) { if (mounted.current) setError(message(cause)); }
+    finally { if (mounted.current) setBusy(false); }
+  }
+  async function receiveHere() {
+    if (busy || !nonce) return;
+    setBusy(true); setError(''); setNote(''); setManual(null);
+    try {
+      const issued = await connectApi.issueCode();
+      const target = desktopConnectUrl(issued.code, nonce);
+      if (!target) throw new ApiError('このパソコン版では使えません。パソコン版を新しくしてください。', 0);
+      location.assign(target);
+    } catch (cause) { if (mounted.current) setError(message(cause)); }
+    finally { if (mounted.current) setBusy(false); }
   }
   return <section className="ai-keys machine-panel" aria-labelledby="machines-title" aria-busy={busy}>
     <div className="section-heading"><h2 id="machines-title">パソコン</h2><div className="goal-actions">
       <button className="goal-button" disabled={busy} onClick={() => { setError(''); void refresh().catch((cause) => setError(message(cause))); }}>更新</button>
-      <button className="goal-button lime" disabled={busy || loading} onClick={() => { setName(''); setError(''); setModal({ kind: 'create' }); }}>パソコンを足す</button>
+      <button className="goal-button lime" disabled={busy || loading} onClick={openAdd}>パソコンを足す</button>
     </div></div>
-    <p className="muted">ゴールから頼むと、選んだパソコンの Claude が動き、コメントに結果を返します。</p>
+    <p className="muted">ゴールから頼むと、選んだパソコンの Claude Code（無いパソコンでは Codex）が動き、コメントに結果を返します。</p>
     {error && !modal && <p role="alert" className="error-message">{error}</p>}
     {loading && <p role="status">パソコンを読み込んでいます…</p>}
     {!loading && machines.length === 0 && <p className="muted">パソコンはまだありません。</p>}
@@ -59,30 +99,31 @@ export function MachinePanel() {
         <button className="goal-button" disabled={busy} onClick={() => { setError(''); setModal({ kind: 'revoke', machine }); }}>外す</button></div>
     </li>)}</ul>
     <p className="field-hint">「止める」は次の依頼の受付を止めます。すでに動いている作業は続きます。</p>
-    {modal && <GoalDialog title={modal.kind === 'create' ? 'パソコンを足す' : modal.kind === 'created' ? 'パソコンの鍵を作りました' : 'パソコンを外す'} busy={busy} onClose={close}>
-      {modal.kind === 'created' ? <div className="key-secret">
-        <p><strong>鍵はこの画面で1回だけ表示します。</strong></p>
-        <div className="section-heading"><h3>受付役に渡す鍵</h3><button className="goal-button" onClick={() => { void copy(modal.result.secret); }}>鍵をコピー</button></div>
-        <pre tabIndex={0}><code>{modal.result.secret}</code></pre>
-        <p>使うパソコンでこのリポジトリのフォルダを開き、次の1行の最後の「C:\作業フォルダ」を Claude を動かすフォルダ（ふだん Claude Code を開くフォルダ）に直して、PowerShell 7 で実行してください。鍵はその後に貼り付けます。</p>
-        <pre tabIndex={0}><code>{command}</code></pre><button className="goal-button" onClick={() => { void copy(command); }}>1行をコピー</button>
-        <p className="field-hint">詳しい準備と止め方は README の「Claude に頼む」を参照してください。</p>
-        {error && <p role="alert" className="error-message">{error}</p>}<p role="status">{copied}</p>
+    {modal && <GoalDialog title={modal.kind === 'add' ? 'パソコンを足す' : 'パソコンを外す'} busy={busy} onClose={close}>
+      {modal.kind === 'add' ? <div className="connect-add">
+        <p>足したいパソコンで、どちらかをします。PowerShell を自分で開く必要はありません。</p>
+        <ol>
+          <li>下の「指示文をコピー」を押し、足したいパソコンの Claude Code か Codex に貼る。AI が受け取り役を入れます（「住所はいつもの住所か」を 1 回、「実行してよいか」を数回聞くので、内容を見て許可してください）。</li>
+          <li>足したいパソコンでパソコン版（Windows）を開き、この画面の「このパソコンで受け取る」を押す。</li>
+        </ol>
+        <p className="muted">パソコンの名前は、そのパソコンの名前になります（同じ名前があれば「（2）」が付きます）。つながると、下の一覧に出ます。</p>
+        {receiver === undefined && <p role="status" className="muted">受け取り役の配布を読み込んでいます…</p>}
+        {receiver === null && !error && <p role="status">受け取り役の配布の準備中です。もうしばらくお待ちください。</p>}
+        {receiver && <div className="goal-actions"><button className="goal-button lime" disabled={busy} onClick={() => { void copyInstructions(); }}>{expires ? 'もう一度コピー' : '指示文をコピー'}</button></div>}
+        {receiver && nonce && <div className="goal-actions"><button className="goal-button" disabled={busy} onClick={() => { void receiveHere(); }}>このパソコンで受け取る（パソコン版）</button></div>}
+        {expires && <p role="status">AI に貼って待っています（{hhmm(expires)}まで使えます）。もう一度コピーすると新しい鍵になり、前の鍵は使えなくなります。</p>}
+        {note && <p role="status" className="muted">{note}</p>}
+        {manual && <textarea className="connect-manual" readOnly rows={8} value={manual} aria-label="指示文" onFocus={(event) => event.currentTarget.select()} />}
+        {error && <p role="alert" className="error-message">{error}</p>}
         <div className="dialog-actions goal-actions"><button className="goal-button primary" onClick={close}>閉じる</button></div>
       </div> : <form onSubmit={(event) => {
         event.preventDefault(); const current = modal;
-        void run(async () => {
-          if (current.kind === 'create') {
-            const result = await machineApi.create(name);
-            if (mounted.current) setModal({ kind: 'created', result });
-          } else { await machineApi.revoke(current.machine.id); if (mounted.current) close(); }
-        });
+        void run(async () => { await machineApi.revoke(current.machine.id); if (mounted.current) close(); });
       }}>
-        {modal.kind === 'create' ? <label>パソコンの名前<input autoFocus required value={name} disabled={busy} onChange={(e) => setName(e.target.value)} placeholder="家のパソコン" /></label>
-          : <p>「{modal.machine.name}」を外すと、この鍵は使えなくなります。待っている依頼は実行されず、動いている作業の結果も受け取れなくなります。</p>}
+        <p>「{modal.machine.name}」を外すと、この鍵は使えなくなります。待っている依頼は実行されず、動いている作業の結果も受け取れなくなります。</p>
         {error && <p role="alert" className="error-message">{error}</p>}
         <div className="goal-actions dialog-actions"><button type="button" className="goal-button" disabled={busy} onClick={close}>やめる</button>
-          <button className="goal-button primary" disabled={busy || (modal.kind === 'create' && (!name.trim() || [...name.trim()].length > 64))}>{busy ? '保存しています…' : modal.kind === 'create' ? '足す' : '外す'}</button></div>
+          <button className="goal-button primary" disabled={busy}>{busy ? '保存しています…' : '外す'}</button></div>
       </form>}
     </GoalDialog>}
   </section>;

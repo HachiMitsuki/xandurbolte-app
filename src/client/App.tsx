@@ -282,7 +282,13 @@ export function App() {
       {setupOpen && <SetupDialog
         onConnected={() => saveSetup(setupStorage(), user.id, 'connected')}
         onLater={() => { saveSetup(setupStorage(), user.id, 'later'); setSetupOpen(false); }}
-        onClose={() => setSetupOpen(false)} />}
+        onClose={() => setSetupOpen(false)}
+        connectGoalId={user.connect_goal_id}
+        onOpenConnect={() => {
+          // 「あとで」と同じ記憶にする。ゴールでつながれば鍵ができるので、次からはこの窓は出ない。
+          saveSetup(setupStorage(), user.id, 'later'); setSetupOpen(false);
+          if (user.connect_goal_id) window.location.hash = `/goals/${user.connect_goal_id}`;
+        }} />}
       <main className={`main-content ${section === 'ゴール' || (section === 'グループ' && route?.kind === 'team') ? 'goals-main' : ''}`} id="main" tabIndex={-1}>
         {trusted && latestVersion && shouldShowBanner(appVersion, latestVersion, dismissedVersion) && <UpdateBanner
           key={user.id} canUpdate={updatePermission?.userId === user.id && updatePermission.allowed}

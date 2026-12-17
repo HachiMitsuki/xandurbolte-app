@@ -366,11 +366,20 @@ MCP では `effort` に大文字や前後の空白を入れても小文字で受
 
 ### 受付役を入れる
 
-Rust 版の受付役（`receiver-rs/`）は、PowerShell を使わず `xandurbolte-receiver.exe --setup --server <URL> --code <つなぐ鍵>` の 1 回で入れられます（外すのは `--uninstall`。使い方と理由コードは `receiver-rs/README.md`。画面の「指示文をコピー」は次の段です）。下は PowerShell 版の入れ方です。
+**ふつうの入れ方（2026-12-18 から・PowerShell を自分で開かない）**: 受け取り役（Rust 版・`receiver-rs/`）は、画面から入れます。
+
+- 1 台目: 登録したときにできる「PCとつなぐ」ゴールを開き、「指示文をコピー」を押して、そのパソコンの Claude Code か Codex に貼ります。AI が受け取り役を落とし、指紋を確かめ、`xandurbolte-receiver.exe --setup --server <URL> --code <つなぐ鍵>` を 1 回動かします。つながるとテストの依頼が 1 件往復して、パネルが緑になります。パソコン版（Windows）を使っているなら、同じパネルの「このパソコンで受け取る」でも入れられます（Claude Code が無ければ、本人の「はい」でパソコン版が公式の入れ方で入れます）。
+- 2 台目から: 「AI の口」→「パソコン」の「パソコンを足す」で、同じ指示文のコピーと「このパソコンで受け取る」が使えます（ゴールにはつながない鍵なので、テストの依頼は出ません。つながると一覧に出ます）。
+- 依頼は、そのパソコンの Claude Code で動かします。Claude Code が無く Codex だけがあるパソコンでは Codex で動かします（`receiver-rs/README.md` の「Codex で動かす」）。
+- つなぐ鍵は 30 分・1 回だけ。外すのは `--uninstall`。使い方と理由コードは `receiver-rs/README.md`。
+
+#### 古い入れ方（PowerShell 版の受付役・今使っている人のための記録）
+
+下は 2026-12-17 までの PowerShell 版（`receiver/`）の入れ方です。新しく入れる人は上の入れ方を使ってください（画面の「パソコンを足す」も、2026-12-18 から上の形に替わりました）。鍵だけを作って入れる窓口（API の `POST /api/goals/machines`・MCP の `register_machine`）は、今の受付役のために残しています。
 
 1. 使うWindowsのユーザーでPowerShell 7とClaude Codeを準備し、Claudeへのログインを済ませます。指定する作業フォルダで、CLAUDE.mdとXandurbolteのMCP接続（上の「AI の口をつなぐ」）を使える状態にします。受付用の `xbm_` 鍵と、MCP用の `xbk_` 鍵は別です。
-2. 「AI の口」→「パソコンを足す」で名前を付けます。同じ人のパソコン名は、外した物も含めて重複できません。鍵は作った窓に1回だけ表示されます。
-3. 使うPCでリポジトリのフォルダを開き、次の1行をPowerShell 7で実行します。URLと作業フォルダは実際の物に合わせます。画面にも現在のURLを入れた1行が出ます。
+2. パソコンの鍵（`xbm_`）を作ります（2026-12-18 までは「AI の口」→「パソコンを足す」で名前を付けて作りました。今は MCP の `register_machine` で作ります）。同じ人のパソコン名は、外した物も含めて重複できません。鍵は 1 回だけ返ります。
+3. 使うPCでリポジトリのフォルダを開き、次の1行をPowerShell 7で実行します。URLと作業フォルダは実際の物に合わせます。
 
 ```powershell
 pwsh -NoProfile -File .\receiver\install.ps1 -Url 'https://xandurbolte.pages.dev' -WorkingDirectory 'D:\work'

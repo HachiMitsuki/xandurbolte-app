@@ -1,5 +1,5 @@
 use crate::{
-    check, claude,
+    check, claude, codex,
     http::{self, Origin},
     inapp, runs, sessions,
     util::*,
@@ -140,6 +140,14 @@ impl Receiver {
     }
     fn path(&self, name: &str) -> PathBuf {
         self.dir.join(name)
+    }
+    /// Runs one request with the AI of this PC: Codex when config.json says `"runner": "codex"`, Claude Code otherwise.
+    fn run_ai(&self, request: &Record) -> Value {
+        if codex::is_codex(&self.config) {
+            codex::invoke(&self.config, &self.dir, request, &self.key.0)
+        } else {
+            claude::invoke(&self.config, request, &self.key.0)
+        }
     }
     /// Runs `work` while a side thread keeps the heartbeat for `ids` going every `beat_every` (60 seconds). Used
     /// where the loop blocks for long: a headless run (up to an hour) and a check command (up to 10 minutes).
@@ -516,7 +524,7 @@ impl Receiver {
         }
         // Headless blocks the loop (up to an hour); before 2026-12-17 nothing kept any lease alive here.
         let ids = beat_ids(ids, s(&request, "id"));
-        Outcome::Finish(self.beat_while(&ids, || claude::invoke(&self.config, &request, &self.key.0)))
+        Outcome::Finish(self.beat_while(&ids, || self.run_ai(&request)))
     }
     fn update_inapp(&mut self, run: &mut Record, taken: &[String], ids: &[String]) -> Result<Outcome> {
         let id = s(run, "id").to_owned();
@@ -732,14 +740,17 @@ impl Receiver {
                 return Err(());
             }
             self.log.write("Request started.");
-            if yes(&self.config, "in_app") {
+            // Codex only runs headless: in_app / remote_control / run_in_desktop are not looked at.
+            let codex_run = codex::is_codex(&self.config);
+            if !codex_run && yes(&self.config, "in_app") {
                 if !inapp::listener(&self.app(), now_ms()) {
                     self.log.write("In-app listener not running; using the usual way.");
                 } else if self.start_inapp(&request).is_some() {
                     return Ok(true);
                 }
             }
-            if yes(&self.config, "remote_control") {
+            if codex_run {
+            } else if yes(&self.config, "remote_control") {
                 if self.start_remote(&request, false).is_some() {
                     return Ok(true);
                 }
@@ -751,7 +762,7 @@ impl Receiver {
             // Stage 4: with a check command, a result is checked; a failure resumes the conversation once to fix it.
             let ids = beat_ids(&watched, s(&request, "id"));
             let (payload, verdict) = self.beat_while(&ids, || {
-                let first = claude::invoke(&self.config, &request, &self.key.0);
+                let first = self.run_ai(&request);
                 let command = request.get("check_command").and_then(Value::as_str).unwrap_or("").trim();
                 if command.is_empty() || first["status"] != "done" {
                     return (first, None);
@@ -768,7 +779,7 @@ impl Receiver {
                 let mut fix = request.clone();
                 put(&mut fix, "claude_session_id", session);
                 put(&mut fix, "prompt", check::fix_prompt(command, checked.code, &checked.tail));
-                let second = claude::invoke(&self.config, &fix, &self.key.0);
+                let second = self.run_ai(&fix);
                 if second["status"] != "done" {
                     // Waiting goes back as it is (a reply brings the check back); a failure keeps the first output.
                     let failed = second["status"] == "failed";
@@ -791,7 +802,8 @@ impl Receiver {
             self.log.write("Request finished; result saved.");
             let sent = self.send_outbox();
             let session = payload["claude_session_id"].as_str().unwrap_or("");
-            if !yes(&self.config, "remote_control")
+            if !codex_run
+                && !yes(&self.config, "remote_control")
                 && self.config.get("open_in_desktop") != Some(&Value::Bool(false))
                 && uuid(session)
             {
