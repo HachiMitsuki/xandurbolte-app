@@ -4,6 +4,7 @@ import { createMemoryGoalState, createMemoryGoalStores } from './goals-memory';
 import { createMemoryClaudeStores } from './claude-memory';
 import { createMemoryLineNotificationStore } from './line-notifications';
 import { createMemoryTeamStores } from './teams-memory';
+import { withinSignupLimits } from './signup-limits';
 
 /** テストごとに独立した保管庫を作る。実際の DB や外部サービスは不要。 */
 export function createMemoryStores(): Stores {
@@ -45,8 +46,10 @@ export function createMemoryStores(): Stores {
         return copy([...users.values()].find((user) => user.email === email));
       },
       async findById(id) { return copy(users.get(id)); },
-      async create(user) {
+      async create(user, limits) {
+        // 確かめと追加の間に await をはさまない（同時の申し込みでも上限を超えない。D1 版の 1 文と同じ）。
         if ([...users.values()].some((existing) => existing.email === user.email)) return false;
+        if (limits && !withinSignupLimits(users.values(), limits)) return false;
         if (users.has(user.id)) throw new Error('Duplicate user ID');
         users.set(user.id, { ...user });
         return true;

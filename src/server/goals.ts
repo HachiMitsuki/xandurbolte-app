@@ -7,7 +7,7 @@ import { createTodayRoutes } from './today';
 import { createKeyRoutes } from './keys';
 import { createClaudeRoutes } from './claude-requests';
 import { createTeamRoutes } from './teams';
-import { freeGoalLimit, goalLimitMessage, isSignupOpen, isTrusted, reachedLimit } from './access';
+import { freeGoalLimit, goalLimitMessage, isSignupOpen, isTrusted } from './access';
 
 const missing = { error: 'ゴールまたはコメントが見つかりません。' };
 
@@ -45,11 +45,9 @@ export function createGoalRoutes(now: () => Date) {
     const store = c.get('stores').goals;
     const parentId = data.parent_id as string | null | undefined ?? null;
     if (parentId !== null && !await store.findVisible(userId, parentId)) return c.json(missing, 404);
-    // 登録を開いたサーバーで、持ち主が許可していない人だけ、作れるゴールの数に上限がある。
-    const goalLimit = freeGoalLimit(c.env);
-    if (isSignupOpen(c.env) && !isTrusted(c.env, c.get('goalUser')!.email) && reachedLimit(await store.countOwnedLive(userId), goalLimit)) {
-      return c.json({ error: goalLimitMessage(goalLimit) }, 400);
-    }
+    // 登録を開いたサーバーで、持ち主が許可していない人だけ、作れるゴールの数に上限がある（0 は上限なし）。
+    // 数えることと作ることは store.create の 1 回の書き込み（同時に作っても超えない）。
+    const goalLimit = isSignupOpen(c.env) && !isTrusted(c.env, c.get('goalUser')!.email) ? freeGoalLimit(c.env) : 0;
     const timestamp = now().toISOString();
     const goal: Goal = {
       id: crypto.randomUUID(), user_id: userId, parent_id: parentId, title: data.title.trim(),
@@ -57,7 +55,7 @@ export function createGoalRoutes(now: () => Date) {
       created_at: timestamp, updated_at: timestamp, deleted_at: null,
       last_ai_at: null, last_ai_name: null, team_id: null, assignee_user_id: null, updated_by_user_id: null,
     };
-    await store.create(goal);
+    if (!await store.create(goal, goalLimit)) return c.json({ error: goalLimitMessage(goalLimit) }, 400);
     return c.json({ goal: await store.findVisible(userId, goal.id) }, 201);
   });
 

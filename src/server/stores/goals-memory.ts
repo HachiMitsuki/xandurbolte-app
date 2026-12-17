@@ -61,6 +61,19 @@ export function memoryTeamAccess(state: MemoryGoalState, userId: string, id: str
 export const memoryGoalAccessible = (state: MemoryGoalState, userId: string, id: string, write = false) =>
   memoryPersonalVisible(state, userId, id) || memoryTeamAccess(state, userId, id, write) !== null;
 
+/**
+ * 無料の上限で数える「その人が作った、画面から見えるゴール」の数（D1 版の ownedLiveGoals と同じ決まり）。
+ * 個人は根までつながる物、グループは消していないグループの根までつながる物。消した親の下の物・消したグループの物は数えない。
+ */
+export function memoryCountOwnedLive(state: MemoryGoalState, userId: string): number {
+  return [...state.goals.values()].filter((goal) => {
+    if (goal.user_id !== userId || goal.deleted_at !== null) return false;
+    if (isPersonal(goal)) return memoryPersonalVisible(state, userId, goal.id);
+    const team = state.teams.get(goal.team_id!);
+    return !!team && team.deleted_at === null && memoryTeamVisible(state, goal.team_id!, goal.id);
+  }).length;
+}
+
 /** 最後に足す。登録済みなら並びを変えず false。 */
 export function memoryAddToday(state: MemoryGoalState, userId: string, goalId: string, now: string): boolean {
   const rows = state.todos.get(userId) ?? new Map<string, TodayTodoRecord>();
@@ -117,13 +130,16 @@ export function createMemoryGoalStores(state: MemoryGoalState = createMemoryGoal
         visit(id, 1);
         return result.sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id)).map(summarizeGoal);
       },
-      async create(goal) {
+      async create(goal, limit = 0) {
+        // 数えてから作るまでに await をはさまない（同時に作っても上限を超えない。D1 版の 1 文と同じ）。
+        if (limit > 0 && memoryCountOwnedLive(state, goal.user_id) >= limit) return false;
         const siblings = [...goals.values()].filter((item) => item.user_id === goal.user_id && item.parent_id === goal.parent_id
           && !item.deleted_at && isPersonal(item));
         goals.set(goal.id, { ...goal, team_id: null, sort_order: Math.max(-1, ...siblings.map((item) => item.sort_order)) + 1 });
         if (goal.parent_id !== null && todos.get(goal.user_id)?.has(goal.parent_id)) memoryAddToday(state, goal.user_id, goal.id, goal.created_at);
+        return true;
       },
-      async countOwnedLive(userId) { return [...goals.values()].filter((goal) => goal.user_id === userId && !goal.deleted_at).length; },
+      async countOwnedLive(userId) { return memoryCountOwnedLive(state, userId); },
       async update(userId, id, patch, now, source) {
         if (!visible(userId, id)) return;
         const goal = goals.get(id)!;

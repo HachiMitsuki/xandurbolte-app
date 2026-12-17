@@ -8,7 +8,7 @@ import type { GrokQuestion } from '../shared/grok';
 import { buildGrokBotPayload, buildGrokRequest, callGrok, callGrokBot, extractCitations, grokDayStart,
   grokFailure, grokTimeoutMessage, GROK_BOT_MODEL, GROK_BOT_POLL_MS, GROK_BOT_STALE_MS, GROK_STALE_MS } from './grok';
 import { createClaudeRequest, registerMachine, replyClaudeRequest, RequestFailure, requestModelMissingMessage } from './claude-service';
-import { goalLimitMessage, reachedLimit } from './access';
+import { goalLimitMessage } from './access';
 import { canWrite, findGoalAccess, teamRef, viewerOnlyMessage, type GoalAccess } from './goal-access';
 import { isRequestEffort, isRequestModel, requestEffortGuide, requestEfforts, requestModelGuide, requestModels, type ClaudeRequest, type RequestModel } from '../shared/claude-requests';
 
@@ -462,7 +462,8 @@ export async function callTool(stores: Stores, user: PublicUser, keyName: string
       if (teamIdArg !== undefined && membership?.team_id !== teamIdArg) throw missing();
     } else if (teamIdArg !== undefined) membership = await membershipOf(teamIdArg);
     writable(membership);
-    if (context.goalLimit && reachedLimit(await stores.goals.countOwnedLive(userId), context.goalLimit)) throw new ToolFailure(goalLimitMessage(context.goalLimit));
+    // 上限（0 は無し）の数えと作成は、create の 1 回の書き込み（同時に作っても超えない）。
+    const goalLimit = context.goalLimit ?? 0;
     const goal: Goal = {
       id: crypto.randomUUID(), user_id: userId, parent_id: parentId, title: patch.title!, ideal: patch.ideal ?? '', body: patch.body ?? '',
       status: patch.status ?? 'none', due_date: patch.due_date ?? null, completed_at: patch.completed ? now : null,
@@ -470,10 +471,10 @@ export async function callTool(stores: Stores, user: PublicUser, keyName: string
       team_id: membership?.team_id ?? null, assignee_user_id: null, updated_by_user_id: membership ? userId : null,
     };
     if (!membership) {
-      await stores.goals.create(goal);
+      if (!await stores.goals.create(goal, goalLimit)) throw new ToolFailure(goalLimitMessage(goalLimit));
       return { goal: toGoalWriteResult(await reread({ kind: 'personal', goal }, goal.id)) };
     }
-    await stores.teamGoals.create(goal);
+    if (!await stores.teamGoals.create(goal, goalLimit)) throw new ToolFailure(goalLimitMessage(goalLimit));
     const saved = await stores.teamGoals.findGoal(membership.team_id, goal.id);
     if (!saved) throw missing();
     return { goal: toGoalWriteResult(saved) };

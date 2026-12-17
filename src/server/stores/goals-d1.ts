@@ -22,14 +22,45 @@ export function visibilityFromSeeds(seedSql: string): string {
 
 // 今日のToDoの最後に足す。parentId を渡したときは、その親が同じ人の今日のToDoにあるときだけ足す（子の自動追加）。
 // 個人のゴールとグループのゴールの作成で、ゴールの INSERT と同じbatchに入れる。
+// 上限でゴールを作らなかったときに備え、ゴールが無ければ何もしない。
 export function appendTodayStatement(db: D1Database, userId: string, goalId: string, now: string, parentId: string | null = null) {
   return db.prepare(`
     INSERT INTO today_todos (user_id, goal_id, sort_order, added_at)
     SELECT ?, ?, COALESCE((SELECT MAX(sort_order) FROM today_todos WHERE user_id = ?), -1) + 1, ?
-    WHERE ? IS NULL OR EXISTS (SELECT 1 FROM today_todos WHERE user_id = ? AND goal_id = ?)
+    WHERE (? IS NULL OR EXISTS (SELECT 1 FROM today_todos WHERE user_id = ? AND goal_id = ?)) AND EXISTS (SELECT 1 FROM goals WHERE id = ?)
     ON CONFLICT(user_id, goal_id) DO NOTHING`)
-    .bind(userId, goalId, userId, now, parentId, userId, parentId);
+    .bind(userId, goalId, userId, now, parentId, userId, parentId, goalId);
 }
+
+/**
+ * 無料の上限で数える「その人が作った、画面から見えるゴール」。bind は本人の ID 1 つ。
+ * - 個人のゴール: 本人の根（親なし）から、消していない子だけをたどった物。消した親の下の物は画面に出ず消せないので数えない。
+ * - グループのゴール: 消していないグループの根から、消していない子だけをたどった物のうち、本人が作った物。
+ *   グループを消しても中のゴールには印が付かないので、グループの消した印で外す。
+ * 子は (user_id, parent_id) と (team_id, parent_id) の索引で探す。根から下へたどるので循環は入らない（UNION は念のため）。
+ */
+export const ownedLiveGoals = `WITH RECURSIVE me(id) AS (SELECT ?),
+  owned_personal(id) AS (
+    SELECT g.id FROM me CROSS JOIN goals g
+    WHERE g.user_id = me.id AND g.parent_id IS NULL AND g.deleted_at IS NULL AND g.team_id IS NULL
+    UNION
+    SELECT g.id FROM owned_personal p CROSS JOIN me CROSS JOIN goals g
+    WHERE g.user_id = me.id AND g.parent_id = p.id AND g.deleted_at IS NULL AND g.team_id IS NULL
+  ),
+  owned_teams(team_id) AS (
+    SELECT DISTINCT g.team_id FROM me CROSS JOIN goals g CROSS JOIN teams t
+    WHERE g.user_id = me.id AND g.team_id IS NOT NULL AND g.deleted_at IS NULL AND t.id = g.team_id AND t.deleted_at IS NULL
+  ),
+  team_tree(id, team_id, user_id) AS (
+    SELECT g.id, g.team_id, g.user_id FROM owned_teams o CROSS JOIN goals g
+    WHERE g.team_id = o.team_id AND g.parent_id IS NULL AND g.deleted_at IS NULL
+    UNION
+    SELECT g.id, g.team_id, g.user_id FROM team_tree p CROSS JOIN goals g
+    WHERE g.team_id = p.team_id AND g.parent_id = p.id AND g.deleted_at IS NULL
+  )`;
+/** ownedLiveGoals の後ろで使う、その数。 */
+export const ownedLiveCount = `((SELECT COUNT(*) FROM owned_personal)
+  + (SELECT COUNT(*) FROM team_tree CROSS JOIN me WHERE team_tree.user_id = me.id))`;
 
 export function createD1GoalStores(db: D1Database): Pick<Stores, 'goals' | 'goalComments' | 'todayTodos'> {
   const appendToday = (userId: string, goalId: string, now: string, parentId: string | null = null) => appendTodayStatement(db, userId, goalId, now, parentId);
@@ -84,16 +115,22 @@ export function createD1GoalStores(db: D1Database): Pick<Stores, 'goals' | 'goal
         ) SELECT ${summaryColumns} FROM subtree s CROSS JOIN goals g WHERE g.id = s.id ORDER BY g.sort_order, g.id`)
           .bind(id, userId, includeCompleted ? 1 : 0, maxDepth, userId, includeCompleted ? 1 : 0).all<GoalSummary>()).results;
       },
-      async create(goal) {
-        const insert = db.prepare(`INSERT INTO goals (id, user_id, parent_id, title, ideal, body, status, due_date, completed_at, sort_order, created_at, updated_at, deleted_at, last_ai_at, last_ai_name)
-          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(MAX(sort_order), -1) + 1, ?, ?, NULL, ?, ?
-          FROM goals WHERE user_id = ? AND parent_id IS ? AND deleted_at IS NULL AND team_id IS NULL`)
-          .bind(goal.id, goal.user_id, goal.parent_id, goal.title, goal.ideal, goal.body, goal.status, goal.due_date, goal.completed_at,
-            goal.created_at, goal.updated_at, goal.last_ai_at, goal.last_ai_name, goal.user_id, goal.parent_id);
-        await db.batch([insert, ...(goal.parent_id === null ? [] : [appendToday(goal.user_id, goal.id, goal.created_at, goal.parent_id)])]);
+      async create(goal, limit = 0) {
+        const insertSql = `INSERT INTO goals (id, user_id, parent_id, title, ideal, body, status, due_date, completed_at, sort_order, created_at, updated_at, deleted_at, last_ai_at, last_ai_name)
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM goals WHERE user_id = ? AND parent_id IS ? AND deleted_at IS NULL AND team_id IS NULL),
+            ?, ?, NULL, ?, ?`;
+        const values = [goal.id, goal.user_id, goal.parent_id, goal.title, goal.ideal, goal.body, goal.status, goal.due_date, goal.completed_at,
+          goal.user_id, goal.parent_id, goal.created_at, goal.updated_at, goal.last_ai_at, goal.last_ai_name];
+        // 上限があるときは、数えることと作ることを 1 つの文で行う（同時に作っても上限を超えない）。
+        const insert = limit > 0
+          ? db.prepare(`${ownedLiveGoals} ${insertSql} WHERE ${ownedLiveCount} < ?`).bind(goal.user_id, ...values, limit)
+          : db.prepare(insertSql).bind(...values);
+        const [inserted] = await db.batch([insert, ...(goal.parent_id === null ? [] : [appendToday(goal.user_id, goal.id, goal.created_at, goal.parent_id)])]);
+        return inserted!.meta.changes === 1;
       },
       async countOwnedLive(userId) {
-        return (await db.prepare('SELECT COUNT(*) AS n FROM goals WHERE user_id = ? AND deleted_at IS NULL').bind(userId).first<{ n: number }>())?.n ?? 0;
+        return (await db.prepare(`${ownedLiveGoals} SELECT ${ownedLiveCount} AS n`).bind(userId).first<{ n: number }>())?.n ?? 0;
       },
       async update(userId, id, patch, now, source) {
         const statements = [];

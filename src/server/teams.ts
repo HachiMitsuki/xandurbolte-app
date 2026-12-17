@@ -11,7 +11,7 @@ import { japanDay, runTranscription, wavSeconds } from './transcribe';
 import { logUnexpectedError } from './database-errors';
 import { isObject, readGoalPatch, validDate, validText } from './goal-validation';
 import { hashApiKey } from './keys';
-import { freeGoalLimit, freeTeamLimit, goalLimitMessage, isSignupOpen, isTrusted, reachedLimit, teamLimitMessage } from './access';
+import { freeGoalLimit, freeTeamLimit, goalLimitMessage, isSignupOpen, isTrusted, teamLimitMessage } from './access';
 import { createClaudeRequest, RequestFailure, requestEffortInvalidMessage, requestModelRequiredMessage } from './claude-service';
 import { isRequestEffort, isRequestModel } from '../shared/claude-requests';
 
@@ -75,12 +75,11 @@ export function createTeamRoutes(now: () => Date) {
     const displayName = isObject(data) ? readTeamText(data.display_name) : null;
     if (!name || !displayName) return c.json({ error: 'グループの名前と自分の表示名を、それぞれ前後の空白を除いて1〜64文字で入力してください。' }, 400);
     const userId = c.get('goalUser')!.id, timestamp = now().toISOString();
-    const teamLimit = freeTeamLimit(c.env);
-    if (isSignupOpen(c.env) && !isTrusted(c.env, c.get('goalUser')!.email) && reachedLimit(await c.get('stores').teams.countCreatedLive(userId), teamLimit)) {
-      return c.json({ error: teamLimitMessage(teamLimit) }, 400);
-    }
+    // 許可していない人だけ、作れるグループの数に上限がある（0 は上限なし）。数えることと作ることは 1 回の書き込み。
+    const teamLimit = isSignupOpen(c.env) && !isTrusted(c.env, c.get('goalUser')!.email) ? freeTeamLimit(c.env) : 0;
     const team = { id: crypto.randomUUID(), name, created_by: userId, created_at: timestamp, deleted_at: null };
-    await c.get('stores').teams.create(team, { team_id: team.id, user_id: userId, role: 'admin', display_name: displayName, joined_at: timestamp, invitation_id: null });
+    const admin = { team_id: team.id, user_id: userId, role: 'admin' as const, display_name: displayName, joined_at: timestamp, invitation_id: null };
+    if (!await c.get('stores').teams.create(team, admin, teamLimit)) return c.json({ error: teamLimitMessage(teamLimit) }, 400);
     const created: TeamListItem = { id: team.id, name, role: 'admin', display_name: displayName, created_at: timestamp, last_message_seq: 0, last_read_seq: 0 };
     return c.json({ team: created }, 201);
   });
@@ -220,10 +219,8 @@ export function createTeamRoutes(now: () => Date) {
     const store = c.get('stores').teamGoals, teamId = result.ok.team_id, userId = result.ok.user_id;
     const parentId = data.parent_id as string | null | undefined ?? null;
     if (parentId !== null && !await store.findGoal(teamId, parentId)) return c.json(missing, 404);
-    const goalLimit = freeGoalLimit(c.env);
-    if (isSignupOpen(c.env) && !isTrusted(c.env, c.get('goalUser')!.email) && reachedLimit(await c.get('stores').goals.countOwnedLive(userId), goalLimit)) {
-      return c.json({ error: goalLimitMessage(goalLimit) }, 400);
-    }
+    // 個人のゴールと同じ上限（作った人の合計）。数えることと作ることは store.create の 1 回の書き込み。
+    const goalLimit = isSignupOpen(c.env) && !isTrusted(c.env, c.get('goalUser')!.email) ? freeGoalLimit(c.env) : 0;
     const timestamp = now().toISOString();
     const goal: Goal = {
       id: crypto.randomUUID(), user_id: userId, team_id: teamId, parent_id: parentId, title: data.title.trim(),
@@ -231,7 +228,7 @@ export function createTeamRoutes(now: () => Date) {
       created_at: timestamp, updated_at: timestamp, deleted_at: null, last_ai_at: null, last_ai_name: null,
       assignee_user_id: null, updated_by_user_id: userId,
     };
-    await store.create(goal);
+    if (!await store.create(goal, goalLimit)) return c.json({ error: goalLimitMessage(goalLimit) }, 400);
     return c.json({ goal: await store.findGoal(teamId, goal.id) }, 201);
   });
 

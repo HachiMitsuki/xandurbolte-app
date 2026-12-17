@@ -9,7 +9,7 @@ import {
 import { hashPassword, PASSWORD_ITERATIONS, verifyPassword } from './password';
 import { createSession, hashSessionToken, SESSION_COOKIE, SESSION_COOKIE_OPTIONS, SESSION_MAX_AGE, validSessionToken } from './session';
 import { createD1Stores } from './stores/d1';
-import type { Stores, UserRecord } from './stores/types';
+import type { SignupLimits, Stores, UserRecord, UserStore } from './stores/types';
 import { parseAllowedEmails, readCredentials } from './validation';
 import { createGoalRoutes } from './goals';
 import { createUpdateRoutes } from './update';
@@ -60,6 +60,19 @@ const publicUser = ({ id, email }: UserRecord): PublicUser => ({ id, email });
 /** 登録・ログイン・me の応答用。trusted は持ち主が費用と鍵を預けている人かどうか。 */
 const sessionUser = (env: Bindings | undefined, user: UserRecord): SessionUser => ({ ...publicUser(user), trusted: isTrusted(env, user.email) });
 const invalidCredentials = 'メールアドレスまたはパスワードが正しくありません。';
+
+const signupLimitErrors = {
+  total: { error: 'いま新しい登録は受け付けていません。', status: 403 },
+  daily: { error: '今日の新しい登録の受け付けは上限に達しました。明日もう一度お試しください。', status: 429 },
+  ip: { error: '短い間に登録が集中しています。1 時間ほどしてからもう一度お試しください。', status: 429 },
+} as const;
+/** どの登録の上限に達しているか（順番は 合計 → 1 日 → 同じ回線）。どれにも達していなければ null。 */
+async function signupLimitHit(users: UserStore, limits: SignupLimits): Promise<keyof typeof signupLimitErrors | null> {
+  if (limits.total > 0 && await users.countAll() >= limits.total) return 'total';
+  if (limits.daily > 0 && await users.countCreatedSince(limits.dailySince) >= limits.daily) return 'daily';
+  if (limits.hourly > 0 && limits.ipHash && await users.countCreatedSinceByIp(limits.ipHash, limits.hourlySince) >= limits.hourly) return 'ip';
+  return null;
+}
 
 export function createApp(options: { stores?: Stores; now?: () => Date; fetch?: typeof fetch; grokWaitMs?: number; grokPollMs?: number } = {}) {
   const app = new Hono<AppEnv>();
@@ -134,19 +147,23 @@ export function createApp(options: { stores?: Stores; now?: () => Date; fetch?: 
     const timestamp = now();
     const ip = open ? c.req.header('CF-Connecting-IP')?.trim() : undefined;
     const ipHash = ip ? await signupIpHash(ip, timestamp) : null;
-    // 上限は、許可リストのメールの人には掛けない。順番は 合計 → 1 日 → 同じ回線。ユーザーを作る前に確かめる。
-    if (open && !parseAllowedEmails(c.env.ALLOWED_EMAILS).has(credentials.email)) {
-      const total = readLimit(c.env.SIGNUP_TOTAL_LIMIT, DEFAULT_SIGNUP_TOTAL_LIMIT);
-      const daily = readLimit(c.env.SIGNUP_DAILY_LIMIT, DEFAULT_SIGNUP_DAILY_LIMIT);
-      const hourly = readLimit(c.env.SIGNUP_IP_HOURLY_LIMIT, DEFAULT_SIGNUP_IP_HOURLY_LIMIT);
-      if (total > 0 && await stores.users.countAll() >= total) return c.json({ error: 'いま新しい登録は受け付けていません。' }, 403);
-      if (daily > 0 && await stores.users.countCreatedSince(new Date(timestamp.getTime() - 24 * 3600_000).toISOString()) >= daily) {
-        return c.json({ error: '今日の新しい登録の受け付けは上限に達しました。明日もう一度お試しください。' }, 429);
-      }
-      if (hourly > 0 && ipHash && await stores.users.countCreatedSinceByIp(ipHash, new Date(timestamp.getTime() - 3600_000).toISOString()) >= hourly) {
-        return c.json({ error: '短い間に登録が集中しています。1 時間ほどしてからもう一度お試しください。' }, 429);
-      }
-    }
+    // 上限は、許可リストのメールの人には掛けない。順番は 合計 → 1 日 → 同じ回線。
+    // ここで先に数えるのは、上限に達しているときにパスワードの処理（重い）をしないため。
+    // 上限を本当に守るのは、ユーザーを作る 1 回の書き込み（数えることと足すことが 1 つ）。
+    const limits: SignupLimits | null = open && !parseAllowedEmails(c.env.ALLOWED_EMAILS).has(credentials.email) ? {
+      total: readLimit(c.env.SIGNUP_TOTAL_LIMIT, DEFAULT_SIGNUP_TOTAL_LIMIT),
+      daily: readLimit(c.env.SIGNUP_DAILY_LIMIT, DEFAULT_SIGNUP_DAILY_LIMIT),
+      dailySince: new Date(timestamp.getTime() - 24 * 3600_000).toISOString(),
+      hourly: readLimit(c.env.SIGNUP_IP_HOURLY_LIMIT, DEFAULT_SIGNUP_IP_HOURLY_LIMIT),
+      hourlySince: new Date(timestamp.getTime() - 3600_000).toISOString(),
+      ipHash,
+    } : null;
+    const limitResponse = async () => {
+      const hit = limits ? await signupLimitHit(stores.users, limits) : null;
+      return hit ? c.json({ error: signupLimitErrors[hit].error }, signupLimitErrors[hit].status) : null;
+    };
+    const early = await limitResponse();
+    if (early) return early;
     const password = await hashPassword(credentials.password);
     const user: UserRecord = {
       id: crypto.randomUUID(), email: credentials.email, password_hash: password.hash,
@@ -155,11 +172,15 @@ export function createApp(options: { stores?: Stores; now?: () => Date; fetch?: 
     };
     const duplicate = { error: 'このメールアドレスはすでに登録されています。' };
     if (inviteHash && displayName) {
-      // ユーザー作成・招待の消費・メンバー追加は1回のbatch。重複メールでは招待を消費しない。
-      const registered = await stores.teams.registerWithInvitation(user, inviteHash, displayName, user.created_at);
-      if (registered === 'duplicate') return c.json(duplicate, 409);
-      if (registered === 'invalid') return c.json(invalidInvitation, 404);
-    } else if (!await stores.users.create(user)) return c.json(duplicate, 409);
+      // ユーザー作成・招待の消費・メンバー追加は1回のbatch。重複メールと上限では招待を消費しない。
+      const registered = await stores.teams.registerWithInvitation(user, inviteHash, displayName, user.created_at, limits);
+      if (registered !== 'created') {
+        // 作れなかった理由は、上限 → 重複 → 招待の順に決める（先に数えたときと同じ順）。
+        const limited = await limitResponse();
+        if (limited) return limited;
+        return registered === 'duplicate' ? c.json(duplicate, 409) : c.json(invalidInvitation, 404);
+      }
+    } else if (!await stores.users.create(user, limits)) return await limitResponse() ?? c.json(duplicate, 409);
     const token = await createSession(stores.sessions, user.id, now());
     setCookie(c, SESSION_COOKIE, token, { ...SESSION_COOKIE_OPTIONS, maxAge: SESSION_MAX_AGE });
     return c.json({ user: sessionUser(c.env, user) }, 201);

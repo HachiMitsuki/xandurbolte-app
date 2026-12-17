@@ -527,4 +527,145 @@ describe.each(['memory', 'D1 SQL'] as const)('だれでも登録できる設定 
       for (let i = 0; i < 6; i++) expect((await api('teams', guest, 'POST', { name: `g${i}`, display_name: '自分' }, { ...env, SIGNUP_MODE: undefined })).status).toBe(201);
     });
   });
+
+  describe('同時の申し込み・作成でも上限を超えない（1 回の書き込みで数えて作る）', () => {
+    const statuses = (responses: Response[]) => responses.map((response) => response.status).sort();
+    // 本物の D1 は 1 回ごとに通信を待つので、その間にほかの申し込みが割り込む。テストの保管庫は待たないので、
+    // 呼び出しのたびに一拍置いて同じ割り込みを起こす（数えてから作る作りだと、ここで上限を超える）。
+    const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+    function slow(target: Stores): Stores {
+      return new Proxy(target, { get: (stores, part: string) => new Proxy(stores[part as keyof Stores] as object, {
+        get: (store, method: string) => {
+          const value = (store as Record<string, unknown>)[method];
+          return typeof value === 'function' ? async (...args: unknown[]) => { await tick(); return value.apply(store, args); } : value;
+        },
+      }) });
+    }
+    beforeEach(() => { app = createApp({ stores: slow(stores), now: () => now, fetch: fetcher, grokWaitMs: 5, grokPollMs: 1 }); });
+
+    it('合計の上限 1 に、同時に 10 件申し込むと 1 件だけ通り、残りは 403。ユーザーは 1 人だけ', async () => {
+      env.SIGNUP_TOTAL_LIMIT = '1';
+      const responses = await Promise.all(Array.from({ length: 10 }, (_, i) => signup(`rush${i}@example.com`)));
+      expect(statuses(responses)).toEqual([201, ...Array(9).fill(403)]);
+      for (const response of responses.filter((r) => r.status === 403)) expect(await response.json()).toEqual({ error: totalError });
+      expect(await stores.users.countAll()).toBe(1);
+    });
+
+    it('1 日の上限 1・同じ回線の上限 1 も、同時の 10 件で 1 件だけ通る', async () => {
+      env.SIGNUP_DAILY_LIMIT = '1';
+      const daily = await Promise.all(Array.from({ length: 10 }, (_, i) => signup(`day${i}@example.com`)));
+      expect(statuses(daily)).toEqual([201, ...Array(9).fill(429)]);
+      expect(await stores.users.countCreatedSince(ago(HOUR).toISOString())).toBe(1);
+      env.SIGNUP_DAILY_LIMIT = '0'; env.SIGNUP_IP_HOURLY_LIMIT = '1';
+      const headers = { 'CF-Connecting-IP': ip };
+      const sameLine = await Promise.all(Array.from({ length: 10 }, (_, i) => signup(`line${i}@example.com`, {}, headers)));
+      expect(statuses(sameLine)).toEqual([201, ...Array(9).fill(429)]);
+      for (const response of sameLine.filter((r) => r.status === 429)) expect(await response.json()).toEqual({ error: ipError });
+      expect(await stores.users.countCreatedSinceByIp(await signupIpHash(ip, now), ago(HOUR).toISOString())).toBe(1);
+    });
+
+    it('招待つきの登録も、同時の 10 件で 1 件だけ通る。通らなかった招待は使われずに残る', async () => {
+      const owner = await login('owner');
+      const team = (await (await api('teams', owner, 'POST', { name: '家族', display_name: '持ち主' })).json()).team;
+      const secrets: string[] = [];
+      for (let i = 0; i < 10; i++) secrets.push((await (await api(`teams/${team.id}/invitations`, owner, 'POST', { role: 'editor' })).json()).secret);
+      env.SIGNUP_TOTAL_LIMIT = '2'; // 持ち主で 1 人。あと 1 人だけ入れる。
+      const responses = await Promise.all(secrets.map((secret, i) => signup(`invited${i}@example.com`, { invite: secret, display_name: `客${i}` })));
+      expect(statuses(responses)).toEqual([201, ...Array(9).fill(403)]);
+      expect(await stores.users.countAll()).toBe(2);
+      const invitations = (await (await api(`teams/${team.id}/invitations`, owner)).json()).invitations as { used_at: string | null }[];
+      expect(invitations.filter((item) => item.used_at !== null)).toHaveLength(1);
+      expect((await (await api(`teams/${team.id}/members`, owner)).json()).members).toHaveLength(2);
+    });
+
+    it('上限に達した後の重複メールは今までどおり上限の答え。上限に余裕があれば 409', async () => {
+      expect((await signup('a@example.com')).status).toBe(201);
+      expect((await signup('a@example.com')).status).toBe(409);
+      env.SIGNUP_TOTAL_LIMIT = '1';
+      expect((await signup('a@example.com')).status).toBe(403);
+    });
+
+    it('ゴール: 上限まで残り 1 件のとき、同時に 10 件作っても 1 件だけ通る（個人・グループ・MCP の窓口どれも）', async () => {
+      const guest = await login('guest');
+      const team = (await (await api('teams', guest, 'POST', { name: '家族', display_name: '客' })).json()).team;
+      const bindings = { ...env, FREE_GOAL_LIMIT: '5' };
+      const make = (i: number) => i % 2 === 0
+        ? api('goals', guest, 'POST', { title: `個人${i}` }, bindings)
+        : api(`teams/${team.id}/goals`, guest, 'POST', { title: `グループ${i}` }, bindings);
+      for (let i = 0; i < 4; i++) expect((await make(i)).status).toBe(201);
+      const responses = await Promise.all(Array.from({ length: 10 }, (_, i) => make(i)));
+      expect(statuses(responses)).toEqual([201, ...Array(9).fill(400)]);
+      expect(await stores.goals.countOwnedLive('guest')).toBe(5);
+      const viaMcp = await mcp('guest', 'create_goal', { title: 'MCP' }, bindings);
+      expect(viaMcp.value).toEqual({ error: '無料で作れるゴールは 5 件までです。いらないゴールを消すと、また作れます。' });
+    });
+
+    it('グループ: 上限 3 に、同時に 10 個作っても 3 個だけ通る', async () => {
+      const guest = await login('guest');
+      const responses = await Promise.all(Array.from({ length: 10 }, (_, i) => api('teams', guest, 'POST', { name: `g${i}`, display_name: '自分' })));
+      expect(statuses(responses)).toEqual([201, 201, 201, ...Array(7).fill(400)]);
+      expect(await stores.teams.countCreatedLive('guest')).toBe(3);
+      expect((await (await api('teams', guest)).json()).teams).toHaveLength(3);
+    });
+
+    it('上限で作らなかった子のゴールは、親が今日のToDoにあっても ToDo に入らず、エラーにもならない', async () => {
+      const guest = await login('guest');
+      const bindings = { ...env, FREE_GOAL_LIMIT: '1' };
+      const parent = (await (await api('goals', guest, 'POST', { title: '親' }, bindings)).json()).goal;
+      expect((await api('today', guest, 'POST', { goal_id: parent.id })).status).toBe(201);
+      const denied = await api('goals', guest, 'POST', { title: '子', parent_id: parent.id }, bindings);
+      expect(denied.status).toBe(400);
+      expect((await (await api('today', guest)).json()).todos.map((todo: { goal_id: string }) => todo.goal_id)).toEqual([parent.id]);
+    });
+  });
+
+  describe('無料の上限で数えないゴール（画面から見えない物）', () => {
+    const createGoal = (cookie: string, body: Record<string, unknown> = { title: '新しいゴール' }) => api('goals', cookie, 'POST', body, { ...env, FREE_GOAL_LIMIT: '5' });
+
+    it('グループを消すと、その中のゴールは数えず、また作れる（グループのゴールが上限いっぱいでも）', async () => {
+      const guest = await login('guest');
+      const team = (await (await api('teams', guest, 'POST', { name: '家族', display_name: '客' })).json()).team;
+      for (let i = 0; i < 5; i++) {
+        expect((await api(`teams/${team.id}/goals`, guest, 'POST', { title: `グループ${i}` }, { ...env, FREE_GOAL_LIMIT: '5' })).status).toBe(201);
+      }
+      expect(await stores.goals.countOwnedLive('guest')).toBe(5);
+      expect((await createGoal(guest)).status).toBe(400);
+      expect((await api(`teams/${team.id}`, guest, 'DELETE')).status).toBe(204);
+      expect(await stores.goals.countOwnedLive('guest')).toBe(0);
+      expect((await createGoal(guest)).status).toBe(201);
+      const other = (await (await api('teams', guest, 'POST', { name: '仕事', display_name: '客' })).json()).team;
+      expect((await api(`teams/${other.id}/goals`, guest, 'POST', { title: '新しいグループのゴール' }, { ...env, FREE_GOAL_LIMIT: '5' })).status).toBe(201);
+    });
+
+    it('消した親の下にあるゴール（画面に出ず消せない物）は数えない。個人もグループも', async () => {
+      const guest = await login('guest');
+      const root = (await (await createGoal(guest, { title: '親' })).json()).goal;
+      for (let i = 0; i < 3; i++) expect((await createGoal(guest, { title: `子${i}`, parent_id: root.id })).status).toBe(201);
+      expect(await stores.goals.countOwnedLive('guest')).toBe(4);
+      expect((await api(`goals/${root.id}`, guest, 'DELETE')).status).toBe(204);
+      expect(await stores.goals.countOwnedLive('guest')).toBe(0);
+      const team = (await (await api('teams', guest, 'POST', { name: '家族', display_name: '客' })).json()).team;
+      const teamRoot = (await (await api(`teams/${team.id}/goals`, guest, 'POST', { title: '親' })).json()).goal;
+      await api(`teams/${team.id}/goals`, guest, 'POST', { title: '子', parent_id: teamRoot.id });
+      expect(await stores.goals.countOwnedLive('guest')).toBe(2);
+      expect((await api(`teams/${team.id}/goals/${teamRoot.id}`, guest, 'DELETE')).status).toBe(204);
+      expect(await stores.goals.countOwnedLive('guest')).toBe(0);
+      for (let i = 0; i < 5; i++) expect((await createGoal(guest)).status).toBe(201);
+      expect((await createGoal(guest)).status).toBe(400);
+    });
+
+    it('ほかの人が作ったゴールは数えず、完了したゴールは数える。グループに残っている自分のゴールは数える', async () => {
+      const guest = await login('guest'), owner = await login('owner');
+      const team = (await (await api('teams', owner, 'POST', { name: '家族', display_name: '持ち主' })).json()).team;
+      const { secret } = await (await api(`teams/${team.id}/invitations`, owner, 'POST', { role: 'editor' })).json();
+      expect((await api('invitations/accept', guest, 'POST', { token: secret, display_name: '客' })).status).toBe(201);
+      const ownerRoot = (await (await api(`teams/${team.id}/goals`, owner, 'POST', { title: '持ち主の親' })).json()).goal;
+      await api(`teams/${team.id}/goals`, guest, 'POST', { title: '客の子', parent_id: ownerRoot.id });
+      await api(`teams/${team.id}/goals`, owner, 'POST', { title: '持ち主の子', parent_id: ownerRoot.id });
+      const done = (await (await createGoal(guest, { title: '終わった' })).json()).goal;
+      expect((await api(`goals/${done.id}`, guest, 'PATCH', { completed: true })).status).toBe(200);
+      expect(await stores.goals.countOwnedLive('guest')).toBe(2);
+      expect(await stores.goals.countOwnedLive('owner')).toBe(2);
+    });
+  });
 });

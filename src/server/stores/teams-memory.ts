@@ -3,7 +3,8 @@ import type { TeamComment, TeamGoal } from '../../shared/teams';
 import type { MemberChange, Stores, TeamInvitationRecord, TeamMemberRecord, TeamMessageRecord, UserRecord } from './types';
 import { createMemoryTeamMinutesStore } from './team-minutes-memory';
 import { compareGoalOrder, filterReachableGoals } from './goal-visibility';
-import { isPersonal, memoryAddToday, memoryMembership, memoryTeamVisible, type MemoryGoalState } from './goals-memory';
+import { isPersonal, memoryAddToday, memoryCountOwnedLive, memoryMembership, memoryTeamVisible, type MemoryGoalState } from './goals-memory';
+import { withinSignupLimits } from './signup-limits';
 
 const writableColumns = new Set(['title', 'ideal', 'body', 'status', 'due_date', 'completed_at', 'assignee_user_id']);
 
@@ -65,10 +66,12 @@ export function createMemoryTeamStores(state: MemoryGoalState, users: Map<string
         if (!goal || goal.team_id === null || goal.deleted_at !== null || !memoryMembership(state, goal.team_id, userId)) return null;
         return findMembership(goal.team_id, userId);
       },
-      async create(team, admin) {
+      async create(team, admin, limit = 0) {
         if (teams.has(team.id) || !users.has(team.created_by) || !users.has(admin.user_id)) throw new Error('Invalid team');
+        if (limit > 0 && [...teams.values()].filter((item) => item.created_by === team.created_by && item.deleted_at === null).length >= limit) return false;
         teams.set(team.id, { ...team });
         addMember(admin);
+        return true;
       },
       async countCreatedLive(userId) { return [...teams.values()].filter((team) => team.created_by === userId && team.deleted_at === null).length; },
       async rename(teamId, name) { const team = liveTeam(teamId); if (!team) return false; team.name = name; return true; },
@@ -121,10 +124,11 @@ export function createMemoryTeamStores(state: MemoryGoalState, users: Map<string
         Object.assign(invitation, { used_at: now, used_by: userId });
         return true;
       },
-      async registerWithInvitation(user, tokenHash, displayName, now) {
+      async registerWithInvitation(user, tokenHash, displayName, now, limits) {
         if ([...users.values()].some((existing) => existing.email === user.email)) return 'duplicate';
         const invitation = usable(tokenHash, now);
-        if (!invitation) return 'invalid';
+        // 上限に達していても 'invalid'（D1 版と同じく、上限が理由かは呼び出し側が数えて決める）。
+        if (!invitation || (limits && !withinSignupLimits(users.values(), limits))) return 'invalid';
         if (users.has(user.id)) throw new Error('Duplicate user ID');
         users.set(user.id, { ...user });
         addMember({ team_id: invitation.team_id, user_id: user.id, role: invitation.role, display_name: displayName, joined_at: now, invitation_id: invitation.id });
@@ -167,9 +171,12 @@ export function createMemoryTeamStores(state: MemoryGoalState, users: Map<string
           && [goal.title, goal.ideal, goal.body].some((text) => text.includes(query))).slice(0, limit);
         return { matches: matches.map(summarizeGoal), all: all.map(summarizeGoal) };
       },
-      async create(goal) {
+      async create(goal, limit = 0) {
+        // 個人と同じく、数えてから作るまでに await をはさまない。
+        if (limit > 0 && memoryCountOwnedLive(state, goal.user_id) >= limit) return false;
         goals.set(goal.id, { ...goal, sort_order: nextOrder(goal.team_id!, goal.parent_id) });
         if (goal.parent_id !== null && state.todos.get(goal.user_id)?.has(goal.parent_id)) memoryAddToday(state, goal.user_id, goal.id, goal.created_at);
+        return true;
       },
       async update(teamId, id, patch, now, userId, source) {
         if (!teamVisible(teamId, id)) return;

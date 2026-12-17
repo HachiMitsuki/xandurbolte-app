@@ -25,11 +25,27 @@ export interface SessionRecord {
   expires_at: string;
 }
 
+/**
+ * 登録の上限。0 はその上限を使わない。ipHash が null（回線が分からない）なら回線の上限は見ない。
+ * dailySince・hourlySince は、それぞれ「直近 24 時間」「直近 1 時間」の始まりの時刻。
+ */
+export interface SignupLimits {
+  total: number;
+  daily: number;
+  dailySince: string;
+  hourly: number;
+  hourlySince: string;
+  ipHash: string | null;
+}
+
 export interface UserStore {
   findByEmail(email: string): Promise<UserRecord | null>;
   findById(id: string): Promise<UserRecord | null>;
-  /** 同時登録も含め、同じメールが存在するときは false。 */
-  create(user: UserRecord): Promise<boolean>;
+  /**
+   * 同時登録も含め、同じメールが存在するときは false。
+   * limits を渡すと、上限の確かめと追加を 1 つの書き込みで行い、上限に達していれば作らず false（理由は呼び出し側が数えて決める）。
+   */
+  create(user: UserRecord, limits?: SignupLimits | null): Promise<boolean>;
   /** 登録済みの全員の数。 */
   countAll(): Promise<number>;
   /** iso 以降（iso を含む）に作られた人の数。 */
@@ -150,8 +166,15 @@ export interface GoalStore {
   listChildren(userId: string, parentId: string): Promise<GoalSummary[]>;
   /** findVisible で起点の可視性を確認してから呼ぶ。起点を深さ1とする。 */
   listSubtree(userId: string, id: string, includeCompleted: boolean, maxDepth: number): Promise<GoalSummary[]>;
-  create(goal: Goal): Promise<void>;
-  /** その人が作った、消されていないゴールの数（個人もグループも含む）。 */
+  /**
+   * limit が 1 以上なら、その人の数（countOwnedLive と同じ数え方）が limit 未満のときだけ作る。
+   * 数えることと作ることは 1 つの書き込みで行う（同時に作っても超えない）。作れたら true。
+   */
+  create(goal: Goal, limit?: number): Promise<boolean>;
+  /**
+   * その人が作った、画面から見えるゴールの数（個人もグループも含む）。完了した物も数える。
+   * 数えないのは、消した物・消した親の下にあって根までつながらない物・消したグループの物。
+   */
   countOwnedLive(userId: string): Promise<number>;
   update(userId: string, id: string, patch: GoalUpdate, now: string, source?: string): Promise<void>;
   move(userId: string, id: string, parentId: string | null, orders: { id: string; sort_order: number }[], now: string): Promise<void>;
@@ -193,8 +216,11 @@ export interface TeamStore {
    * ゴールが個人の物・削除済み・グループが削除済み・メンバーでなければ null。木の中で根につながるかは findGoal で確かめる。
    */
   findMembershipForGoal(userId: string, goalId: string): Promise<TeamMembership | null>;
-  /** グループと最初の管理者を同じbatchで作る。 */
-  create(team: TeamRecord, admin: TeamMemberRecord): Promise<void>;
+  /**
+   * グループと最初の管理者を同じbatchで作る。limit が 1 以上なら、作った人の消していないグループが
+   * limit 未満のときだけ作る（数えることと作ることは 1 つの書き込み）。作れたら true。
+   */
+  create(team: TeamRecord, admin: TeamMemberRecord, limit?: number): Promise<boolean>;
   /** その人が作った、消されていないグループの数。 */
   countCreatedLive(userId: string): Promise<number>;
   rename(teamId: string, name: string): Promise<boolean>;
@@ -211,8 +237,13 @@ export interface TeamStore {
   findUsableInvitation(tokenHash: string, now: string): Promise<UsableInvitation | null>;
   /** 招待の消費とメンバー追加を同時に行う。すでにメンバーなら消費しない。 */
   acceptInvitation(tokenHash: string, userId: string, displayName: string, now: string): Promise<boolean>;
-  /** ユーザー作成・招待の消費・メンバー追加を同時に行う。メールの重複では招待を消費しない。 */
-  registerWithInvitation(user: UserRecord, tokenHash: string, displayName: string, now: string): Promise<'created' | 'duplicate' | 'invalid'>;
+  /**
+   * ユーザー作成・招待の消費・メンバー追加を同時に行う。メールの重複では招待を消費しない。
+   * limits を渡すと、登録の上限も同じ書き込みで確かめ、達していれば何もしない（'duplicate' か 'invalid' を返す。
+   * 上限が理由かどうかは呼び出し側が数えて決める）。
+   */
+  registerWithInvitation(user: UserRecord, tokenHash: string, displayName: string, now: string, limits?: SignupLimits | null):
+    Promise<'created' | 'duplicate' | 'invalid'>;
 }
 
 export interface TeamMessageRecord {
@@ -282,8 +313,11 @@ export interface TeamGoalStore {
   listSubtree(teamId: string, id: string, includeCompleted: boolean, maxDepth: number): Promise<GoalSummary[]>;
   /** team_id の索引で1回読み、根につながる物の中から探す。本文と理想は返さない。 */
   search(teamId: string, query: string, includeCompleted: boolean, limit: number): Promise<{ matches: GoalSummary[]; all: GoalSummary[] }>;
-  /** 親が作った人の今日のToDoに入っていれば、子も同じbatchで作った人の今日のToDoに入れる。 */
-  create(goal: Goal): Promise<void>;
+  /**
+   * 親が作った人の今日のToDoに入っていれば、子も同じbatchで作った人の今日のToDoに入れる。
+   * limit は個人の GoalStore.create と同じ（作った人の数で数え、作れたら true）。
+   */
+  create(goal: Goal, limit?: number): Promise<boolean>;
   /**
    * userId は最後に直した人。source は AI が書いたときの鍵の名前で、last_ai_at・last_ai_name を更新し、
    * 本文を渡したときは（変わらなくても）前の版を source 付きで残す。人の編集（source なし）は本文が変わったときだけ残す。

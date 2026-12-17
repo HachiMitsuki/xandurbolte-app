@@ -3,7 +3,8 @@ import type { GoalSummary } from '../../shared/goals';
 import type { TeamComment, TeamGoal, TeamInvitation, TeamListItem, TeamMember } from '../../shared/teams';
 import type { MemberChange, Stores, TeamMembership, TeamMessageRecord, UsableInvitation } from './types';
 import { filterReachableGoals } from './goal-visibility';
-import { appendTodayStatement, summaryColumns } from './goals-d1';
+import { appendTodayStatement, ownedLiveCount, ownedLiveGoals, summaryColumns } from './goals-d1';
+import { signupLimitCondition, signupLimitValues } from './signup-limits';
 
 // 対象から同じグループの親だけを主キーでたどる。UNIONで循環を止める。bind は 対象、グループ、グループの順。
 const teamAncestors = `WITH RECURSIVE ancestors(id, parent_id) AS (
@@ -80,13 +81,18 @@ export function createD1TeamStores(db: D1Database): Pick<Stores, 'teams' | 'team
         WHERE tg.id = ? AND tg.team_id IS NOT NULL AND tg.deleted_at IS NULL
           AND m.team_id = tg.team_id AND m.user_id = ? AND t.id = tg.team_id AND t.deleted_at IS NULL`)
         .bind(goalId, userId).first<TeamMembership>(),
-      async create(team, admin) {
-        await db.batch([
-          db.prepare('INSERT INTO teams (id, name, created_by, created_at, deleted_at) VALUES (?, ?, ?, ?, NULL)')
-            .bind(team.id, team.name, team.created_by, team.created_at),
-          db.prepare('INSERT INTO team_members (team_id, user_id, role, display_name, joined_at, invitation_id) VALUES (?, ?, ?, ?, ?, ?)')
-            .bind(admin.team_id, admin.user_id, admin.role, admin.display_name, admin.joined_at, admin.invitation_id),
+      async create(team, admin, limit = 0) {
+        // 上限があるときは、作った人の消していないグループを数えることと足すことを 1 つの文で行う。
+        // 足せなかったときは、次の文（管理者の追加）も 0 件になる。
+        const [inserted] = await db.batch([
+          db.prepare(`INSERT INTO teams (id, name, created_by, created_at, deleted_at) SELECT ?, ?, ?, ?, NULL
+            WHERE ? = 0 OR (SELECT COUNT(*) FROM teams WHERE created_by = ? AND deleted_at IS NULL) < ?`)
+            .bind(team.id, team.name, team.created_by, team.created_at, limit, team.created_by, limit),
+          db.prepare(`INSERT INTO team_members (team_id, user_id, role, display_name, joined_at, invitation_id)
+            SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM teams WHERE id = ?)`)
+            .bind(admin.team_id, admin.user_id, admin.role, admin.display_name, admin.joined_at, admin.invitation_id, team.id),
         ]);
+        return inserted!.meta.changes === 1;
       },
       async countCreatedLive(userId) {
         return (await db.prepare('SELECT COUNT(*) AS n FROM teams WHERE created_by = ? AND deleted_at IS NULL').bind(userId).first<{ n: number }>())?.n ?? 0;
@@ -153,15 +159,17 @@ export function createD1TeamStores(db: D1Database): Pick<Stores, 'teams' | 'team
         ]);
         return results[0]!.meta.changes === 1;
       },
-      async registerWithInvitation(user, tokenHash, displayName, now) {
-        // ユーザーは使える招待があり、メールが新しいときだけ作る。作れたときだけ招待を消費し、メンバーを足す。
+      async registerWithInvitation(user, tokenHash, displayName, now, limits) {
+        // ユーザーは使える招待があり、メールが新しく、（limits があれば）登録の上限に達していないときだけ作る。
+        // 作れたときだけ招待を消費し、メンバーを足す。上限の確かめも同じ INSERT の中で行う（同時の申し込みでも超えない）。
         const results = await db.batch([
           db.prepare(`INSERT INTO users (id, email, password_hash, password_salt, password_iterations, created_at, signup_ip_hash, terms_accepted_at)
             SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM team_invitations i JOIN teams t ON t.id = i.team_id
               WHERE i.token_hash = ? AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ? AND t.deleted_at IS NULL)
+              ${limits ? `AND ${signupLimitCondition}` : ''}
             ON CONFLICT(email) DO NOTHING`)
             .bind(user.id, user.email, user.password_hash, user.password_salt, user.password_iterations, user.created_at,
-              user.signup_ip_hash ?? null, user.terms_accepted_at ?? null, tokenHash, now),
+              user.signup_ip_hash ?? null, user.terms_accepted_at ?? null, tokenHash, now, ...(limits ? signupLimitValues(limits) : [])),
           db.prepare(`UPDATE team_invitations SET used_at = ?, used_by = ?
             WHERE token_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? AND EXISTS (SELECT 1 FROM users WHERE id = ?)`)
             .bind(now, user.id, tokenHash, now, user.id),
@@ -219,16 +227,22 @@ export function createD1TeamStores(db: D1Database): Pick<Stores, 'teams' | 'team
         }
         return { matches, all };
       },
-      async create(goal) {
-        const insert = db.prepare(`INSERT INTO goals (id, user_id, team_id, parent_id, title, ideal, body, status, due_date, completed_at, sort_order,
+      async create(goal, limit = 0) {
+        const insertSql = `INSERT INTO goals (id, user_id, team_id, parent_id, title, ideal, body, status, due_date, completed_at, sort_order,
           created_at, updated_at, deleted_at, last_ai_at, last_ai_name, assignee_user_id, updated_by_user_id)
-          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(MAX(sort_order), -1) + 1, ?, ?, NULL, ?, ?, ?, ?
-          FROM goals WHERE team_id = ? AND parent_id IS ? AND deleted_at IS NULL`)
-          .bind(goal.id, goal.user_id, goal.team_id, goal.parent_id, goal.title, goal.ideal, goal.body, goal.status, goal.due_date,
-            goal.completed_at, goal.created_at, goal.updated_at, goal.last_ai_at, goal.last_ai_name, goal.assignee_user_id,
-            goal.updated_by_user_id, goal.team_id, goal.parent_id);
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM goals WHERE team_id = ? AND parent_id IS ? AND deleted_at IS NULL),
+            ?, ?, NULL, ?, ?, ?, ?`;
+        const values = [goal.id, goal.user_id, goal.team_id, goal.parent_id, goal.title, goal.ideal, goal.body, goal.status, goal.due_date,
+          goal.completed_at, goal.team_id, goal.parent_id, goal.created_at, goal.updated_at, goal.last_ai_at, goal.last_ai_name,
+          goal.assignee_user_id, goal.updated_by_user_id];
+        // 個人と同じく、上限があるときは作った人の数を数えることと作ることを 1 つの文で行う。
+        const insert = limit > 0
+          ? db.prepare(`${ownedLiveGoals} ${insertSql} WHERE ${ownedLiveCount} < ?`).bind(goal.user_id, ...values, limit)
+          : db.prepare(insertSql).bind(...values);
         // 個人と同じく、親が作った人の今日のToDoにあれば子も入れる（作った人の ToDo にだけ）。
-        await db.batch([insert, ...(goal.parent_id === null ? [] : [appendTodayStatement(db, goal.user_id, goal.id, goal.created_at, goal.parent_id)])]);
+        const [inserted] = await db.batch([insert, ...(goal.parent_id === null ? [] : [appendTodayStatement(db, goal.user_id, goal.id, goal.created_at, goal.parent_id)])]);
+        return inserted!.meta.changes === 1;
       },
       async update(teamId, id, patch, now, userId, source) {
         const statements = [];
