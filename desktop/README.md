@@ -72,7 +72,8 @@ Web 版をブラウザの広い画面で開くと、左の欄の下に「パソ�
 - `Xandurbolte_x64-setup.exe`（インストーラー）・`Xandurbolte_x64-setup.exe.sig`（署名）・`latest.json`（更新の知らせ）。自動更新が、ログインの無い状態で取りに来るためです。中に入っているのは、つなぎ先を持たない殻と署名だけです
 - 3 ファイルは `public/downloads/` にあり、Web 版を組み立てると `dist/downloads/` に写る。**公開用にも入れます**（写した人の画面のボタンが使えるように）
 - パソコン版を直したら: `tauri.conf.json` の `version` を上げ、`scripts/release-desktop.ps1` で 3 ファイルを作り直し、Web 版を組み立てて公開する（`RELEASING.md`）
-- 署名の無いインストーラーなので、落とすときと開くときに Edge と Windows が警告を出すことがあります（「保持する」→「詳細情報」→「実行」で進める）
+- 署名の無いインストーラーなので、落とすときと開くときに Edge と Windows が警告を出すことがあります（「保持する」→「詳細情報」→「実行」で進める）。Windows 11 の「スマート アプリ コントロール」が有効なパソコンでは開けないことがあり、そのときはブラウザで使い、受け取り役は「PCとつなぐ」の指示文を AI に貼る道で入れる
+- **署名（発行元の証明）は付けない・Mac のパソコン版は作らない**（2026-12-18 のはちみつきさんの判断。判断シートの控えは持ち主の作業場）。理由: 日本の個人は Azure の署名サービス（Artifact Signing）を使えず（組織だけ・https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart ）、ふつうの証明書でも EV でも SmartScreen の警告は評判がたまるまで出る（https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation ）ため、今はお金に見合わない。Mac の人は指示文を AI に貼る道で受け取り役を入れられる。決め直すのは、配る人が増えて警告で困る声が出たとき・AI を持たない Mac の人に配りたくなったとき（Mac は Apple の開発者登録 年 99 米ドルが要る）
 
 ## 普段の使い方（Windows）
 
