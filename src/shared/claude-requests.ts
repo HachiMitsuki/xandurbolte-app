@@ -5,6 +5,10 @@ export interface Machine {
   last_seen_at: string | null;
   paused: 0 | 1;
   revoked_at: string | null;
+  /** 受け取り役が最後に送った「今動かしている件数」（古い受け取り役は送らないので 0）。 */
+  running_count: number;
+  /** 受け取り役が最後に送った「同時に動かす上限」（古い受け取り役は送らないので 1）。 */
+  capacity: number;
 }
 
 export interface CreatedMachine { machine: Machine; secret: string }
@@ -34,11 +38,28 @@ export const requestEffortHints: Record<RequestEffort, string> = {
   xhigh: 'いちばん難しい作業',
 };
 export const requestEffortGuide = requestEfforts.map((effort) => `${effort}＝${requestEffortHints[effort]}`).join('／');
+/**
+ * 依頼の行き先。machine は名指しのパソコンだけが取る。any は「どのパソコンでもよい」（空いたパソコンが取る）。
+ * any の依頼の machine_id は、取り出されるまで仮のパソコン（頼んだ時点で使えるパソコンの 1 つ）。取り出した時点で machine に戻る。
+ */
+export type RequestTarget = 'machine' | 'any';
+/** 「どのパソコンでもよい」を選ぶときの値（画面の選択肢・HTTP の machine_id）。 */
+export const anyMachineValue = 'any';
+export const anyMachineLabel = 'どれでも（空いたパソコン）';
+/** 先取りの期限（分）。受け取り役の 60 秒ごとの「生きている」知らせで延びる。過ぎたら知らせ箱に stale を出す。 */
+export const requestLeaseMinutes = 15;
+/** 「どれでも」の依頼を譲る相手として数える、最後に見に来てからの時間（分）。 */
+export const freeMachineWindowMinutes = 3;
 export interface ClaudeRequest {
   id: string;
   user_id: string;
   goal_id: string;
   machine_id: string;
+  target: RequestTarget;
+  /** 先取りの期限。新しい受け取り役が取った依頼にだけ入る（古い受け取り役・まだ取られていない依頼は null）。 */
+  lease_until: string | null;
+  /** 期限切れ（stale）の知らせを出した時刻。期限が延びたら null に戻る。 */
+  stale_notified_at: string | null;
   text: string;
   // モデルの欄ができる前の依頼は null。
   model: RequestModel | null;
@@ -75,9 +96,10 @@ export const requestStatusLabels: Record<RequestStatus, string> = {
   queued: '待ち', running: '動いている', waiting: '返事待ち', done: '終わった', failed: '失敗', canceled: '取り消し',
 };
 // 知らせ箱（段 1）。依頼が終わった・返事待ちになった・失敗したときに、パソコンが結果を返したのと同じ書き込みで 1 件入る。
-// 表の kind はあとの段の種類も受け付けるが、今入れるのはこの 3 つだけ。
-export type RequestEventKind = 'done' | 'waiting' | 'failed';
-export const requestEventKindLabels: Record<RequestEventKind, string> = { done: '終わった', waiting: '返事待ち', failed: '失敗' };
+// stale（段 2）は、動いている依頼の先取りの期限（15 分）が過ぎたとき（パソコンから知らせが無い）に 1 回だけ入る。
+// 表の kind はあとの段の種類も受け付けるが、今入れるのはこの 4 つだけ。
+export type RequestEventKind = 'done' | 'waiting' | 'failed' | 'stale';
+export const requestEventKindLabels: Record<RequestEventKind, string> = { done: '終わった', waiting: '返事待ち', failed: '失敗', stale: 'パソコンから知らせが無い' };
 /** 知らせに入れる「結果の最初の数行」の上限（行と文字。文字は絵文字も 1 字）。 */
 export const requestEventSummaryLines = 3;
 export const requestEventSummaryMax = 300;

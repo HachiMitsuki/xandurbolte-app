@@ -14,7 +14,8 @@ describe('0013 は今ある依頼の行をそのまま残して、haiku と effo
   afterEach(() => fixture.close());
 
   function seedBefore() {
-    fixture = sqliteStores(migrationFiles.filter((name) => name !== file));
+    // 0013 より後の更新（0016 で依頼の表に列を足すなど）は当てない。本番と同じ順に 0012 までの形を作る。
+    fixture = sqliteStores(migrationFiles.filter((name) => name < file));
     run('INSERT INTO users (id, email, password_hash, password_salt, password_iterations, created_at) VALUES (?, ?, ?, ?, 100000, ?)', 'owner', 'owner@example.com', 'hash', 'salt', now);
     run('INSERT INTO goals (id, user_id, parent_id, title, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?)', 'goal', 'owner', 'ゴール', now, now);
     run('INSERT INTO machines (id, user_id, name, key_hash, created_at) VALUES (?, ?, ?, ?, ?)', 'machine', 'owner', 'PC', hash, now);

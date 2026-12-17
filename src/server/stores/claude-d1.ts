@@ -1,9 +1,14 @@
 import type { D1Database } from '@cloudflare/workers-types';
-import type { Machine, ClaudeRequest, ClaudeRequestView, RequestEvent } from '../../shared/claude-requests';
+import { anyMachineLabel, freeMachineWindowMinutes, requestLeaseMinutes, type Machine, type ClaudeRequest, type ClaudeRequestView, type RequestEvent } from '../../shared/claude-requests';
 import type { GoalComment } from '../../shared/goals';
 import type { MachineRecord, Stores } from './types';
 import { visibilityFromSeeds } from './goals-d1';
 import { requestEventPage } from './request-events';
+
+/** ISO の時刻に分を足す（負なら引く）。 */
+export const addMinutes = (iso: string, minutes: number) => new Date(Date.parse(iso) + minutes * 60000).toISOString();
+/** 「生きている」知らせで一度に延ばせる依頼の数（受け取り役の上限 3 件より十分大きい）。 */
+export const heartbeatIdsMax = 20;
 
 // 個人の見え方（visibilityFromSeeds の visible）はそのままにして、メンバーのグループのゴールを UNION で足した allowed を作る。
 // グループの部分は、種のゴールから所属・グループを主キーで1行ずつ確かめ、同じグループの親だけを主キーでたどる。
@@ -39,7 +44,7 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
   return {
     machines: {
       async listActive(userId) {
-        return (await db.prepare(`SELECT id, name, created_at, last_seen_at, paused, revoked_at FROM machines
+        return (await db.prepare(`SELECT id, name, created_at, last_seen_at, paused, revoked_at, running_count, capacity FROM machines
           WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at, id`).bind(userId).all<Machine>()).results;
       },
       find: (userId, id) => db.prepare('SELECT * FROM machines WHERE user_id = ? AND id = ?').bind(userId, id).first<MachineRecord>(),
@@ -49,7 +54,10 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
           VALUES (?, ?, ?, ?, ?, 0) ON CONFLICT(user_id, name) DO NOTHING`)
           .bind(machine.id, machine.user_id, machine.name, machine.key_hash, machine.created_at).run()).meta.changes === 1;
       },
-      async touch(id, now) { await db.prepare('UPDATE machines SET last_seen_at = ? WHERE id = ? AND revoked_at IS NULL').bind(now, id).run(); },
+      async touch(id, now, load = null) {
+        await db.prepare(`UPDATE machines SET last_seen_at = ?, running_count = COALESCE(?, running_count), capacity = COALESCE(?, capacity)
+          WHERE id = ? AND revoked_at IS NULL`).bind(now, load?.running ?? null, load?.capacity ?? null, id).run();
+      },
       async pause(userId, id, paused) {
         return (await db.prepare('UPDATE machines SET paused = ? WHERE user_id = ? AND id = ? AND revoked_at IS NULL')
           .bind(paused, userId, id).run()).meta.changes === 1;
@@ -63,19 +71,20 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
       async listVisible(userId, goalId) {
         const visibility = requestVisibility(goalId === undefined
           ? 'SELECT DISTINCT goal_id FROM claude_requests WHERE user_id = ?' : 'SELECT ?', false);
-        return (await db.prepare(`${visibility} SELECT r.*, m.name AS machine_name FROM claude_requests r
+        // 「どれでも」でまだ取られていない依頼は、仮のパソコンの名前でなく「どれでも」と出す。
+        return (await db.prepare(`${visibility} SELECT r.*, CASE WHEN r.target = 'any' THEN ? ELSE m.name END AS machine_name FROM claude_requests r
           JOIN allowed v ON v.id = r.goal_id JOIN machines m ON m.id = r.machine_id
           WHERE r.user_id = ? AND (? IS NULL OR r.goal_id = ?) ORDER BY r.created_at DESC, r.id DESC LIMIT ?`)
-          .bind(goalId ?? userId, userId, userId, userId, userId, goalId ?? null, goalId ?? null, goalId === undefined ? 20 : -1).all<ClaudeRequestView>()).results;
+          .bind(goalId ?? userId, userId, userId, userId, anyMachineLabel, userId, goalId ?? null, goalId ?? null, goalId === undefined ? 20 : -1).all<ClaudeRequestView>()).results;
       },
       findVisible: (userId, id) => db.prepare(`${requestVisibility(requestSeed, false)} SELECT r.* FROM claude_requests r JOIN allowed v ON v.id = r.goal_id
         WHERE r.user_id = ? AND r.id = ?`).bind(id, userId, userId, userId, userId, userId, id).first<ClaudeRequest>(),
       async create(request, comment) {
         const results = await db.batch([
-          db.prepare(`${requestVisibility('SELECT ?', true)} INSERT INTO claude_requests (id, user_id, goal_id, machine_id, text, model, effort, requested_by, status, created_at, updated_at)
-            SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ? WHERE EXISTS (SELECT 1 FROM allowed WHERE id = ?)
+          db.prepare(`${requestVisibility('SELECT ?', true)} INSERT INTO claude_requests (id, user_id, goal_id, machine_id, target, text, model, effort, requested_by, status, created_at, updated_at)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ? WHERE EXISTS (SELECT 1 FROM allowed WHERE id = ?)
             AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND user_id = ? AND paused = 0 AND revoked_at IS NULL)`)
-            .bind(request.goal_id, request.user_id, request.user_id, request.user_id, request.id, request.user_id, request.goal_id, request.machine_id, request.text,
+            .bind(request.goal_id, request.user_id, request.user_id, request.user_id, request.id, request.user_id, request.goal_id, request.machine_id, request.target, request.text,
               request.model, request.effort, request.requested_by, request.created_at, request.updated_at, request.goal_id, request.machine_id, request.user_id),
           ...commentStatements(comment),
         ]);
@@ -98,14 +107,38 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
           .bind(id, userId, userId, userId, userId, now, now, id, userId).run()).meta.changes === 1;
       },
       // グループのゴールの依頼は、頼んだ人が今も書ける人以上のときだけ受け取る。
-      claim: (machine, now) => db.prepare(`${requestVisibility(
-        "SELECT DISTINCT goal_id FROM claude_requests WHERE machine_id = ? AND user_id = ? AND status = 'queued'", true,
-      )} UPDATE claude_requests
-        SET status = 'running', started_at = ?, updated_at = ?, finished_at = NULL
-        WHERE id = (SELECT id FROM claude_requests WHERE machine_id = ? AND user_id = ? AND status = 'queued'
-          AND goal_id IN (SELECT id FROM allowed) ORDER BY created_at, id LIMIT 1)
-        AND status = 'queued' AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND paused = 0 AND revoked_at IS NULL)
-        RETURNING *`).bind(machine.id, machine.user_id, machine.user_id, machine.user_id, machine.user_id, now, now, machine.id, machine.user_id, machine.id).first<ClaudeRequest>(),
+      // 名指しの依頼を先に、次に「どれでも」の依頼。「どれでも」は、自分が動かしていて、ほかに空いているパソコンがあれば譲る。
+      // 条件付きの 1 文（status = 'queued'）なので、2 台が同じ依頼を取ることはない（負けた側は 0 行）。
+      async claim(machine, now, load = null) {
+        const me = machine.id, user = machine.user_id;
+        const lease = load ? addMinutes(now, requestLeaseMinutes) : null;
+        const claimed = await db.prepare(`${requestVisibility(
+            "SELECT DISTINCT goal_id FROM claude_requests WHERE user_id = ? AND status = 'queued' AND ((target = 'machine' AND machine_id = ?) OR target = 'any')", true,
+          )} UPDATE claude_requests
+            SET status = 'running', machine_id = ?, target = 'machine', started_at = ?, updated_at = ?, finished_at = NULL,
+              lease_until = ?, stale_notified_at = NULL
+            WHERE id = (SELECT id FROM claude_requests WHERE user_id = ? AND status = 'queued' AND goal_id IN (SELECT id FROM allowed)
+                AND ((target = 'machine' AND machine_id = ?) OR (target = 'any' AND (? = 0 OR NOT EXISTS (
+                  SELECT 1 FROM machines o WHERE o.user_id = ? AND o.id <> ? AND o.paused = 0 AND o.revoked_at IS NULL
+                    AND o.running_count = 0 AND o.last_seen_at > ?))))
+              ORDER BY target = 'machine' DESC, created_at, id LIMIT 1)
+            AND status = 'queued' AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND paused = 0 AND revoked_at IS NULL)
+            RETURNING *`).bind(user, me, user, user, user, me, now, now, lease, user, me, load?.running ?? 0, user, me,
+            addMinutes(now, -freeMachineWindowMinutes), me).first<ClaudeRequest>();
+        // 取れたら件数を 1 足す（次の知らせまでの間、ほかのパソコンから「空いている」と見えないように）。古い受け取り役は件数を書かない。
+        // 件数は譲り合いの目安なので、取り出しと別の書き込みでよい（次の知らせで受け取り役の本当の件数に戻る）。
+        if (claimed && load) await db.prepare('UPDATE machines SET running_count = MIN(running_count + 1, 99) WHERE id = ?').bind(me).run();
+        return claimed;
+      },
+      // 期限は、そのパソコンが今も持っている動いている依頼にだけ延ばす（古い受け取り役が取った期限なしの依頼にも付く）。
+      async heartbeat(machine, ids, now) {
+        const unique = [...new Set(ids)].slice(0, heartbeatIdsMax);
+        if (!unique.length) return 0;
+        return (await db.prepare(`UPDATE claude_requests SET lease_until = ?, stale_notified_at = NULL
+          WHERE user_id = ? AND machine_id = ? AND status = 'running' AND id IN (${unique.map(() => '?').join(', ')})
+          AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND revoked_at IS NULL)`)
+          .bind(addMinutes(now, requestLeaseMinutes), machine.user_id, machine.id, ...unique, machine.id).run()).meta.changes;
+      },
       // 結果はメンバーなら（見るだけの人になっていても）返せる。抜けた・外された・グループを消したあとは返せない。
       async finish(machine, id, data, comment, summary) {
         const results = await db.batch([
@@ -144,6 +177,19 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
       async markRead(userId, upToSeq, now) {
         return (await db.prepare('UPDATE request_events SET read_at = ? WHERE user_id = ? AND read_at IS NULL AND seq <= ?')
           .bind(now, userId, upToSeq).run()).meta.changes;
+      },
+      // 入れる文と印を付ける文を 1 つの batch（1 つの書き込み）にするので、2 人が同時に読んでも 2 回入らない。
+      async notifyStale(userId, now, text) {
+        const results = await db.batch([
+          db.prepare(`INSERT INTO request_events (user_id, request_id, goal_id, machine_id, kind, summary, created_at)
+            SELECT r.user_id, r.id, r.goal_id, r.machine_id, 'stale', substr(? || m.name || ?, 1, 300), ?
+            FROM claude_requests r JOIN machines m ON m.id = r.machine_id
+            WHERE r.user_id = ? AND r.status = 'running' AND r.lease_until IS NOT NULL AND r.lease_until < ? AND r.stale_notified_at IS NULL
+            ORDER BY r.lease_until, r.id`).bind(text.before, text.after, now, userId, now),
+          db.prepare(`UPDATE claude_requests SET stale_notified_at = ?
+            WHERE user_id = ? AND status = 'running' AND lease_until IS NOT NULL AND lease_until < ? AND stale_notified_at IS NULL`).bind(now, userId, now),
+        ]);
+        return results[0]!.meta.changes;
       },
     },
   };

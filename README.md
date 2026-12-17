@@ -254,9 +254,9 @@ JSON-RPC 2.0を1件ずつ送ります。`initialize` は `2025-06-18`・`2025-03
 | `add_comment` | `{goal_id,text}` → `{comment}`。鍵の名前が付く。グループのゴールは見るだけの人も書け、返事は `{id,goal_id,user_id,display_name,text,created_at,ai_name}` |
 | `add_today_todo` | `{goal_id}` → `{todo}`。登録済みなら並びを変えない。グループのゴールもメンバーなら入れられる |
 | `remove_today_todo` | `{goal_id}` → `{removed:true}`。ゴールは残す。未登録はisError |
-| `list_machines` | `{}` → `{machines}`。外していない自分のパソコンの名前・停止状態・最後の受付時刻 |
+| `list_machines` | `{}` → `{machines}`。外していない自分のパソコンの名前・停止状態・最後の受付時刻・今動かしている件数（`running_count`）・同時に動かす上限（`capacity`）。件数と上限は新しい受付役（Rust 版・2026-12-17 以降）が送る値で、古い受付役は 0 と 1 のまま |
 | `register_machine` | `{name}` → `{machine,secret}`。パソコンを足す。名前は前後の空白を除いて1〜64文字、同じ名前（外した物も含む）はisError。鍵は1回だけ返る |
-| `create_claude_request` | `{goal_id,machine,text,model,effort?}` → `{request}`。machineは自分のパソコンの名前かID、textは0〜4000文字、modelは `haiku`・`sonnet`・`opus`・`fable`（無いと依頼を入れず、目安つきで決め直しを返す）、effortは任意で `low`・`medium`・`high`・`xhigh`（決めないと Claude Code の今の設定のまま・ほかの値は入力の誤り）。頼んだ人は鍵の名前。グループのゴールは書ける人以上 |
+| `create_claude_request` | `{goal_id,machine?,text,model,effort?}` → `{request}`。machineは自分のパソコンの名前かID。省くと「どのパソコンでもよい」（`target:"any"`）になり、空いているパソコンが先に取る（下の「空いたパソコンが拾う」）。textは0〜4000文字、modelは `haiku`・`sonnet`・`opus`・`fable`（無いと依頼を入れず、目安つきで決め直しを返す）、effortは任意で `low`・`medium`・`high`・`xhigh`（決めないと Claude Code の今の設定のまま・ほかの値は入力の誤り）。頼んだ人は鍵の名前。グループのゴールは書ける人以上 |
 | `list_claude_requests` | `{goal_id?}` → `{requests}`。自分が頼んだ依頼だけ。省略すると最近20件、指定するとそのゴールの全件 |
 | `list_team_messages` | `{team_id,after_seq?,limit?}` → `{messages,last_seq,read_seq,has_more}`。グループのチャット。after_seq を省くと最新の分、渡すとそれより新しい分（新しい分が無ければ発言の表を読まない）。limit は既定50、1〜50。読んだ所は進めない |
 | `post_team_message` | `{team_id,text}` → `{message:{id,seq,text_length,created_at}}`。前後の空白を除いて1〜2000文字。書いた人は鍵の名前（AI）。見るだけの人も書ける |
@@ -264,13 +264,13 @@ JSON-RPC 2.0を1件ずつ送ります。`initialize` は `2025-06-18`・`2025-03
 | `get_team_minutes` | `{team_id,minutes_id}` → `{minutes}`。題・開いた日・出た人・本文・つないだゴール・版 |
 | `write_team_minutes` | `{team_id,minutes_id?,title?,held_on?,attendees?,body?,body_mode?,goal_id?}` → `{minutes}`（本文と出た人を除き `body_length` を付けた短い結果）。minutes_id が無ければ作る（title・held_on が要る）、あれば直す。body_mode は `replace`（既定）か `append`（空行を挟んで後ろに足す。ほかの人と重なったら1回だけ読み直して足し直す）。書ける人以上 |
 | `reply_claude_request` | `{request_id,text}` → `{request}`。返事待ち・終わった依頼に0〜4000文字の返事を送り、待ちへ戻す。`request` は依頼の文（`text`）・返事（`pending_text`）・前の結果（`result`）・失敗の文（`error`）を除いた短い結果で、代わりに `text_length`・`pending_text_length`・`result_length`・`error_length`（無ければ0）を返す。全文は `list_claude_requests` で読む。グループのゴールは書ける人以上 |
-| `list_request_events` | `{unread_only?,after_seq?,limit?}` → `{events,last_seq,has_more}`。知らせ箱（下の「知らせ箱」）を読む。既定はまだ読んでいない物を古い順に20件（limit は1〜50）。after_seq を渡すとそれより新しい物を古い順に、unread_only:false で読んだ物も含める（after_seq も無ければ新しい側から limit 件）。各知らせは `seq`・`request_id`・`goal_id`・`goal_title`・`machine_name`・`kind`（`done`・`waiting`・`failed`）・`summary`（結果の最初の3行・300字まで）・`created_at`・`read_at`。自分が頼んだ依頼の知らせだけで、見えなくなったゴールの物は返さない |
+| `list_request_events` | `{unread_only?,after_seq?,limit?}` → `{events,last_seq,has_more}`。知らせ箱（下の「知らせ箱」）を読む。既定はまだ読んでいない物を古い順に20件（limit は1〜50）。after_seq を渡すとそれより新しい物を古い順に、unread_only:false で読んだ物も含める（after_seq も無ければ新しい側から limit 件）。各知らせは `seq`・`request_id`・`goal_id`・`goal_title`・`machine_name`・`kind`（`done`・`waiting`・`failed`・`stale`）・`summary`（結果の最初の3行・300字まで。`stale` は「パソコン『名前』から 15 分以上知らせがありません…」の文）・`created_at`・`read_at`。自分が頼んだ依頼の知らせだけで、見えなくなったゴールの物は返さない |
 | `mark_request_events_read` | `{up_to_seq}` → `{marked}`。up_to_seq（1以上）以下のまだ読んでいない自分の知らせに読んだ印を付け、付けた件数を返す。知らせは消さない |
 | `ask_grok` | `{question,x_handles?,from_date?,to_date?}` → `{question,next?}`。Grok に X の投稿・トレンドを調べてもらう。`question.id` を次の `question_id` に渡す。質問と答えは鍵の持ち主にだけ見える |
 | `get_grok_reply` | `{question_id?}` → `{question}`。省略すると `{questions}`（最近10件、答えは先頭300文字と `answer_length`）。xAI の API は5分、Grok Bot は30分を超えた調査中の質問を時間切れにする |
 | `answer_grok_question` | `{question_id,answer}` → `{question}`。Grok Bot が本人の調査中の質問に答えを書き戻す。答えは前後の空白を除いて1〜20000文字。本文の https の URL を出典として保存する |
 
-`tools/list` は合計28道具です。パソコンを外す・依頼を取り消す・知らせを消す道具はありません。
+`tools/list` は合計28道具です（段 2 で増えた道具は無し）。パソコンを外す・依頼を取り消す・知らせを消す道具はありません。
 
 `include_completed` は既定falseです。AIが書くと `goals.last_ai_at/last_ai_name` を更新し、コメントに `ai_name`、本文の前の版に `source`（鍵の名前、人の編集ならNULL）を残します。ゴール画面は「最後に AI が書いた: 時刻（鍵の名前）」を表示し、今日以外は日付も表示します。コメントの書いた人は「鍵の名前（AI）」です。
 
@@ -475,10 +475,11 @@ pwsh -NoProfile -File .\receiver\uninstall.ps1 -RemoveConfig
 | PATCH /api/machines/:id | `{paused:boolean}` → 204 |
 | DELETE /api/machines/:id | 204。revoked_atを設定 |
 | GET /api/goals/:id/claude-requests | 200 `{requests}`。新しい順、パソコン名付き |
-| POST /api/goals/:id/claude-requests | `{machine_id,text,model,effort?}` → 201 `{request}`。textは0〜4000文字、modelは `haiku`・`sonnet`・`opus`・`fable`（無い・違うと400）、effortは任意で `low`・`medium`・`high`・`xhigh`（無い・null は指定なし・違うと400）、頼んだ人は「本人」 |
+| POST /api/goals/:id/claude-requests | `{machine_id,text,model,effort?}` → 201 `{request}`。machine_id に `"any"` を渡すと「どのパソコンでもよい」、textは0〜4000文字、modelは `haiku`・`sonnet`・`opus`・`fable`（無い・違うと400）、effortは任意で `low`・`medium`・`high`・`xhigh`（無い・null は指定なし・違うと400）、頼んだ人は「本人」 |
 | POST /api/claude-requests/:id/reply | `{text}` → 200 `{request}`。waiting/doneだけqueuedへ戻す |
 | POST /api/claude-requests/:id/cancel | `{}` → 204。queuedだけcanceledへ |
-| POST /api/machine/claim | `{}` → 200 `{id,goal:{id,title},machine_name,model,effort,prompt,claude_session_id}`（modelは前からの依頼だけ `null`、effortは決めなかった・前からの依頼で `null`）、対象なし・停止中は204 |
+| POST /api/machine/claim | `{}` か `{running,capacity}` → 200 `{id,goal:{id,title},machine_name,model,effort,prompt,claude_session_id}`（modelは前からの依頼だけ `null`、effortは決めなかった・前からの依頼で `null`）、対象なし・停止中は204。`running`（今動かしている件数・0〜99）を送ると、取った依頼に 15 分の期限が付き、「どれでも」の依頼を空いているパソコンに譲る（下の「空いたパソコンが拾う」）。`capacity` は 1〜3（外れたら 1） |
+| POST /api/machine/heartbeat | `{ids,running,capacity?}` → 200 `{extended}`。生きている知らせ。ids（依頼の ID・20 件まで）のうち、このパソコンで動いている依頼の期限を 15 分先へ延ばし、件数と上限を書く。形が違えば400 |
 | POST /api/machine/requests/:id/finish | `{status,result,claude_session_id,error?}` → 204。自分宛てのrunningだけ |
 
 claim と finish の窓口の形は、グループのゴールでも同じです。
@@ -496,10 +497,22 @@ finishのstatusはdone/waiting/failed、resultは0〜20000文字、errorはnull�
 - **読んだ印**: `up_to_seq` までの番号に付けます。読んでいる間に届いた知らせは番号が大きいので、`list_request_events` の `last_seq` を渡せば残ります。印は鍵ではなく人ごとに1つなので、パソコンで依頼を進めている Claude は使いません（道具の説明にも書いてあります）
 - **見え方**: 頼んだ本人だけ。依頼と同じく、消したゴール・抜けたグループのゴールの知らせは返しません（番号はたどるので、既読にすれば次から出ません）
 - **古い知らせは消しません**（1件300字ほど）。消す仕組みを足すかは、たまってから決めます
-- 種類の決まり（列の CHECK）は、あとの段の `check_failed`（確かめの不合格）・`stale`（PC から知らせが無い）・`merge_conflict`（取り込みのぶつかり）・`limit`（枠切れ）も先に受け付けます（あとから表を作り直さないため）。今入るのは done・waiting・failed だけです
+- 種類の決まり（列の CHECK）は、あとの段の `check_failed`（確かめの不合格）・`merge_conflict`（取り込みのぶつかり）・`limit`（枠切れ）も先に受け付けます（あとから表を作り直さないため）。今入るのは done・waiting・failed と、段 2 の `stale`（下の「空いたパソコンが拾う」）です
 
 人と話す AI への一文の例（Claude Duet の指示やメモリーに入れる）: 「話しかけられたら、返事の前にサンダーボルトの list_request_events を読み、知らせがあれば最初に 1 件ずつ短く伝えてから、last_seq を mark_request_events_read に渡す」。
 
+### 空いたパソコンが拾う（段 2・版 1.4.0）
+
+依頼の行き先を「どのパソコンでもよい」にできます（画面の「動かすパソコン」で「どれでも（空いたパソコン）」・MCP の `create_claude_request` で machine を省く・API で `machine_id:"any"`）。設計は `docs/2026-12-17_タスクを速く回す仕組みの設計.md`（PR #74）の段 2 です。
+
+- **取り方**: 受付役が見に来たとき、名指しの依頼を先に、次に「どれでも」の依頼を古い順に取ります。取り出しは条件付きの 1 文なので、2 台が同時に来ても 1 件は 1 台だけが取ります。取ったパソコンに固定され（`target` が `machine` に変わる）、返事の続きもそのパソコンで動きます（会話の記録がそのパソコンにあるため）
+- **譲り合い**: 新しい受付役は、取りに来るときに今動かしている件数を送ります。自分が 1 件以上動かしていて、ほかに空いているパソコン（止めていない・3 分以内に見に来た・動かしている件数 0）があれば、「どれでも」の依頼は取らずに譲ります。名指しの依頼は譲りません。古い受付役（件数を送らない）は今までどおり取ります
+- **まだ取られていない間**: 一覧のパソコン名は「どれでも（空いたパソコン）」と出ます。行き先の欄には、止めていないパソコンの 1 つ（最後に見に来たのが新しい物）を仮に入れます（表の決まりを変えないため）。止めた・外したパソコンしか無いときは依頼を入れません
+- **そのパソコンにしか無い物を使う依頼**（NAS・ComfyUI・片方の PC にだけある作業ファイル・メールソフトや Excel の画面操作など）は、名指しにしてください
+- **生きている知らせ**: 新しい受付役は、見張っている依頼があるとき 1 分ごとに `POST /api/machine/heartbeat` を送り、期限を 15 分先へ延ばします（画面なしで動かしている間も、別の流れで送ります）。成功しても `receiver.log` には書かず、失敗したときだけ `Heartbeat failed.` を残します。古いサーバー（この窓口が無い・404）は失敗に数えません
+- **知らせが途切れたとき**: 期限を 15 分過ぎた動いている依頼は、知らせ箱を読む（`list_request_events`）ときに `stale`「パソコン『名前』から 15 分以上知らせがありません…」が 1 件だけ入ります。**自動で回し直しません**（二重に動くと、同じ作業やファイルの書き換えが重なるため）。パソコンを確かめ、回し直すなら新しい依頼として出します。また知らせが来れば印が外れ、また途切れればもう 1 件入ります。古い受付役が取った依頼（期限なし）には入りません
+- 表の更新: `0016_any_machine`（依頼に `target`・`lease_until`・`stale_notified_at`、パソコンに `running_count`・`capacity`、索引 `idx_claude_requests_user_status_created` を足すだけ。今ある依頼は名指し・期限なし、パソコンは件数 0・上限 1 になる。最初に動いたときに自動で当たる）
+- 受付役の設定 `max_parallel`（1〜3・既定 2）は、今は件数と一緒に送る上限の値だけに使います（受付役が同時に動かす数を絞るのは段 3）
 ### 通しの確認
 
 `npx vitest run` → `npm run build` → `npm run db:migrate:local` → `npm run preview:pages` の順で準備します。画面からパソコンを追加し、受付役を設置したら常駐を停止して、依頼作成→`-Once`→結果コメント→返事→`-Once`で同じ会話の続き、を確認します。PC幅と375px幅でパソコン追加・依頼・長い結果・返事欄を確認してください。自動テストはmemoryとSQLiteの両方でAPIとMCP、同時claim/finish/reply、制約とbatchの巻き戻しを検証します。

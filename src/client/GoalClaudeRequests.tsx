@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { isRequestEffort, isRequestModel, requestEffortHints, requestEfforts, requestModelHints, requestModelLabels, requestModels, requestStatusLabels, type ClaudeRequestView, type Machine, type RequestEffort, type RequestModel } from '../shared/claude-requests';
+import { anyMachineLabel, anyMachineValue, isRequestEffort, isRequestModel, requestEffortHints, requestEfforts, requestModelHints, requestModelLabels, requestModels, requestStatusLabels, type ClaudeRequestView, type Machine, type RequestEffort, type RequestModel } from '../shared/claude-requests';
 import { ApiError, claudeApi, machineApi } from './api';
 import { GoalDialog } from './GoalDialog';
 import { isPageHidden, requestPollingInterval, startPolling } from './polling';
@@ -44,7 +44,8 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
     setMachines(pcs);
     if (selectOnly) {
       const available = pcs.filter((m) => !m.paused && !m.revoked_at);
-      setMachineId((selected) => available.some((m) => m.id === selected) ? selected : available.length === 1 ? available[0]!.id : '');
+      setMachineId((selected) => available.some((m) => m.id === selected) || (selected === anyMachineValue && available.length > 1) ? selected
+        : available.length === 1 ? available[0]!.id : '');
     }
   }
   async function refresh(withMachines = false) {
@@ -110,8 +111,10 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
         void run(() => claudeApi.create(goalId, machineId, text, model, teamId, isRequestEffort(effort) ? effort : null)).then((saved) => { if (saved && mounted.current) setOpen(false); });
       }}>
         <label>動かすパソコン<select autoFocus required value={machineId} disabled={busy} onChange={(e) => setMachineId(e.target.value)}>
-          <option value="">選んでください</option>{available.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+          <option value="">選んでください</option>{available.length > 1 && <option value={anyMachineValue}>{anyMachineLabel}</option>}
+          {available.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
         </select></label>
+        {machineId === anyMachineValue && <p className="field-hint">空いているパソコンが先に取ります。そのパソコンにしか無いデータ・道具を使う依頼は、パソコンを名指ししてください。</p>}
         {available.length === 0 && <p className="muted">使えるパソコンがありません。「AI の口」でパソコンを足すか、再開してください。</p>}
         <label>進めるモデル<select required value={model} disabled={busy} aria-describedby="request-model-hint" onChange={(e) => setModel(isRequestModel(e.target.value) ? e.target.value : '')}>
           <option value="">頼む内容に合わせて選んでください</option>{requestModels.map((m) => <option key={m} value={m}>{requestModelLabels[m]}（{requestModelHints[m]}）</option>)}
@@ -125,7 +128,7 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
         <p className="field-hint">{[...text].length} / 4000文字。パソコンが依頼を受け取ると動きはじめます。</p>
         {error && <p role="alert" className="error-message">{error}</p>}
         <div className="goal-actions dialog-actions"><button type="button" className="goal-button" disabled={busy} onClick={() => setOpen(false)}>やめる</button>
-          <button className="goal-button primary" disabled={busy || !available.some((m) => m.id === machineId) || !isRequestModel(model) || [...text].length > 4000}>{busy ? '送っています…' : '送る'}</button></div>
+          <button className="goal-button primary" disabled={busy || !(available.some((m) => m.id === machineId) || (machineId === anyMachineValue && available.length > 1)) || !isRequestModel(model) || [...text].length > 4000}>{busy ? '送っています…' : '送る'}</button></div>
       </form>
     </GoalDialog>}
   </section>;

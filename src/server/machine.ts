@@ -1,11 +1,22 @@
 import { Hono } from 'hono';
 import type { AppEnv } from './app';
-import type { MachineRecord } from './stores/types';
+import type { MachineLoad, MachineRecord } from './stores/types';
 import { hashApiKey } from './keys';
 import { buildRequestPrompt, readFinish, requestComment, requestEventSummary } from './claude-service';
 import { findGoalAccess } from './goal-access';
+import { isObject } from './goal-validation';
+import { heartbeatIdsMax } from './stores/claude-d1';
 
 type MachineEnv = AppEnv & { Variables: AppEnv['Variables'] & { machine: MachineRecord } };
+/**
+ * 受け取り役が送る件数と上限。running（0〜99 の整数）が無ければ古い受け取り役として null。
+ * capacity（1〜3 の整数）が無いか範囲の外なら 1。
+ */
+export function readLoad(data: unknown): MachineLoad {
+  if (!isObject(data) || !Number.isSafeInteger(data.running) || (data.running as number) < 0 || (data.running as number) > 99) return null;
+  const capacity = Number.isSafeInteger(data.capacity) && (data.capacity as number) >= 1 && (data.capacity as number) <= 3 ? data.capacity as number : 1;
+  return { running: data.running as number, capacity };
+}
 export function createMachineRoutes(now: () => Date) {
   const app = new Hono<MachineEnv>();
   app.use('*', async (c, next) => {
@@ -17,8 +28,10 @@ export function createMachineRoutes(now: () => Date) {
   });
   app.post('/claim', async (c) => {
     const stores = c.get('stores'), machine = c.get('machine'), timestamp = now().toISOString();
-    await stores.machines.touch(machine.id, timestamp);
-    const request = await stores.claudeRequests.claim(machine, timestamp);
+    // 新しい受け取り役は今動かしている件数と上限を送る。古い受け取り役は空の体（{}）なので null（今までどおり）。
+    const load = readLoad(await c.req.json().catch(() => null));
+    await stores.machines.touch(machine.id, timestamp, load);
+    const request = await stores.claudeRequests.claim(machine, timestamp, load);
     if (!request) return c.body(null, 204);
     // 個人のゴールは今までと同じ読み取り。グループのゴールは、依頼文にグループ名の1行を足す。窓口の形は変えない。
     const access = await findGoalAccess(stores, machine.user_id, request.goal_id);
@@ -28,6 +41,18 @@ export function createMachineRoutes(now: () => Date) {
     return c.json({ id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: machine.name, model: request.model ?? null, effort: request.effort ?? null,
       prompt: buildRequestPrompt(request, machine.name, goal.title, team),
       claude_session_id: request.pending_text === null ? null : request.claude_session_id });
+  });
+  // 「生きている」知らせ（段 2）。受け取り役が 60 秒ごとの周で、今見張っている依頼の ID と件数・上限を送る。
+  // 先取りの期限を 15 分先へ延ばし、最後に見に来た時刻と件数を書く。返事は延ばした件数。
+  app.post('/heartbeat', async (c) => {
+    const stores = c.get('stores'), machine = c.get('machine'), timestamp = now().toISOString();
+    const data: unknown = await c.req.json().catch(() => null);
+    const load = readLoad(data);
+    const ids = isObject(data) && Array.isArray(data.ids) && data.ids.length <= heartbeatIdsMax
+      && data.ids.every((id) => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id)) ? data.ids as string[] : null;
+    if (!load || !ids) return c.json({ error: 'ids（依頼の ID の並び）・running・capacity を確認してください。' }, 400);
+    await stores.machines.touch(machine.id, timestamp, load);
+    return c.json({ extended: await stores.claudeRequests.heartbeat(machine, ids, timestamp) });
   });
   app.post('/requests/:id/finish', async (c) => {
     const stores = c.get('stores'), machine = c.get('machine'), id = c.req.param('id');

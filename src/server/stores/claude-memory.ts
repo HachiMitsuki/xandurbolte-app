@@ -1,8 +1,9 @@
-import type { ClaudeRequest, RequestEvent } from '../../shared/claude-requests';
+import { anyMachineLabel, freeMachineWindowMinutes, requestLeaseMinutes, type ClaudeRequest, type RequestEvent } from '../../shared/claude-requests';
 import type { GoalComment } from '../../shared/goals';
 import type { MachineRecord, Stores } from './types';
 import { memoryGoalAccessible, type MemoryGoalState } from './goals-memory';
 import { requestEventPage } from './request-events';
+import { addMinutes, heartbeatIdsMax } from './claude-d1';
 
 type MemoryRequestEvent = Omit<RequestEvent, 'goal_title' | 'machine_name'> & { user_id: string; machine_id: string };
 
@@ -41,7 +42,11 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         if (machines.has(machine.id) || [...machines.values()].some((m) => m.key_hash === machine.key_hash)) throw new Error('Duplicate machine');
         machines.set(machine.id, { ...machine }); return true;
       },
-      async touch(id, now) { const m = machines.get(id); if (m && m.revoked_at === null) m.last_seen_at = now; },
+      async touch(id, now, load = null) {
+        const m = machines.get(id); if (!m || m.revoked_at !== null) return;
+        m.last_seen_at = now;
+        if (load) Object.assign(m, { running_count: load.running, capacity: load.capacity });
+      },
       async pause(userId, id, paused) {
         const m = machines.get(id); if (!m || m.user_id !== userId || m.revoked_at !== null) return false;
         m.paused = paused; return true;
@@ -56,7 +61,8 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         const rows = [...requests.values()].filter((r) => r.user_id === userId && memoryGoalAccessible(state, userId, r.goal_id)
           && (goalId === undefined || r.goal_id === goalId))
           .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
-        return (goalId === undefined ? rows.slice(0, 20) : rows).map((r) => ({ ...r, machine_name: machines.get(r.machine_id)!.name }));
+        return (goalId === undefined ? rows.slice(0, 20) : rows).map((r) => ({ ...r,
+          machine_name: r.target === 'any' ? anyMachineLabel : machines.get(r.machine_id)!.name }));
       },
       async findVisible(userId, id) { return copy(visible(userId, id) ?? undefined); },
       async create(request, comment) {
@@ -78,14 +84,32 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         const r = visible(userId, id); if (!r || r.status !== 'queued') return false;
         Object.assign(r, { status: 'canceled', updated_at: now, finished_at: now }); return true;
       },
-      async claim(machine, now) {
+      async claim(machine, now, load = null) {
         if (!available(machine.user_id, machine.id)) return null;
-        const r = [...requests.values()].filter((r) => r.machine_id === machine.id && r.user_id === machine.user_id && r.status === 'queued'
+        const freeSince = addMinutes(now, -freeMachineWindowMinutes);
+        const otherFree = [...machines.values()].some((o) => o.user_id === machine.user_id && o.id !== machine.id && o.paused === 0
+          && o.revoked_at === null && o.running_count === 0 && o.last_seen_at !== null && o.last_seen_at > freeSince);
+        const takesAny = (load?.running ?? 0) === 0 || !otherFree;
+        const r = [...requests.values()].filter((r) => r.user_id === machine.user_id && r.status === 'queued'
+          && ((r.target === 'machine' && r.machine_id === machine.id) || (r.target === 'any' && takesAny))
           && memoryGoalAccessible(state, machine.user_id, r.goal_id, true))
-          .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))[0];
+          .sort((a, b) => Number(b.target === 'machine') - Number(a.target === 'machine') || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))[0];
         if (!r) return null;
-        Object.assign(r, { status: 'running', started_at: now, updated_at: now, finished_at: null });
+        Object.assign(r, { status: 'running', machine_id: machine.id, target: 'machine', started_at: now, updated_at: now, finished_at: null,
+          lease_until: load ? addMinutes(now, requestLeaseMinutes) : null, stale_notified_at: null });
+        const m = machines.get(machine.id)!;
+        if (load) m.running_count = Math.min(m.running_count + 1, 99);
         return { ...r };
+      },
+      async heartbeat(machine, ids, now) {
+        if (machines.get(machine.id)?.revoked_at !== null) return 0;
+        let changed = 0;
+        for (const id of [...new Set(ids)].slice(0, heartbeatIdsMax)) {
+          const r = requests.get(id);
+          if (r?.user_id !== machine.user_id || r.machine_id !== machine.id || r.status !== 'running') continue;
+          Object.assign(r, { lease_until: addMinutes(now, requestLeaseMinutes), stale_notified_at: null }); changed++;
+        }
+        return changed;
       },
       async finish(machine, id, data, comment, summary) {
         const r = visible(machine.user_id, id);
@@ -113,6 +137,17 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         const unread = events.filter((e) => e.user_id === userId && e.read_at === null && e.seq <= upToSeq);
         for (const e of unread) e.read_at = now;
         return unread.length;
+      },
+      async notifyStale(userId, now, text) {
+        const stale = [...requests.values()].filter((r) => r.user_id === userId && r.status === 'running' && r.lease_until !== null
+          && r.lease_until < now && r.stale_notified_at === null)
+          .sort((a, b) => a.lease_until!.localeCompare(b.lease_until!) || a.id.localeCompare(b.id));
+        for (const r of stale) {
+          r.stale_notified_at = now;
+          events.push({ seq: ++lastEventSeq, user_id: userId, request_id: r.id, goal_id: r.goal_id, machine_id: r.machine_id, kind: 'stale',
+            summary: [...`${text.before}${machines.get(r.machine_id)?.name ?? ''}${text.after}`].slice(0, 300).join(''), created_at: now, read_at: null });
+        }
+        return stale.length;
       },
     },
   };

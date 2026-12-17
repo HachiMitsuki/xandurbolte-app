@@ -390,7 +390,7 @@ describe.each(['memory', 'D1 SQL'] as const)('Claude requests (%s)', (kind) => {
     const response = await app.request(`${origin}/mcp`, { method: 'POST', headers: { Authorization: `Bearer ${key.secret}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
     const definition = (await response.json()).result.tools.find((t: { name: string }) => t.name === 'create_claude_request');
-    expect(definition.inputSchema.required).toEqual(['goal_id', 'machine', 'text', 'model']);
+    expect(definition.inputSchema.required).toEqual(['goal_id', 'text', 'model']);
     expect(definition.inputSchema.properties.model).toMatchObject({ type: 'string', enum: ['haiku', 'sonnet', 'opus', 'fable'] });
     // effort は決めなくてよい（必須に入れない）が、道具の説明に決め方の目安が載る。
     expect(definition.inputSchema.properties.effort).toMatchObject({ type: 'string', enum: ['low', 'medium', 'high', 'xhigh'] });

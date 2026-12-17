@@ -9,11 +9,11 @@ describe('Claude依頼の可視性とD1の読み取り範囲', () => {
   let fixture: ReturnType<typeof sqliteStores>, ids: string[];
   const now = '2026-11-06T00:00:00.000Z', later = '2026-11-06T01:00:00.000Z';
   const machine = (userId = 'owner'): MachineRecord => ({ id: `machine-${userId}`, user_id: userId, name: 'PC',
-    key_hash: (userId === 'owner' ? '1' : '2').repeat(64), created_at: now, last_seen_at: null, paused: 0, revoked_at: null });
+    key_hash: (userId === 'owner' ? '1' : '2').repeat(64), created_at: now, last_seen_at: null, paused: 0, revoked_at: null, running_count: 0, capacity: 1 });
   const comment = (userId: string, goalId: string): GoalComment => ({ id: crypto.randomUUID(), user_id: userId,
     goal_id: goalId, email: `${userId}@example.com`, text: '変更', created_at: later, deleted_at: null, ai_name: 'Claude' });
   const request = (userId: string, goalId: string, id = `${userId}-${goalId}`): ClaudeRequest => ({
-    id, user_id: userId, goal_id: goalId, machine_id: machine(userId).id, text: '依頼', model: 'sonnet', effort: null, requested_by: '本人', status: 'queued',
+    id, user_id: userId, goal_id: goalId, machine_id: machine(userId).id, target: 'machine', lease_until: null, stale_notified_at: null, text: '依頼', model: 'sonnet', effort: null, requested_by: '本人', status: 'queued',
     pending_text: null, claude_session_id: null, result: null, error: null, created_at: now, updated_at: now, started_at: null, finished_at: null,
   });
   function read(id: string) { return fixture.sqlite.prepare('SELECT * FROM claude_requests WHERE id = ?').get(id); }
@@ -108,7 +108,7 @@ describe('Claude依頼の可視性とD1の読み取り範囲', () => {
         const claimed = await fixture.stores.claudeRequests.claim(machine(userId), later);
         expect(claimed).toEqual({ ...row, status: 'running', started_at: later, updated_at: later });
         const lines = plans();
-        expect(lines.some((line) => line.includes('idx_claude_requests_machine_status_created'))).toBe(true);
+        expect(lines.some((line) => line.includes('idx_claude_requests_user_status_created')), lines.join('\n')).toBe(true);
       }
       expect(await fixture.stores.claudeRequests.claim(machine(userId), later)).toBeNull(); plans();
       for (const row of before.filter((row) => !allowed.has(String(row.goal_id)))) expect(read(String(row.id))).toEqual(row);

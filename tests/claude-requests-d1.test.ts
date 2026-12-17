@@ -21,7 +21,7 @@ describe('Claude requests D1 constraints and transactions', () => {
     await fixture.stores.users.create({ ...user, password_hash: '', password_salt: '', password_iterations: 100000, created_at: now });
     await fixture.stores.goals.create(goal);
     machine = { id: 'machine', user_id: user.id, name: 'PC', key_hash: await hashApiKey(crypto.randomUUID()), created_at: now,
-      last_seen_at: null, paused: 0, revoked_at: null };
+      last_seen_at: null, paused: 0, revoked_at: null, running_count: 0, capacity: 1 };
     await fixture.stores.machines.create(machine);
   });
   afterEach(() => fixture.close());

@@ -438,7 +438,7 @@ describe.each(['memory', 'D1 SQL'] as const)('グループのゴールと AI の
 describe('グループのゴールの AI・ToDo・依頼の D1 の読み取り', () => {
   let fixture: ReturnType<typeof sqliteStores>;
   const now = '2026-11-24T00:00:00.000Z';
-  const machine: MachineRecord = { id: 'pc', user_id: 'member', name: 'PC', key_hash: '1'.repeat(64), created_at: now, last_seen_at: null, paused: 0, revoked_at: null };
+  const machine: MachineRecord = { id: 'pc', user_id: 'member', name: 'PC', key_hash: '1'.repeat(64), created_at: now, last_seen_at: null, paused: 0, revoked_at: null, running_count: 0, capacity: 1 };
   const run = (sql: string, ...values: (string | number | null)[]) => fixture.sqlite.prepare(sql).run(...values);
   function plans() {
     const lines = fixture.queries.flatMap((query) => fixture.sqlite.prepare(`EXPLAIN QUERY PLAN ${query.sql}`)
@@ -505,7 +505,8 @@ describe('グループのゴールの AI・ToDo・依頼の D1 の読み取り',
     lines = plans();
     // 個人とグループの両方で使う種（依頼のゴール）は1回だけ作り、依頼の表を種のために読み直さない。
     expect(lines.filter((line) => /MATERIALIZE seeds/.test(line)), lines.join('\n')).toHaveLength(1);
-    expect(lines.filter((line) => /SCAN claude_requests\b/.test(line)), lines.join('\n')).toHaveLength(1);
+    // 段 2 で (user_id, status) の索引が増え、種は全部なめず利用者の行だけを探す。どちらでも依頼の表を読むのは 1 回。
+    expect(lines.filter((line) => /(?:SCAN|SEARCH) claude_requests\b/.test(line)), lines.join('\n')).toHaveLength(1);
     expect((await fixture.stores.claudeRequests.listVisible('member', 'target')).map((row) => row.id)).toEqual(['r1']);
     plans();
     expect(await fixture.stores.claudeRequests.listVisible('owner', 'target')).toEqual([]);
@@ -518,6 +519,7 @@ describe('グループのゴールの AI・ToDo・依頼の D1 の読み取り',
     run("UPDATE team_members SET role = 'editor' WHERE user_id = 'member'");
     expect(await fixture.stores.claudeRequests.claim(machine, now)).toMatchObject({ id: 'r1', status: 'running' });
     lines = plans();
-    expect(lines.some((line) => line.includes('idx_claude_requests_machine_status_created')), lines.join('\n')).toBe(true);
+    // 段 2 から「どれでも」の依頼も見るので、利用者と状態の索引（user_id, status）から読む。
+    expect(lines.some((line) => line.includes('idx_claude_requests_user_status_created')), lines.join('\n')).toBe(true);
   });
 });

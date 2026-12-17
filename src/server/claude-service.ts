@@ -1,5 +1,5 @@
 import type { PublicUser } from '../shared/auth';
-import { requestEffortGuide, requestEfforts, requestEventSummaryLines, requestEventSummaryMax, requestModelGuide, requestModelLabels, requestModels, type ClaudeRequest, type FinishRequest, type Machine, type RequestEffort, type RequestModel } from '../shared/claude-requests';
+import { anyMachineLabel, requestEffortGuide, requestEfforts, requestEventSummaryLines, requestEventSummaryMax, requestLeaseMinutes, requestModelGuide, requestModelLabels, requestModels, type ClaudeRequest, type FinishRequest, type Machine, type RequestEffort, type RequestModel } from '../shared/claude-requests';
 import type { GoalComment } from '../shared/goals';
 import type { Stores } from './stores/types';
 import { isObject, validText } from './goal-validation';
@@ -12,7 +12,8 @@ export class RequestFailure extends Error {
 export async function registerMachine(stores: Stores, userId: string, name: string, now: string) {
   const secret = 'xbm_' + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  const machine: Machine = { id: crypto.randomUUID(), name: name.trim(), created_at: now, last_seen_at: null, paused: 0, revoked_at: null };
+  const machine: Machine = { id: crypto.randomUUID(), name: name.trim(), created_at: now, last_seen_at: null, paused: 0, revoked_at: null,
+    running_count: 0, capacity: 1 };
   const created = await stores.machines.create({ ...machine, user_id: userId, key_hash: await hashApiKey(secret) });
   if (!created) throw new RequestFailure('この名前は使われています。別の名前を付けてください。', 400);
   return { machine, secret };
@@ -72,19 +73,33 @@ async function usableMachine(stores: Stores, userId: string, id: string) {
   if (machine.revoked_at !== null || machine.paused) throw new RequestFailure('このパソコンは止めているか、外されています。', 400);
   return machine;
 }
+/** 「どれでも」の依頼の仮の行き先。止めていないパソコンのうち、最後に見に来たのが新しい物（無ければ足した順の最初）。 */
+async function provisionalMachine(stores: Stores, userId: string) {
+  const usable = (await stores.machines.listActive(userId)).filter((m) => !m.paused)
+    .sort((a, b) => (b.last_seen_at ?? '').localeCompare(a.last_seen_at ?? ''));
+  if (!usable[0]) throw new RequestFailure('動かせるパソコンがありません。パソコンを足すか、止めているパソコンを再開してください。', 400);
+  return usable[0];
+}
+/** 知らせ箱の stale の文（before + パソコン名 + after）。300 字に収まる。 */
+export const staleEventText = {
+  before: 'パソコン「',
+  after: `」から ${requestLeaseMinutes} 分以上知らせがありません（止まった・眠っている・落ちたかもしれません）。自動で回し直してはいません。パソコンを確かめ、回し直すなら新しい依頼として出してください。`,
+};
 // 依頼できるのは、自分の個人のゴールと、書ける人以上のグループのゴール。使えるのは自分のパソコンだけ。
 // 依頼と結果は頼んだ本人にだけ見える（依頼のコメントはゴールのコメントなので、グループならメンバー全員に見える）。
 // scope は窓口の範囲。null は個人のゴールだけ（/api/goals/:id/…）、文字列はそのグループのゴールだけ、省略は両方（MCP）。
-export async function createClaudeRequest(stores: Stores, user: PublicUser, goalId: string, machineId: string, text: string, model: RequestModel, requestedBy: string, now: string, source: string | null, scope?: string | null, effort: RequestEffort | null = null) {
+// machineId が null なら「どのパソコンでもよい」（空いたパソコンが取る）。行き先の欄には、今使えるパソコンの 1 つを仮に入れる。
+export async function createClaudeRequest(stores: Stores, user: PublicUser, goalId: string, machineId: string | null, text: string, model: RequestModel, requestedBy: string, now: string, source: string | null, scope?: string | null, effort: RequestEffort | null = null) {
   const access = await findGoalAccess(stores, user.id, goalId);
   if (!access || (scope === null && access.kind !== 'personal')
     || (typeof scope === 'string' && (access.kind !== 'team' || access.membership.team_id !== scope))) throw missing();
   if (!canWrite(access)) throw new RequestFailure(viewerOnlyMessage, 403);
-  const machine = await usableMachine(stores, user.id, machineId);
-  const request: ClaudeRequest = { id: crypto.randomUUID(), user_id: user.id, goal_id: goalId, machine_id: machine.id,
+  const machine = machineId === null ? await provisionalMachine(stores, user.id) : await usableMachine(stores, user.id, machineId);
+  const target = machineId === null ? 'any' : 'machine';
+  const request: ClaudeRequest = { id: crypto.randomUUID(), user_id: user.id, goal_id: goalId, machine_id: machine.id, target, lease_until: null, stale_notified_at: null,
     text, model, effort, requested_by: requestedBy, status: 'queued', pending_text: null, claude_session_id: null, result: null, error: null,
     created_at: now, updated_at: now, started_at: null, finished_at: null };
-  const comment = requestComment(user, goalId, `依頼（${requestedBy} → ${machine.name}・${requestModelLabels[model]}${effort ? `・effort ${effort}` : ''}）: ${text || defaultRequestText}`, now, source);
+  const comment = requestComment(user, goalId, `依頼（${requestedBy} → ${target === 'any' ? anyMachineLabel : machine.name}・${requestModelLabels[model]}${effort ? `・effort ${effort}` : ''}）: ${text || defaultRequestText}`, now, source);
   if (!await stores.claudeRequests.create(request, comment)) throw new RequestFailure('依頼を作れませんでした。ゴールとパソコンを確認してください。', 400);
   return request;
 }

@@ -107,12 +107,18 @@ export interface LineNotificationStore {
 }
 
 export interface MachineRecord extends Machine { user_id: string; key_hash: string }
+/**
+ * 受け取り役が取り出し・「生きている」知らせのたびに送る、今動かしている件数と同時に動かす上限（段 2）。
+ * null は送ってこない古い受け取り役（件数・上限を書き換えず、先取りの期限も付けない＝今までどおり）。
+ */
+export type MachineLoad = { running: number; capacity: number } | null;
 export interface MachineStore {
   listActive(userId: string): Promise<Machine[]>;
   find(userId: string, id: string): Promise<MachineRecord | null>;
   findActiveByHash(hash: string): Promise<MachineRecord | null>;
   create(machine: MachineRecord): Promise<boolean>;
-  touch(id: string, now: string): Promise<void>;
+  /** 最後に見に来た時刻を書く。load があれば今動かしている件数と上限も書く。 */
+  touch(id: string, now: string, load?: MachineLoad): Promise<void>;
   pause(userId: string, id: string, paused: 0 | 1): Promise<boolean>;
   revoke(userId: string, id: string, now: string): Promise<boolean>;
 }
@@ -127,7 +133,14 @@ export interface ClaudeRequestStore {
   create(request: ClaudeRequest, comment: GoalComment): Promise<boolean>;
   reply(userId: string, id: string, text: string, comment: GoalComment): Promise<boolean>;
   cancel(userId: string, id: string, now: string): Promise<boolean>;
-  claim(machine: MachineRecord, now: string): Promise<ClaudeRequest | null>;
+  /**
+   * 待ちの依頼を 1 件、条件付きの 1 文で取り出す（2 台で同じ依頼を取らない）。名指しの依頼を先に、次に「どれでも」の依頼。
+   * 「どれでも」の依頼は、自分が 1 件以上動かしていて、ほかに空いているパソコン（止めていない・3 分以内に見に来た・動かしている件数 0）が
+   * あるときは取らない（空いている方に譲る）。取り出したら行き先を自分に固定し、load があれば先取りの期限を付け、件数を 1 足す。
+   */
+  claim(machine: MachineRecord, now: string, load?: MachineLoad): Promise<ClaudeRequest | null>;
+  /** そのパソコンが動かしている依頼（ids）の先取りの期限を延ばし、stale の印を外す。延ばした件数を返す。 */
+  heartbeat(machine: MachineRecord, ids: string[], now: string): Promise<number>;
   /** 結果と同じ書き込みで、知らせ箱にも 1 件（kind は data.status、本文は summary）入れる。結果を保存できたときだけ入る。 */
   finish(machine: MachineRecord, id: string, data: FinishRequest, comment: GoalComment, summary: string): Promise<boolean>;
 }
@@ -147,6 +160,12 @@ export interface RequestEventStore {
   list(userId: string, query: RequestEventQuery): Promise<RequestEventPage>;
   /** up_to_seq 以下の、まだ読んでいない自分の知らせに読んだ印を付け、付けた件数を返す。 */
   markRead(userId: string, upToSeq: number, now: string): Promise<number>;
+  /**
+   * 動いている依頼のうち、先取りの期限が過ぎてまだ知らせていない物を、知らせ箱に stale として 1 件ずつ入れる（同じ書き込みで印を付ける）。
+   * 状態は変えない（パソコンが眠っていただけで、あとで結果が届くことがあるため）。入れた件数を返す。
+   * 知らせの文は「before + パソコン名 + after」。
+   */
+  notifyStale(userId: string, now: string, text: { before: string; after: string }): Promise<number>;
 }
 
 export interface ApiKeyRecord extends ApiKey {

@@ -71,10 +71,10 @@ describe.each(['memory', 'D1 SQL'] as const)('AI の口 (%s)', (kind) => {
     const created: CreatedMachine = await value('register_machine', { name: '  自分のPC 😀  ' });
     expect(/^xbm_[A-Za-z0-9_-]{43}$/.test(created.secret)).toBe(true);
     expect(created.machine).toEqual({ id: expect.any(String), name: '自分のPC 😀', created_at: now.toISOString(),
-      last_seen_at: null, paused: 0, revoked_at: null });
+      last_seen_at: null, paused: 0, revoked_at: null, running_count: 0, capacity: 1 });
     expect(save).toHaveBeenCalledTimes(1);
     const stored = save.mock.calls[0]![0];
-    expect(Object.keys(stored).sort()).toEqual(['id', 'user_id', 'name', 'key_hash', 'created_at', 'last_seen_at', 'paused', 'revoked_at'].sort());
+    expect(Object.keys(stored).sort()).toEqual(['id', 'user_id', 'name', 'key_hash', 'created_at', 'last_seen_at', 'paused', 'revoked_at', 'running_count', 'capacity'].sort());
     expect(stored.user_id).toBe('owner');
     expect(/^[a-f0-9]{64}$/.test(stored.key_hash)).toBe(true);
     expect(stored.key_hash === await hashApiKey(created.secret)).toBe(true);

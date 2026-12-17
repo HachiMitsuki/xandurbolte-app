@@ -13,7 +13,7 @@ import { isObject, readGoalPatch, validDate, validText } from './goal-validation
 import { hashApiKey } from './keys';
 import { freeGoalLimit, freeTeamLimit, goalLimitMessage, isSignupOpen, isTrusted, teamLimitMessage } from './access';
 import { createClaudeRequest, RequestFailure, requestEffortInvalidMessage, requestModelRequiredMessage } from './claude-service';
-import { isRequestEffort, isRequestModel } from '../shared/claude-requests';
+import { anyMachineValue, isRequestEffort, isRequestModel } from '../shared/claude-requests';
 
 export const INVITATION_DAYS = 7;
 const rank: Record<TeamRole, number> = { viewer: 1, editor: 2, admin: 3 };
@@ -468,7 +468,8 @@ export function createTeamRoutes(now: () => Date) {
     if (data.effort !== undefined && data.effort !== null && !isRequestEffort(data.effort)) return c.json({ error: requestEffortInvalidMessage }, 400);
     try {
       // このグループのゴールだけ（別のグループ・個人のゴールは見つからない扱い）。
-      const request = await createClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('goalId'), data.machine_id, data.text, data.model, '本人',
+      // machine_id が 'any' なら「どのパソコンでもよい」（パソコンの ID は UUID なので重ならない）。
+      const request = await createClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('goalId'), data.machine_id === anyMachineValue ? null : data.machine_id, data.text, data.model, '本人',
         now().toISOString(), null, result.ok.team_id, isRequestEffort(data.effort) ? data.effort : null);
       return c.json({ request }, 201);
     } catch (cause) {
