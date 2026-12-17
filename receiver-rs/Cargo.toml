@@ -1,0 +1,37 @@
+[package]
+name = "xandurbolte-receiver-rs"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Xandurbolte receiver (Rust port of receiver/xandurbolte-receiver.ps1)"
+
+[[bin]]
+name = "xandurbolte-receiver-rs"
+path = "src/main.rs"
+
+# Only crates already in the local cargo cache are used, so `cargo build --offline` works.
+# HTTPS goes through the WinHTTP built into Windows (no TLS crate).
+[dependencies]
+serde_json = "=1.0.154"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "=0.61.2"
+features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Networking_WinHttp",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

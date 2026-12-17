@@ -149,12 +149,17 @@ pub fn is_local_page(url: &Url) -> bool {
 
 /// アプリの中に入っているページの住所（Windows は `http://tauri.localhost/`）。
 pub fn local_page_url() -> Url {
+    local_page("index.html")
+}
+
+/// アプリの中に入っているページ（`desktop/dist/` の中の名前）の住所。
+pub fn local_page(name: &str) -> Url {
     let text = if cfg!(windows) {
-        "http://tauri.localhost/index.html"
+        format!("http://tauri.localhost/{name}")
     } else {
-        "tauri://localhost/index.html"
+        format!("tauri://localhost/{name}")
     };
-    Url::parse(text).expect("固定の住所なので必ず読める")
+    Url::parse(&text).expect("固定の住所なので必ず読める")
 }
 
 fn config_path(app: &AppHandle) -> tauri::Result<std::path::PathBuf> {
@@ -260,7 +265,7 @@ fn judge_probe(status: u16, is_json: bool, body: &[u8]) -> Result<(), ProbeError
 }
 
 /// つなぐ先の窓（main）を、その住所へ移す。
-fn navigate_main(app: &AppHandle, url: &Url) -> Result<(), String> {
+pub fn navigate_main(app: &AppHandle, url: &Url) -> Result<(), String> {
     let window = app
         .get_webview_window(MAIN_WINDOW)
         .ok_or_else(|| "窓が見つかりませんでした。".to_string())?;

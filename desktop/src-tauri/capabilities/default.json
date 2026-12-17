@@ -1,13 +1,18 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "手元の main ウィンドウの、アプリの中のページ（local）だけに基本機能と住所の保存を許可します。サーバーのページ（遠隔）には権限を付与しません。更新・案内の窓の権限も付けません（Rust の側だけで使います）。",
+  "description": "手元の main ウィンドウの、アプリの中のページ（local）だけに基本機能と住所の保存と「このパソコンで受け取る」の命令を許可します。サーバーのページ（遠隔）には権限を付与しません。更新・案内の窓の権限も付けません（Rust の側だけで使います）。",
   "local": true,
   "windows": ["main"],
   "permissions": [
     "core:default",
     "allow-get-server-url",
     "allow-save-server-url",
-    "allow-return-to-server"
+    "allow-return-to-server",
+    "allow-connect-status",
+    "allow-connect-run",
+    "allow-connect-install-claude",
+    "allow-connect-login",
+    "allow-connect-clear"
   ]
 }

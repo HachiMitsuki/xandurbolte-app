@@ -1,0 +1,9 @@
+{
+  "version": "0.1.0",
+  "files": {
+    "windows-x64": {
+      "file": "xandurbolte-receiver-x64.exe",
+      "sha256": "5c4e434f648f9fcf7737c29289d3fe467ebe52df099ce271a1f243bcdf7be415"
+    }
+  }
+}

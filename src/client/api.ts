@@ -2,6 +2,8 @@ import type { AuthConfig, AuthResponse } from '../shared/auth';
 import { normalizeAuthConfig, restrictedConfig } from './signup-view';
 import type { Goal, GoalSummary, GoalPatch, GoalComment } from '../shared/goals';
 import type { TodayTodo } from '../shared/today';
+import type { ConnectStatus } from '../shared/connect-goal';
+import type { ReceiverManifest } from '../shared/connect-instructions';
 import type { ApiKey, CreatedApiKey } from '../shared/keys';
 import type { Machine, CreatedMachine, ClaudeRequest, ClaudeRequestView, RequestEffort, RequestModel } from '../shared/claude-requests';
 import type { CreatedTeamInvitation, InvitationPeek, InvitationRole, TeamComment, TeamGoal, TeamGoalPatch, TeamInvitation, TeamListItem, TeamMember, TeamRole,
@@ -49,6 +51,24 @@ export const claudeApi = {
   create: (goalId: string, machine_id: string, text: string, model: RequestModel, teamId?: string | null, effort?: RequestEffort | null) => goalRequest<{ request: ClaudeRequest }>(requestsPath(goalId, teamId), 'POST', effort ? { machine_id, text, model, effort } : { machine_id, text, model }),
   reply: (id: string, text: string) => goalRequest<{ request: ClaudeRequest }>(`claude-requests/${encodeURIComponent(id)}/reply`, 'POST', { text }),
   cancel: (id: string) => goalRequest<void>(`claude-requests/${encodeURIComponent(id)}/cancel`, 'POST', {}),
+};
+export const connectApi = {
+  /** 「PCとつなぐ」ゴールを用意する（何度呼んでも同じ結果）。recreate は AI の口の画面のボタン。 */
+  offer: (recreate = false) => goalRequest<{ goal_id: string | null; created: boolean }>('connect-goal', 'POST', recreate ? { recreate: true } : {}),
+  status: () => goalRequest<ConnectStatus>('connect-goal/status'),
+  retest: () => goalRequest<{ test: { id: string; status: string; error: string | null } }>('connect-goal/retest', 'POST', {}),
+  /** つなぐ鍵（xbc_）を作る。作ったときだけ返る。前の鍵は使えなくなる。 */
+  issueCode: (goal_id: string) => goalRequest<{ code: string; expires_at: string }>('machine-connect-codes', 'POST', { goal_id }),
+  /** 受け取り役の配布の目録。まだ無ければ null（404）。 */
+  async receiver(): Promise<ReceiverManifest | null> {
+    let response: Response;
+    try { response = await fetch('/downloads/receiver.json', { cache: 'no-store', credentials: 'same-origin' }); }
+    catch { throw new ApiError('通信できませんでした。接続を確認して、もう一度お試しください。', 0); }
+    if (response.status === 404) return null;
+    const data = await response.json().catch(() => null) as ReceiverManifest | null;
+    if (!response.ok || !data || typeof data.version !== 'string' || typeof data.files !== 'object' || !data.files) return null;
+    return data;
+  },
 };
 export const keyApi = {
   list: () => goalRequest<{ keys: ApiKey[] }>('keys'),
@@ -158,5 +178,8 @@ export async function authRequest(action: 'me' | 'login' | 'register' | 'logout'
   }
   // trusted が無い（古いサーバー）ときは true＝今までどおり全員が持ち主向けの機能を使える。
   const trusted = 'trusted' in data.user ? data.user.trusted !== false : true;
-  return { user: { id: data.user.id, email: data.user.email, trusted } };
+  // 「PCとつなぐ」の印が無い（古いサーバー）ときは、用意済みとみなして呼ばない。
+  const connect_goal_id = 'connect_goal_id' in data.user && typeof data.user.connect_goal_id === 'string' ? data.user.connect_goal_id : null;
+  const connect_goal_offered = 'connect_goal_offered' in data.user ? data.user.connect_goal_offered === true : true;
+  return { user: { id: data.user.id, email: data.user.email, trusted, connect_goal_id, connect_goal_offered } };
 }

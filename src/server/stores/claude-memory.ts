@@ -1,6 +1,6 @@
 import { accountRunningCap, anyMachineLabel, freeMachineWindowMinutes, legacyRunningMinutes, overviewRequestsMax, requestLeaseMinutes, type ClaudeRequest, type RequestEvent } from '../../shared/claude-requests';
 import type { GoalComment } from '../../shared/goals';
-import type { MachineRecord, Stores } from './types';
+import type { MachineConnectCodeRecord, MachineRecord, Stores } from './types';
 import { memoryGoalAccessible, type MemoryGoalState } from './goals-memory';
 import { requestEventPage } from './request-events';
 import { addMinutes, finishEventKind, heartbeatIdsMax } from './claude-d1';
@@ -10,11 +10,13 @@ type MemoryRequestEvent = Omit<RequestEvent, 'goal_title' | 'machine_name'> & { 
 export function publicMachine({ user_id: _user, key_hash: _hash, ...machine }: MachineRecord) { return machine; }
 
 /** 依頼の対象は、頼んだ本人の個人のゴールか、本人がメンバーのグループのゴール（D1版と同じ決まり）。 */
-export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, state: MemoryGoalState): Pick<Stores, 'machines' | 'claudeRequests' | 'requestEvents'> {
+export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, state: MemoryGoalState): Pick<Stores, 'machines' | 'machineConnectCodes' | 'claudeRequests' | 'requestEvents'> {
   const machines = new Map<string, MachineRecord>();
   const requests = new Map<string, ClaudeRequest>();
   const events: MemoryRequestEvent[] = [];
   let lastEventSeq = 0;
+  type CodeState = MachineConnectCodeRecord & { used_at: string | null; machine_id: string | null; announced_at: string | null; revoked_at: string | null; test_request_id: string | null };
+  const codes = new Map<string, CodeState>();
   const copy = <T>(value: T | undefined): T | null => value ? { ...value } : null;
   const available = (userId: string, id: string) => {
     const machine = machines.get(id);
@@ -32,6 +34,45 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
     if (goal && goal.team_id !== null && comment.ai_name !== null) Object.assign(goal, { last_ai_at: comment.created_at, last_ai_name: comment.ai_name });
   };
   return {
+    machineConnectCodes: {
+      async issue(code, now) {
+        for (const c of codes.values()) if (c.user_id === code.user_id && c.used_at === null && c.revoked_at === null && c.expires_at > now) c.revoked_at = now;
+        if ([...codes.values()].some((c) => c.token_hash === code.token_hash)) throw new Error('Duplicate code');
+        codes.set(code.id, { ...code, used_at: null, machine_id: null, announced_at: null, revoked_at: null, test_request_id: null });
+      },
+      // 確かめから追加まで await をはさまない（同時の引き換えでも 1 回だけ。D1 版の 1 回の batch と同じ）。
+      async redeem(tokenHash, machine, now) {
+        const code = [...codes.values()].find((c) => c.token_hash === tokenHash);
+        if (!code || code.used_at !== null || code.revoked_at !== null || !(code.expires_at > now)) return 'invalid';
+        if ([...machines.values()].some((m) => m.user_id === code.user_id && m.name === machine.name)) return 'duplicate';
+        if (machines.has(machine.id) || [...machines.values()].some((m) => m.key_hash === machine.key_hash)) throw new Error('Duplicate machine');
+        machines.set(machine.id, { ...machine, user_id: code.user_id });
+        code.used_at = now; code.machine_id = machine.id;
+        return 'created';
+      },
+      async takeAnnouncement(machineId, now) {
+        const code = [...codes.values()].find((c) => c.machine_id === machineId && c.goal_id !== null && c.announced_at === null);
+        if (!code) return null;
+        code.announced_at = now;
+        return { goal_id: code.goal_id!, code_id: code.id };
+      },
+      async setTestRequest(codeId, requestId) { const code = codes.get(codeId); if (code) code.test_request_id = requestId; },
+      async findByTestRequest(requestId) {
+        const code = [...codes.values()].find((c) => c.test_request_id === requestId && c.goal_id !== null);
+        return code ? { user_id: code.user_id, goal_id: code.goal_id! } : null;
+      },
+      async statusForGoal(userId, goalId, now) {
+        const mine = [...codes.values()].filter((c) => c.user_id === userId && c.goal_id === goalId);
+        const code = mine.filter((c) => c.used_at === null && c.revoked_at === null && c.expires_at > now)
+          .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))[0];
+        const used = mine.filter((c) => c.used_at !== null && c.machine_id !== null && machines.has(c.machine_id))
+          .sort((a, b) => b.used_at!.localeCompare(a.used_at!) || b.id.localeCompare(a.id))[0];
+        const machine = used ? machines.get(used.machine_id!)! : null;
+        const live = used && machine && machine.revoked_at === null ? used : null;
+        return { code_expires_at: code?.expires_at ?? null, code_id: live?.id ?? null, test_request_id: live?.test_request_id ?? null,
+          machine: live && machine ? { id: machine.id, name: machine.name, last_seen_at: machine.last_seen_at, added_at: live.used_at!, paused: machine.paused } : null };
+      },
+    },
     machines: {
       async listActive(userId) { return [...machines.values()].filter((m) => m.user_id === userId && m.revoked_at === null)
         .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)).map(publicMachine); },

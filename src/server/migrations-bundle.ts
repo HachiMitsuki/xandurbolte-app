@@ -63,5 +63,13 @@ export const bundledMigrations: readonly { name: string; sql: string }[] = [
   {
     "name": "0017_check_command.sql",
     "sql": "-- 完成の確かめコマンド（タスクを速く回す仕組みの段 4）。依頼に 1 行の確かめコマンドを書けるようにし、\n-- 受け取り役が動かした結果（合格・不合格・出力の最後・動かした回数）を結果と同じ書き込みで残す。\n-- 足すだけの更新で、今ある依頼は確かめなし（NULL・0）になる。コマンドの中身の決まり（先頭の語など）はアプリが確かめる。\nALTER TABLE claude_requests ADD COLUMN check_command TEXT CHECK (check_command IS NULL OR length(check_command) BETWEEN 1 AND 500);\nALTER TABLE claude_requests ADD COLUMN check_status TEXT CHECK (check_status IS NULL OR check_status IN ('passed', 'failed'));\nALTER TABLE claude_requests ADD COLUMN check_output TEXT CHECK (check_output IS NULL OR length(check_output) <= 4000);\nALTER TABLE claude_requests ADD COLUMN check_attempts INTEGER NOT NULL DEFAULT 0 CHECK (check_attempts BETWEEN 0 AND 9);\n"
+  },
+  {
+    "name": "0018_machine_connect_codes.sql",
+    "sql": "-- パソコンをつなぐ鍵（xbc_）。短い時間だけ・1 回だけ使える。足すだけで、既存の表と行は変えない。\n-- 鍵の元の文字列は保存せず、SHA-256 の 16 進だけを持つ。\nCREATE TABLE machine_connect_codes (\n  id TEXT PRIMARY KEY,\n  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n  token_hash TEXT NOT NULL UNIQUE CHECK (length(token_hash) = 64 AND token_hash NOT GLOB '*[^0-9a-f]*'),\n  goal_id TEXT REFERENCES goals(id) ON DELETE SET NULL,\n  created_at TEXT NOT NULL,\n  expires_at TEXT NOT NULL,\n  used_at TEXT,\n  machine_id TEXT REFERENCES machines(id) ON DELETE SET NULL,\n  announced_at TEXT,\n  revoked_at TEXT\n);\nCREATE INDEX idx_machine_connect_codes_user ON machine_connect_codes(user_id);\nCREATE INDEX idx_machine_connect_codes_machine ON machine_connect_codes(machine_id);\n"
+  },
+  {
+    "name": "0019_connect_goal.sql",
+    "sql": "-- 「PCとつなぐ」ゴール。足すだけで、既存の表と行は変えない。\n-- users: その人の「PCとつなぐ」ゴールの ID と、用意した時刻（空ならまだ用意していない）。\nALTER TABLE users ADD COLUMN connect_goal_id TEXT;\nALTER TABLE users ADD COLUMN connect_goal_offered_at TEXT;\n-- machine_connect_codes: つながったあとに作るテストの依頼の ID（依頼が終わったときに引くので索引を張る）。\nALTER TABLE machine_connect_codes ADD COLUMN test_request_id TEXT;\nCREATE INDEX idx_machine_connect_codes_test ON machine_connect_codes(test_request_id);\n"
   }
 ];

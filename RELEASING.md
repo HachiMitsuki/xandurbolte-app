@@ -123,6 +123,7 @@
 | ファイル | 理由・除外を外す条件 |
 | --- | --- |
 | `public/downloads/Xandurbolte_x64-setup.exe`（`latest.json` が同じ所に無いとき） | `latest.json` が無い＝パソコン版 0.2.0 の出し方をまだしていない。この場合の installer は 0.1.1 以前で、持ち主のサーバーの住所が入っているため。`release-desktop.ps1` で 0.2.0 以降を作ったら、この除外は働かない |
+| `docs/2026-12-17_タスクを速く回す仕組みの設計.md` | 持ち主の PC 名と作業場の場所が入った、持ち主の環境向けの設計メモのため（2026-12-17 の 1.9.0 から除外）。中身を一般の形に書き直したら除外を外す |
 | `wrangler.toml` | 持ち主の D1 の番号と設定が入っているため。Cloudflare はこのファイルを設定の正本にするので、写した人の画面の設定が効かなくなる。写した人は [SETUP.md](SETUP.md) のとおり画面でつなぐ。新しいつなぎ先などの設定を足す版は「大」の版にし、`CHANGELOG.md` に相手の手作業を書く |
 
 除外するのは公開用へ展開したコピーだけ。開発用のファイルは残す。
@@ -161,8 +162,29 @@ wrangler と同じ `d1_migrations` にファイル名で記録するため、手
 
 1. `tauri.conf.json` の `version` を上げ、`CHANGELOG.md` に書く
 2. `pwsh -File desktop/scripts/release-desktop.ps1 -Notes "変わったこと（1 行）"`（パスワードを聞かれる。組み立て・署名・私的な文字列の検索・`public/downloads/` の 3 ファイルの更新までを行う。検索で 1 件でも見つかれば何もコピーせず止まる）
+   - 受け取り役（`receiver-rs`）も、台本が自動で一緒に組み立てて、パソコン版に同梱する（`desktop/src-tauri/binaries/` に写す・コミットしない）。「このパソコンで受け取る」ボタンが動かすため。同梱する受け取り役は、`--setup` が入った版であること
 3. `public/downloads/` の 3 ファイル（`Xandurbolte_x64-setup.exe`・`.exe.sig`・`latest.json`）をコミットする（開発用の `main`）
 4. 上の「出し方」のとおり、ウェブの版を出す。インストーラーは公開用にも入る（`latest.json` の住所は相対で、サーバーが自分の住所に書き換えて返す）
 5. 入れている人は、次に起動したとき（約 20 秒後）か、6 時間ごとの確かめで、自動で新しくなる。すぐ入れたいときはトレイの「更新を確かめる」
 
 **パソコン版 0.1.1 を入れている人は、更新の仕組みを持っていないので、0.2.0 を 1 回だけ手で入れ直す。** 最初の 1 回だけ、つなぐサーバーの住所を入れる。
+
+## 受け取り役（`receiver-rs`）を配る
+
+はじめての人の AI が、サーバーの `/downloads/` から受け取り役を落として `--setup` で 1 回動かす。落とす物は 3 つ（`public/downloads/` に置いて git に入れる。パソコン版と同じ形）。
+
+- `xandurbolte-receiver-x64.exe` … Windows 用
+- `xandurbolte-receiver-macos` … Mac 用（Apple Silicon と Intel の両方入り）
+- `receiver.json` … 版と SHA-256（指紋）の表。指示文の指紋はここと合わせる
+
+**3 つともログインなしで落とせる。** 中身はつなぎ先も鍵も入っていない殻で、指示文を受け取った AI がログインのクッキー無しで `curl` するため。
+
+### 出し方
+
+1. Windows 用: `pwsh -File scripts/release-receiver.ps1`。組み立て（この PC の名前を中に入れない設定）・私的な文字列の検索・`public/downloads/` への配置・`receiver.json` の更新までを行う。`-DryRun` を付けると、組み立てと検査だけで何も写さない。
+2. Mac 用: 公開用リポジトリの GitHub の組み立て（`.github/workflows/receiver-macos.yml`）が作る。なぜ: Mac 用は Mac の上でしか組み立てられず、公開用の GitHub の Mac の組み立て機なら（公開のリポジトリは）無料で使えるため。
+3. 受け取り役を変えた版は、公開用の `next` に **2 回**出す。
+   1. 1 回目はコードだけ。
+   2. GitHub の組み立てが終わったら、`gh run download <run-id> -R HachiMitsuki/xandurbolte-app -n receiver-macos -D <フォルダ>` で受け取り、`pwsh -File scripts/release-receiver.ps1 -MacArtifactDir <フォルダ>` で置く（SHA-256 と、Mac の実行ファイルの印を確かめてから写す）。`public/downloads/` をコミットして 2 回目に出す。
+   3. `release` を早送りするのは 2 回目のあと。ほかの人には、Mac 版が入った物だけが届く。
+4. `-MacArtifactDir` を付けないときは、今ある Mac 用と `receiver.json` の Mac の行をそのまま残す。

@@ -12,8 +12,42 @@ const PUBLIC_DOWNLOADS = new Set([
   '/downloads/latest.json',
   '/downloads/Xandurbolte_x64-setup.exe',
   '/downloads/Xandurbolte_x64-setup.exe.sig',
+  // 受け取り役（receiver-rs）の配布。はじめての人の AI が、ログインのクッキー無しで curl で落とす。
+  // 中身はつなぎ先も鍵も入っていない殻と、その指紋の表だけなので、ログインなしで渡してよい。
+  '/downloads/receiver.json',
+  '/downloads/xandurbolte-receiver-x64.exe',
+  '/downloads/xandurbolte-receiver-macos',
 ]);
 const MANIFEST_PATH = '/downloads/latest.json';
+const RECEIVER_MANIFEST_PATH = '/downloads/receiver.json';
+const RECEIVER_TARGETS = new Set(['windows-x64', 'macos-universal']);
+
+/** ファイルごとの Content-Disposition のファイル名（パソコン版のインストーラーの名前は今のまま）。 */
+function attachmentName(pathname: string): string | null {
+  if (pathname === '/downloads/xandurbolte-receiver-x64.exe') return 'xandurbolte-receiver-x64.exe';
+  if (pathname === '/downloads/xandurbolte-receiver-macos') return 'xandurbolte-receiver-macos';
+  if (/\.exe$/i.test(pathname)) return 'Xandurbolte_x64-setup.exe';
+  return null;
+}
+
+/**
+ * 受け取り役の指紋の表（receiver.json）の形を確かめる。ほかの形は null（404）。
+ * 中はファイル名（/ \ .. を含まない）と指紋だけで、住所は書き換えない（指示文を作る画面が自分の住所を付ける）。
+ */
+async function readReceiverManifest(source: Response): Promise<Record<string, unknown> | null> {
+  let manifest: unknown;
+  try { manifest = await source.json(); } catch { return null; }
+  if (!isRecord(manifest) || typeof manifest.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(manifest.version)) return null;
+  if (!isRecord(manifest.files)) return null;
+  const entries = Object.entries(manifest.files);
+  if (entries.length === 0) return null;
+  for (const [target, entry] of entries) {
+    if (!RECEIVER_TARGETS.has(target) || !isRecord(entry)) return null;
+    if (typeof entry.file !== 'string' || !/^[^/\\]+$/.test(entry.file) || entry.file.includes('..')) return null;
+    if (typeof entry.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(entry.sha256)) return null;
+  }
+  return manifest;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -105,12 +139,27 @@ export async function handleDownload(
       },
     });
   }
+  if (pathname === RECEIVER_MANIFEST_PATH) {
+    if (response.status !== 200) return errorResponse(404, 'そのファイルはありません。');
+    const receiverManifest = await readReceiverManifest(response);
+    if (!receiverManifest) return errorResponse(404, 'そのファイルはありません。');
+    return new Response(request.method === 'HEAD' ? null : JSON.stringify(receiverManifest), {
+      status: 200,
+      headers: {
+        ...securityHeaders,
+        'Cache-Control': 'no-store',
+        'Content-Type': 'application/json; charset=UTF-8',
+      },
+    });
+  }
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(securityHeaders)) headers.set(name, value);
   // ログインなしで渡すファイルは、共有の置き場に残らないよう毎回確かめさせる（古い版が混ざると署名の確かめに失敗する）。
   if (isPublic) headers.set('Cache-Control', 'public, no-cache');
-  if (/\.exe$/i.test(pathname)) {
-    headers.set('Content-Disposition', 'attachment; filename="Xandurbolte_x64-setup.exe"');
+  const downloadName = attachmentName(pathname);
+  if (downloadName) {
+    headers.set('Content-Disposition', `attachment; filename="${downloadName}"`);
+    if (!/\.exe$/i.test(pathname)) headers.set('Content-Type', 'application/octet-stream');
   }
   return new Response(request.method === 'HEAD' ? null : response.body, {
     status: response.status, statusText: response.statusText, headers,

@@ -18,3 +18,8 @@ desktop/dist/*
 !desktop/dist/index.html
 !desktop/dist/setup.css
 !desktop/dist/setup.js
+!desktop/dist/connect.html
+!desktop/dist/connect.js
+
+# 同梱する受け取り役（組み立てのときに release-desktop.ps1 が写す。exe はコミットしない）
+desktop/src-tauri/binaries/

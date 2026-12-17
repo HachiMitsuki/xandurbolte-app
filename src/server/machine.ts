@@ -4,10 +4,32 @@ import type { MachineLoad, MachineRecord } from './stores/types';
 import { hashApiKey } from './keys';
 import { buildRequestPrompt, checkCommentText, readFinish, requestComment, requestEventSummary } from './claude-service';
 import { findGoalAccess } from './goal-access';
+import { logUnexpectedError } from './database-errors';
 import { isObject } from './goal-validation';
 import { heartbeatIdsMax } from './stores/claude-d1';
+import { completeConnectGoalIfTest, createConnectTest } from './connect-goal';
+import type { Stores } from './stores/types';
 
 type MachineEnv = AppEnv & { Variables: AppEnv['Variables'] & { machine: MachineRecord } };
+/**
+ * つなぐ鍵（xbc_）にゴールがあれば、そのパソコンが初めて来たときに 1 回だけ「つながりました」と書く。
+ * 鍵の確かめで読んだ行は touch の前の物なので、last_seen_at が空なら初めて来たとき（受け取り役は 1 分ごとに来るので、
+ * 2 回目からは表を読まない）。claim と heartbeat のどちらが先に来ても書けるよう、両方で touch の前に呼ぶ。失敗しても受け取りは続ける。
+ */
+async function announceFirstVisit(stores: Stores, machine: MachineRecord, timestamp: string) {
+  if (machine.last_seen_at !== null) return;
+  try {
+    const taken = await stores.machineConnectCodes.takeAnnouncement(machine.id, timestamp);
+    const user = taken ? await stores.users.findById(machine.user_id) : null;
+    if (taken && user && (await findGoalAccess(stores, machine.user_id, taken.goal_id))?.kind === 'personal') {
+      await stores.goalComments.create(requestComment(user, taken.goal_id,
+        `つながりました（${machine.name}）。このパソコンで「Claude に頼む」の依頼を受け取れます。`, timestamp, `Claude（${machine.name}）`));
+      // 続けて、このパソコンあてのテストの依頼を 1 件作る（終わるとゴールが自動で完了する）。失敗しても受け取りは続ける。
+      try { await createConnectTest(stores, user, taken.goal_id, machine.id, taken.code_id, timestamp); }
+      catch (error) { logUnexpectedError(error); }
+    }
+  } catch (error) { logUnexpectedError(error); }
+}
 /**
  * 受け取り役が送る件数と上限。running（0〜99 の整数）が無ければ古い受け取り役として null。
  * capacity（1〜3 の整数）が無いか範囲の外なら 1。
@@ -26,10 +48,17 @@ export function createMachineRoutes(now: () => Date) {
     c.set('machine', machine);
     await next();
   });
+  // 自分を外す（受け取り役の --uninstall・入れ直しの巻き戻し）。体は読まない。外したあとはこの鍵で claim などが 401。
+  app.post('/unregister', async (c) => {
+    const machine = c.get('machine');
+    await c.get('stores').machines.revoke(machine.user_id, machine.id, now().toISOString());
+    return c.body(null, 204);
+  });
   app.post('/claim', async (c) => {
     const stores = c.get('stores'), machine = c.get('machine'), timestamp = now().toISOString();
     // 新しい受け取り役は今動かしている件数と上限を送る。古い受け取り役は空の体（{}）なので null（今までどおり）。
     const load = readLoad(await c.req.json().catch(() => null));
+    await announceFirstVisit(stores, machine, timestamp);
     await stores.machines.touch(machine.id, timestamp, load);
     const request = await stores.claudeRequests.claim(machine, timestamp, load);
     if (!request) return c.body(null, 204);
@@ -51,6 +80,7 @@ export function createMachineRoutes(now: () => Date) {
     const ids = isObject(data) && Array.isArray(data.ids) && data.ids.length <= heartbeatIdsMax
       && data.ids.every((id) => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id)) ? data.ids as string[] : null;
     if (!load || !ids) return c.json({ error: 'ids（依頼の ID の並び）・running・capacity を確認してください。' }, 400);
+    await announceFirstVisit(stores, machine, timestamp);
     await stores.machines.touch(machine.id, timestamp, load);
     return c.json({ extended: await stores.claudeRequests.heartbeat(machine, ids, timestamp) });
   });
@@ -68,8 +98,12 @@ export function createMachineRoutes(now: () => Date) {
     const comment = requestComment(user, request.goal_id, checkCommentText(data.check ?? null, request.check_command) + (data.result.trim() || data.error?.trim()
       || (data.status === 'failed' ? '実行に失敗しました。' : '実行が終わりました。')), now().toISOString(), `Claude（${machine.name}）`);
     // 知らせ箱にも同じ書き込みで 1 件入る（受け取り役は今までどおり結果を返すだけ）。
-    return await stores.claudeRequests.finish(machine, id, data, comment, requestEventSummary(data, request.check_command)) ? c.body(null, 204)
-      : c.json({ error: '動いている依頼だけ結果を返せます。' }, 400);
+    if (!await stores.claudeRequests.finish(machine, id, data, comment, requestEventSummary(data, request.check_command))) {
+      return c.json({ error: '動いている依頼だけ結果を返せます。' }, 400);
+    }
+    // 「PCとつなぐ」のテストの依頼が done で終わったら、ゴールを完了にする（done のときだけ引く。失敗しても返事は変えない）。
+    if (data.status === 'done') await completeConnectGoalIfTest(stores, id, now().toISOString());
+    return c.body(null, 204);
   });
   return app;
 }

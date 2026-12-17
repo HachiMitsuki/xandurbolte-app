@@ -1,0 +1,389 @@
+# receiver-rs（受付役の Rust 版）
+
+PC に常駐して 60 秒ごとに Xandurbolte の「Claude への依頼」を取りに行き、Claude Code に渡して結果を返す
+受付役（`receiver/xandurbolte-receiver.ps1`）を、Rust の 1 つの実行ファイルにしたものです。
+
+**自宅PC は 2026-12-12 からこの Rust 版で本番稼働中です**（受け取り・見えない窓・結果を返す・返事の続き、を確かめ済み）。
+事務所PC の本番は、まだ PowerShell 版（PR #50 の版）のままです。
+
+## 元にした版
+
+本番の事務所PC に入っている PowerShell 版は、main ではなく枝 `feat/receiver-in-app` の 049f7f4
+（PR #50・未マージ）です。Rust 版はこの版の動きに合わせました（アプリの中の会話で始める `"in_app": true` を含む）。
+
+## 移したもの・移していないもの
+
+| 動き | Rust 版 |
+|---|---|
+| 60 秒ごとの取り出し（`/api/machine/claim`）・結果の返却（`/finish`）・返せなかった結果の送り直し（`finish.dpapi`） | 移した |
+| 画面なし（`claude -p`）で動かす | 移した |
+| 見えない窓で動かしてアプリの一覧に出す（`"remote_control": true`）・終わった窓を残す（24 時間・5 つまで） | 移した |
+| アプリの中の会話で始める（`"in_app": true`）と、アプリが呼ぶ命令（`--watch-in-app`・`--take-job`・`--take-reply`・`--in-app-ack`） | 移した |
+| 返事待ち（最後の行が【返事待ち】）・返事での続き（`--resume`）・モデルの指定 | 移した |
+| 依頼の effort を `--effort` で、haiku を含むモデルを `--model` で渡す（2026-12-17 に足した・下の節） | 足した（main の PowerShell 版 PR #64 と同じ値の範囲） |
+| 同じ PC で 2 つ動かさない仕組み（mutex）・ログの決まった文・鍵の保存の仕方（DPAPI） | 移した（ファイルは PowerShell 版と相互に読み書きできる） |
+| 画面を操作して送信を押す古い形（`"run_in_desktop": true` の UI Automation） | **移していない**。この設定のときは、PowerShell 版が画面を使えなかったときと同じく画面なしで動かす |
+
+今の版との小さな違い:
+- 会話の ID が空のまま結果を返すとサーバーが断るので、空のときは「なし（null）」で返す（直したもの）。
+- サーバーを待つ時間は「つなぐ・送る・受ける」のそれぞれ 45 秒（今の版は全体で 45 秒）。サーバーが固まったときに
+  1 周が少し長くなるだけで、依頼の扱いは変わらない。
+- 読むだけの点検 `--check` を足した。既定以外の設定フォルダで動かすと、同時に動かさない仕組み（mutex）の名前が別になる（試運転のため）。
+
+## 今の版との数字の比べ（2026-12-11・事務所PC で実測）
+
+| 項目 | 今の版（PowerShell） | Rust 版 |
+|---|---|---|
+| 常駐の本体が使うメモリ（Private） | 146.4 MB | 2.7 MB |
+| 常駐の本体の実メモリ（Working Set） | 79.5 MB | 13.5 MB |
+| 見えない窓 1 つを見守る係（Private） | 約 95 MB（3 つで約 286 MB） | 1.9 MB |
+| アプリが呼ぶ命令（`-TakeJob`）の起動から終わりまで（中央値・5 回） | 484 ms | 10 ms |
+| 1 周の間隔 | 約 60 秒 | 約 60.3 秒（同じ） |
+| 置く物 | pwsh ＋ 77 KB のスクリプト | 486 KB の実行ファイル 1 本 |
+
+測り方: 今の版は動いている本番のプロセスを読むだけで測った（本体は 12-05 から動き続けている物）。Rust 版は試運転用のフォルダで
+常駐の形を約 2 分動かして測った。動かした時間が違うので、本体のメモリは目安。`-TakeJob` は同じ空のフォルダに両方を 6 回ずつ当て、
+1 回目を除いた中央値。
+
+## 確かめたこと（2026-12-11）
+
+- `cargo build --offline --release` が警告なしで通る。`cargo test --offline` が 22 件通る。
+- 鍵の暗号化ファイル（DPAPI）を、今の版が書いた物を Rust 版が読み、Rust 版が書いた物を今の版が読めた
+  （`cargo test --offline interop_with_powershell -- --ignored` を PowerShell と組んで実行・本物の鍵 `key.dpapi` も `--check` で読めた）。
+- アプリが呼ぶ命令（`--take-job` など）の標準出力が、同じ入力で今の版と 1 バイトも違わない。
+- 試運転用の PC として登録した鍵で、本物の依頼 4 件を受けて返せた: 画面なし・その返事の続き（`--resume`）・見えない窓・その返事の続き。
+  ログの文の並びも今の版と同じ。
+
+確かめていないこと: アプリの中の会話で始める形（`"in_app": true`）を本物のアプリの定期タスクと組んで通すこと
+（命令の出力とファイルの受け渡しは上のとおり同じことを確かめた）。長い時間（何日も）動かしたときのメモリの増え方。
+
+## effort とモデルの渡し方（2026-12-17）
+
+- 依頼の `effort` が `low`・`medium`・`high`・`xhigh` のどれかなら `--effort <値>` を付ける。無い・null・知らない値
+  （`max` や大文字など）は付けない＝Claude Code の設定（`modelSettings` のモデル別の既定）のまま。今までと同じ動き。
+- 依頼の `model` が `haiku`・`sonnet`・`opus`・`fable` なら `--model <値>` を付ける（前は haiku を知らない値として外していた）。
+- 画面なし・見えない窓・返事の続き（`--resume`）のどれでも毎回付ける。続きの会話で effort が引き継がれるかは公式に書かれていないため。
+- 起動時の `--effort` は `settings.json` の `modelSettings` より強い（公式 https://code.claude.com/docs/en/model-config.md
+  「Adjust effort level」）。環境変数 `CLAUDE_CODE_EFFORT_LEVEL` と会話の中の `/effort` はさらに強い。
+- アプリの中の会話で始める形（`in_app`）は、アプリの定期タスクがモデルごとに 1 つで haiku の分が無いので、haiku の依頼は
+  受け口に回さず、いつもの形で動かす。受け口は effort を選べない。受け口が取らずにいつもの形へ戻るとき（fallback）は effort を引き継ぐ。
+
+確かめたこと（2026-12-17・事務所PC）: 本番には一切つながず、手元だけの偽のサーバー（127.0.0.1）と別の設定フォルダ・偽の鍵で、
+組み立てた exe に依頼を 4 件流し、会話の記録（jsonl）を読んだ。
+
+| 依頼 | 記録の `perTurnEffort` | 記録のモデル |
+|---|---|---|
+| opus・effort xhigh | xhigh | claude-opus-5-5 |
+| haiku・effort low | low | claude-haiku-5-5 |
+| 上の opus の会話への返事（`--resume`）・effort xhigh | xhigh | claude-opus-5-5 |
+| opus・effort なし（比べるため） | high（設定の既定のまま） | claude-opus-5-5 |
+
+確かめていないこと: 見えない窓（`remote_control`）の形での実物の 1 件（引数は画面なしと同じ関数で作り、テストで確かめた）。
+
+## 件数と生きている知らせ（段 2・2026-12-17）
+
+- 取りに行くとき（`/api/machine/claim`）に、今見張っている依頼の件数と上限を `{"running":N,"capacity":K}` で送る
+  （前は `{}`）。サーバーはこれで「どれでも」の依頼を空いているパソコンに譲る（本体の README の「空いたパソコンが拾う」）。
+- 見張っている依頼があるときは、1 周ごと（50 秒以上あけて）に `/api/machine/heartbeat` へ依頼の ID と件数を送り、
+  依頼の期限を 15 分先へ延ばす。画面なしで動かしている間（周が止まる）は、別の流れが 60 秒ごとに送る。
+  成功は `receiver.log` に書かない（書くと次の取り出しが遅れる作りのため）。失敗だけ `Heartbeat failed.` を残す。
+  古いサーバー（窓口が無い・404）は失敗に数えない。
+- 設定 `max_parallel`（1〜3 の整数・既定 2）を足した。段 3（下）から、同時に動かす数もこれで絞る。
+
+確かめたこと（2026-12-17・事務所PC）: 本番にはつながず、手元だけの偽のサーバー（127.0.0.1）・別の設定フォルダ・偽の鍵で、
+組み立てた exe を `--once` で 3 通り動かした。①見張りなし → 取り出しの体が `{"capacity":3,"running":0}` ②見張りが 1 件
+→ 生きている知らせ `{"ids":[その依頼],"running":1,"capacity":3}` のあと取り出し `{"running":1,...}`、終わって結果を返した
+③画面なしで 65 秒かかる偽の Claude → 取り出しから 60 秒目に生きている知らせが 1 回、そのあと結果を返した。
+
+### 周が止まっている間も、見張っている依頼を全部知らせる（2026-12-17 の直し）
+
+- 直す前: 画面なしの依頼（`claude -p`・最大 1 時間）で周が止まっている間、別の流れはその 1 件の知らせしか送らなかった。
+  見えない窓で動いている別の依頼の期限が 15 分で切れ、サーバーが知らせ箱に「止まった（stale）」と入れることがあった
+  （Codex の見直しの指摘）。アプリの受け口が取らずに画面なしへ戻るとき（fallback）は、知らせが 1 つも出なかった。
+- 今: 周を止める所（画面なし・fallback・確かめコマンド）では、別の流れが **見張っている依頼の全部＋止めている 1 件**
+  （`beat_ids`）を 60 秒ごとに送る。`--once` で見張りの終わりを待つ間も、周と同じ間隔（50 秒以上あけて）で送る。
+- 周の知らせは、周の **最初** に送る（前は結果を返したあと）。終わった依頼の結果がサーバーに返せない間（`finish.dpapi` が
+  残る・サーバーが 503 など）は周が途中で終わるので、ほかの見張り中の依頼の知らせまで止まっていた（見直し役の指摘・同じ日に直した）。
+- 変わらないこと: 周が止まっている間は、ほかの依頼が終わっても結果を返すのは止めている 1 件が終わってから（前と同じ）。
+  本当に固まった受け取り役は、止めている 1 件の上限（画面なし 60 分・確かめ 10 分）が過ぎると知らせが止まり、15 分後に stale になる。
+- テスト: `beat_ids_keep_every_watched_request_and_the_blocking_one`・`headless_run_keeps_every_watched_lease_alive`
+  （手元の偽のサーバー＋偽の Claude〈PowerShell 7・3 秒〉で、取り出しのあとの知らせが毎回 2 件とも入るか）・
+  `a_result_that_cannot_be_sent_does_not_stop_the_other_heartbeats`（結果の返しが 503 でも見張り中の依頼の知らせが出るか）。
+  どれも直す前の作りに戻すと落ちることを確かめた。
+
+## 自分で自分を入れる `--setup`・`--uninstall`（2026-12-17）
+
+PowerShell を開かずに入れられる形。サンダーボルトの画面で作る「つなぐ鍵」（`xbc_`・30 分・1 回だけ）を使い、
+exe を 1 回 `--setup` で動かすだけで、鍵の引き換え・設定・常駐の予定タスク・最初の連絡までが済みます
+（画面の「指示文をコピー」は次の段）。
+
+```text
+xandurbolte-receiver.exe --setup --server <https の住所> --code <つなぐ鍵> [--name <パソコン名>] [--workdir <フォルダ>] [--no-mcp] [--config-dir <フォルダ>] [--task-name <名前>]
+xandurbolte-receiver.exe --uninstall [--remove-config] [--config-dir <フォルダ>] [--task-name <名前>]
+```
+
+- `--name` の既定は環境変数 COMPUTERNAME。`--workdir` の既定は `%USERPROFILE%\xandurbolte-work`（無ければ作る）。
+  `--config-dir` の既定は `%LOCALAPPDATA%\xandurbolte-receiver`。`--task-name` の既定は `Xandurbolte Receiver`
+  （**試すときだけ**別の名前にします。本物の受け取り役が動いている PC で試すときは、別の名前と別の `--config-dir` を必ず使う）。
+- 終わりの最後の行は `RESULT=OK` か `RESULT=NG <理由コード>`（コードは ASCII。PowerShell で日本語の行が化けても読める）。
+  終わりの番号は OK なら 0、NG なら 1。鍵（`xbc_`・`xbm_`・`xbk_`）は画面・ログ・エラー文に出ません。
+- 引数の組み合わせの誤り（足りない・重複・知らない・`--setup` と他のモードの同時指定など）は `RESULT=NG bad-args`。
+
+### `--setup` の順番
+
+1. 引数の確認（`--server` は https かローカルの http だけ・`--code` は `xbc_`＋43 字・名前は前後の空白を除いて 1〜64 字）。
+2. 設定フォルダに `config.json` か `key.dpapi` があれば `already-installed`（鍵は使わない）。
+3. Claude Code を探す（PATH の `claude.exe` → PATH の `claude.cmd` の隣の `claude.ps1` → `%USERPROFILE%\.local\bin\claude.exe`）。`.ps1` で PowerShell 7 が無ければ `no-pwsh`。
+4. `claude auth status` の終わりの番号が 0 か（窓を出さず出力は捨てる・60 秒で打ち切り）。続けて、`--no-mcp` でなければ `claude mcp get xandurbolte` で AI の口がもうあるかを見る（あれば 7 で AI の鍵を頼まない。使わない鍵がサーバーの鍵の一覧に残るのを防ぐため）。
+5. 作業フォルダを確かめる／作る。
+6. 今動いている exe を設定フォルダの `xandurbolte-receiver.exe` に写す（そこから動いていれば写さない）。
+7. つなぐ鍵を引き換える（`POST /api/machine-connect` に `{code, name, ai_key}`）。名前がかぶる（409）と「（2）」〜「（9）」を付けて同じ鍵でやり直す。**ここから先の失敗は、下の巻き戻しをしてから NG にします。**
+8. パソコンの鍵を `key.dpapi`（DPAPI）に、`config.json` に `url`・`working_directory`・`claude_path` を書く（画面なしの形・同時に動かす上限は既定 2）。
+9. AI の口: `--no-mcp` でなく、4 で無かったときだけ、返ってきた AI の鍵で `claude mcp add --scope user --transport http xandurbolte <住所>/mcp --header ...` を動かす。
+10. 予定タスク: `schtasks /Create /XML`（ログオン時・対話・制限付き・多重起動は無視・時間の上限なし・電池でも動く・失敗したら 1 分おきに 3 回まで再起動・`conhost.exe --headless "<写した exe>"`。`--config-dir` が既定でないときは引数に足す）。
+11. `POST /api/machine/heartbeat` で最初の連絡（サーバーが「つながりました」を書く）。
+12. `schtasks /Run` で常駐を起動（失敗しても NG にはしない。次のログオンで動く）。
+13. 「つながりました（名前）」と `RESULT=OK`。
+
+### 巻き戻し（7 より後の失敗）
+
+できる範囲で全部やります（途中で失敗しても続ける）: `POST /api/machine/unregister`（そのパソコンの鍵で自分を外す）→ 足したときだけ
+`claude mcp remove xandurbolte --scope user` → 作ったときだけ `schtasks /Delete` → 書いた `key.dpapi`・`config.json` を消す →
+写した exe を消す（今動いている自分なら残す）→ 自分で作った空の設定フォルダ・作業フォルダを消す。
+7 より前の失敗でも、この回で作ったフォルダと写した exe は消します（鍵はまだ使っていないので、指示文はそのまま使える）。
+
+### `--uninstall`
+
+`schtasks /End` → `/Delete`（無ければ気にしない）。続けて、その設定フォルダの `xandurbolte-receiver.exe` から動いている常駐を止めます
+（タスクを終えても残ることがあったため。同じ場所の exe だけ・自分自身は止めない）。
+`--remove-config` のときは、`key.dpapi` が読めればサーバーに自分を外す（失敗しても 1 行の注意だけ）→ `key.dpapi`・`config.json`・
+写した exe（今動いている自分なら残す）を消す。**AI の口（MCP）は消しません**（ほかでも使っているかもしれないため）。
+
+### 理由コード（`RESULT=NG` のあと）
+
+| コード | 画面に出る文 |
+|---|---|
+| `bad-server` | サーバーの住所が正しくありません（https で始まる住所だけ使えます）。サンダーボルトの画面で指示文をもう一度コピーして貼ってください。 |
+| `bad-code` | 指示文のつなぐ鍵の形が正しくありません。サンダーボルトの画面で指示文をもう一度コピーして貼ってください。 |
+| `bad-args` | 指定した内容（パソコンの名前や引数）が正しくありません。名前は前後の空白を除いて 1〜64 文字にして、指示文をもう一度コピーして貼ってください。 |
+| `already-installed` | このパソコンにはもう受け取り役が入っています。入れ直すときは、先に --uninstall --remove-config で外してください。 |
+| `no-claude` | Claude Code が見つかりません。公式の入れ方（https://code.claude.com/docs/en/setup ）で入れてログインしてから、サンダーボルトで指示文をもう一度コピーして貼ってください。 |
+| `no-pwsh` | Claude Code の起動に PowerShell 7（pwsh）が要りますが見つかりません。PowerShell 7 を入れるか、Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れ直してから、指示文をもう一度コピーして貼ってください。 |
+| `claude-not-logged-in` | Claude Code にログインしていません。Claude Code を開いてログインしてから、指示文をもう一度コピーして貼ってください。 |
+| `workdir-failed` | 作業フォルダを使えません（作れない・フォルダではない）。--workdir で別のフォルダを指定するか、フォルダの場所を確かめてから、指示文をもう一度コピーして貼ってください。 |
+| `copy-failed` | 受け取り役の実行ファイルを設定フォルダへ写せませんでした。フォルダの場所・空き容量・他のプログラムが使っていないかを確かめて、指示文をもう一度コピーして貼ってください。 |
+| `name-taken` | 同じ名前のパソコンがすでに登録されています。--name で別の名前を指定し、サンダーボルトで指示文をもう一度コピーして貼ってください。 |
+| `code-unusable` | この指示文のつなぐ鍵は使えません（期限切れ・使用済み・作り直し済み）。サンダーボルトの画面で指示文をもう一度コピーしてください。 |
+| `network` | サーバーとうまくやり取りできませんでした。ネットのつながりを確かめ、サンダーボルトの画面で指示文をもう一度コピーしてやり直してください。 |
+| `save-failed` | パソコンの鍵と設定を保存できませんでした。入れかけた物は元に戻しました。フォルダの場所を確かめ、指示文をもう一度コピーして貼ってください。 |
+| `mcp-failed` | AI の口（Claude Code からサンダーボルトを使う設定）を足せませんでした。入れかけた物は元に戻しました。指示文をもう一度コピーして貼るか、--no-mcp を付けてやり直してください。 |
+| `task-failed` | 常駐の予定（ログオン時に受け取り役を起動する設定）を作れませんでした。入れかけた物は元に戻しました。指示文をもう一度コピーして貼ってください。 |
+| `first-contact-failed` | サーバーへの最初の連絡に失敗しました。入れかけた物は元に戻しました。ネットのつながりを確かめ、サンダーボルトで指示文をもう一度コピーして貼ってください。 |
+| `remove-failed` | 鍵や設定のファイルを消せませんでした。受け取り役のプログラムが動いていないか確かめて、もう一度 --uninstall を実行してください。 |
+
+### 確かめたこと（2026-12-17）
+
+- `cargo test --offline`（偽の OS 部分と、`TcpListener` の偽サーバーで、正常・409・404・すでに入っている・ログインなし・MCP あり／なし・
+  タスク作成の失敗の巻き戻し・鍵の文字が出力に無い・タスクの XML・全理由コード）と、本物の exe の通し（偽サーバー＋別のタスク名・別のフォルダ）。
+- 確かめていない物: 本物のサーバーとの通し・MCP を足す道（`claude mcp add` の本物の実行。この PC は登録済みで「もうある」の道だけ通した）・
+  `.ps1` 版の Claude・Mac。
+
+## Mac で動かす（2026-12-17・Mac 版）
+
+Windows 版と同じ受け取り役を、Mac でも動かせるようにした物です。**Mac での実行はまだ確かめていません**
+（この項の下の「確かめたこと」を見てください）。
+
+### 対応の範囲
+
+- **画面なしの形（`claude -p`）だけ**です。見えない窓の形（`remote_control`）、アプリの中の会話で始める形（`in_app`）、
+  古い画面操作の形（`run_in_desktop`）は Windows だけです（設定に書いてあっても、Mac では画面なしで動かします）。
+- Claude Code は、PATH の `claude` → `~/.local/bin/claude` → `/opt/homebrew/bin/claude` → `/usr/local/bin/claude` の順で探します。
+- 完成の確かめコマンド（段 4）は `/bin/sh -c`（ログインのシェルの設定は読まない）で動かします。決まり（`allowed`）は Windows と同じです。
+
+### 置き場所
+
+| 物 | 場所 |
+|---|---|
+| 設定フォルダ（鍵・設定・ログ・写した exe） | `~/Library/Application Support/xandurbolte-receiver`（権限 0700） |
+| 写した実行ファイル | 上のフォルダの `xandurbolte-receiver`（拡張子なし） |
+| 常駐の設定 | `~/Library/LaunchAgents/<ラベル>.plist` |
+| 既定の作業フォルダ | `~/xandurbolte-work` |
+
+### 鍵の守り方と、その理由
+
+Mac では**暗号化せず**、鍵と依頼の控え（`.dpapi` という名前のファイル）を **16 進の文字にして保存し、ファイルの権限（0600）とフォルダの権限（0700）で守ります**。
+書くときは、0600 の一時ファイルを作ってから名前を変えるので、広い権限で置かれる瞬間がありません。
+
+理由:
+- Windows の DPAPI も、同じユーザーで動くプログラムからは解けます。同じユーザーの悪いプログラムへの守りにはなりません。
+  役に立つのは、電源が切れた PC のディスクを読まれたときだけで、Mac ではその役を FileVault（ディスクの暗号化）がします。
+- Mac のキーチェーンを `security` コマンドで使っても、同じユーザーのプログラムが同じコマンドで読めるので、守りは変わりません。
+- それなら、すべての保存物を同じ形（ファイルの権限）で扱えるほうが、仕組みも説明も単純です。
+
+そのため、**Mac では FileVault を入れておくことをすすめます**（ディスクを読まれる場合への守りは、それだけが頼りです）。
+
+### 通信
+
+HTTPS は `/usr/bin/curl`（どの Mac にも入っています）を使います。**鍵は curl の引数に置かず、標準入力の設定（`curl -K -`）で渡す**ので、
+`ps` で見えません。渡したあとの文字は消します。リダイレクトは追わず、プロキシは環境変数に従います。待つ時間は 45 秒です。
+
+### launchd（常駐）
+
+`--setup` は LaunchAgent を作って `launchctl bootstrap gui/<uid>` で読み込みます（ログインのたびに起動・失敗して終わったら
+60 秒あけて起こし直す・`--setup` を動かしたときの PATH を持たせる＝npm で入れた Claude Code が node を見つけられるように）。
+ラベルは `--task-name` の値そのままで、既定は `com.xandurbolte.receiver`。使える字は英数字と `.`・`_`・`-` の 1〜128 字で、
+合わないと `bad-args` です。`--uninstall` は `launchctl bootout` のあと plist を消し、同じ場所の実行ファイルから動いている常駐も止めます。
+
+### `--setup` の例
+
+```text
+./xandurbolte-receiver-macos --setup --server https://<住所> --code <つなぐ鍵>
+# 試すときは別のラベルと別の設定フォルダを使う（本物が動いている Mac を壊さないため）
+./xandurbolte-receiver-macos --setup --server https://<住所> --code <つなぐ鍵> \
+    --task-name com.xandurbolte.receiver-trial --config-dir "$HOME/xandurbolte-receiver-trial"
+./xandurbolte-receiver-macos --uninstall --remove-config --task-name com.xandurbolte.receiver-trial \
+    --config-dir "$HOME/xandurbolte-receiver-trial"
+```
+
+ダウンロードした実行ファイルには、最初に `chmod +x` と、macOS の隔離の印を外す操作（`xattr -d com.apple.quarantine <ファイル>`）が要ることがあります。
+署名・公証はしていません。
+
+### GitHub での組み立て
+
+公開用リポジトリ（`HachiMitsuki/xandurbolte-app`）の GitHub Actions（macOS）が組み立てます（`.github/workflows/receiver-macos.yml`・
+枝 `next`・`release` かタグ `v*` への push、または手で動かす）。Apple Silicon 用と Intel 用を `lipo` で 1 本にまとめた
+`xandurbolte-receiver-macos` と、その SHA-256（`xandurbolte-receiver-macos.sha256`）を成果物 `receiver-macos` として上げます。
+配る口に置くのは `scripts/release-receiver.ps1 -MacArtifactDir`（RELEASING.md の「受け取り役を配る」）。非公開のリポジトリでは動きません（無料の枠を使わないため）。
+受け取り役のコードは公開リポジトリに入るので、**鍵・個人の PC 名・個人の連絡先を、コードや README に書かない**でください。
+
+### 確かめたこと・確かめていないこと
+
+確かめた（Windows の PC 上）:
+- Windows の `cargo test --offline`・`cargo build --offline --release` が今までと同じ（45 件通過・2 件 ignore・警告なし）。
+- `cargo check --offline --target aarch64-apple-darwin`・`x86_64-apple-darwin`（本体とテスト）が警告なしで通る
+  ＝ Mac 向けの書き間違いと型は確かめた。
+- Mac 用の作り（curl の設定の文字列・plist・ラベルの形）の判定は、Windows 上で一時的に動かして通した。
+
+**確かめていない（Mac の実機で確かめる）**: Mac でのリンクと実行そのもの・`flock` の取り合い・`ps` の出力の形・`launchctl` の動き・
+`curl` での本物のサーバーとの通信・`claude` を呼ぶ道・GitHub の組み立て機での動き。
+
+## 作り方
+
+手元の部品の控えだけで組み立てます（ダウンロードなし）。
+
+```powershell
+cd receiver-rs
+cargo build --offline --release   # target\release\xandurbolte-receiver-rs.exe
+cargo test --offline
+```
+
+**組み立てに要る物（初めての PC）:**
+- Rust（rustup・Windows の MSVC 版）に加えて、**Visual Studio 2022 Build Tools の C++（MSVC と Windows SDK）が要ります。**
+  Rust が Windows 用の実行ファイルを作るときに、この C++ の道具を使うためです。
+  Program Files に入るので、**入れるときに管理者の確認画面（UAC）が必ず出ます**。全画面のゲーム中などは出せないので、人が画面の前にいるときに入れてください。
+  （自宅PC は 2026-12-12 に 17.14.46・MSVC 14.44.35207・Windows SDK 10.0.26100.0 で組み立てた）
+- 部品の控えが無い PC では、`--offline` の前に一度だけ `cargo fetch --locked` で部品を取ってきます。
+
+## 使い方
+
+```text
+xandurbolte-receiver-rs.exe [--once] [--config-dir <フォルダ>]   受付役（既定のフォルダは %LOCALAPPDATA%\xandurbolte-receiver）
+xandurbolte-receiver-rs.exe --check [--config-dir <フォルダ>]     読むだけの点検（取り出さない・書かない・鍵を出さない）
+```
+
+既定のフォルダで動かすと PowerShell 版と同じ mutex を使うので、PowerShell 版が動いている間は動きません
+（2 つが同じファイルを取り合わないため）。別のフォルダを `--config-dir` で渡したときだけ、別の mutex になります。
+
+## 試運転のしかた（本番と依頼を取り合わない）
+
+1. `trial-setup.ps1` で「別の PC」として登録し、別のフォルダ（既定 `%LOCALAPPDATA%\xandurbolte-receiver-rs-trial`）に
+   鍵と設定を作る。依頼は PC ごとに 1 台にしか渡らないので、本番の受付役の依頼を取ることはありません。
+   鍵は画面にも引数にも出ません（`receiver/install.ps1` と同じ取り方）。予約タスクは作りません。
+2. Xandurbolte で、その PC（例: `office-rust-trial`）あての依頼を作る。
+3. `xandurbolte-receiver-rs.exe --once --config-dir %LOCALAPPDATA%\xandurbolte-receiver-rs-trial` で 1 周だけ動かす。
+   見えない窓の形を試すときは、試運転のフォルダの `config.json` の `remote_control` を `true` にする。
+
+## 本番に入れ替えるとき（PC ごとに、はちみつきさんが決める）
+
+事務所PC 向けの具体的な手順（控えの取り方・確かめ方・戻し方）と、自宅PC の exe の差し替えは
+`docs/2026-12-17_受け取り役をRust版へ入れ替える手順.md` に書いた。下は一般の形。
+
+1. `target\release\xandurbolte-receiver-rs.exe` を `%LOCALAPPDATA%\xandurbolte-receiver\` に写す。
+2. タスク「Xandurbolte Receiver」の操作を、`pwsh ... -File xandurbolte-receiver.ps1` から
+   **`conhost.exe --headless "%LOCALAPPDATA%\xandurbolte-receiver\xandurbolte-receiver-rs.exe"`**（作業フォルダは同じ）に変える。
+   設定・鍵・状態のファイルはそのまま使える。
+   - **exe をタスクから直接起動しないでください。** Rust 版は黒い窓（コンソール）を持つ作りで、自分で窓を隠さないため、
+     直接起動すると常駐の黒い窓が出たままになります（PowerShell 版は `-WindowStyle Hidden` で隠していた）。
+     `conhost.exe --headless` を通すと窓が出ません。依頼用の見えない窓もこの形の下から開けます。
+   - 自宅PC はこの形で動いています（2026-12-12 に切り替え・再起動後のログオンでも自動で起動した）。
+   - 例（PowerShell）:
+     ```powershell
+     $exe = "$env:LOCALAPPDATA\xandurbolte-receiver\xandurbolte-receiver-rs.exe"
+     $a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless `"$exe`"" -WorkingDirectory '<今と同じ作業フォルダ>'
+     Set-ScheduledTask -TaskName 'Xandurbolte Receiver' -Action $a
+     ```
+   - 見えない窓で依頼が走っている間にタスクを止めると、その窓も閉じることがあります。走っている依頼が 0 件のときに切り替えてください。
+3. アプリの定期タスク（in_app）の中の `pwsh -File ...xandurbolte-receiver.ps1 -TakeJob opus` などを、
+   `xandurbolte-receiver-rs.exe --take-job opus` などに変える（出る行は同じ）。
+
+## 今の版への戻し方
+
+- 試運転だけのいま: 本番には何も変えていないので、戻す作業はありません。試運転をやめるときは、
+  Xandurbolte で試運転用の PC を止める（または消す）と、`%LOCALAPPDATA%\xandurbolte-receiver-rs-trial` を片付けるだけです。
+- 入れ替えたあとに戻すとき: タスク「Xandurbolte Receiver」の操作を `pwsh.exe -NoProfile -NonInteractive -WindowStyle Hidden
+  -File "%LOCALAPPDATA%\xandurbolte-receiver\xandurbolte-receiver.ps1"` に戻し、アプリの定期タスクの命令も PowerShell 版に戻す。
+  設定・鍵・状態のファイルは両方の版で同じ形なので、そのまま続きから動きます（見張り中の依頼も引き継がれます）。
+
+## 同時に動かす数の上限（段 3・2026-12-17）
+
+- 見張っている依頼（`desktop-runs.json` の件数）が `max_parallel` 件（既定 2）に届いている間は取りに行かず、
+  `receiver.log` に `At capacity.` を書く（1 分の周を保つため。書かないと周が 1 秒ごとに回る）。
+  前は見えない窓の形で上限なく取っていた。画面なしの形は前から 1 件ずつ。
+- アカウント全体の上限（3 件）はサーバーが見る（本体の README の「並べて動かす上限」）。
+- 依頼ごとの作業用コピー（git worktree）は作らない。作業場の記録しないフォルダ（データ・出力・中の別リポジトリ）が
+  作業用コピーに入らず、それを使う依頼が壊れるため（本体の README に理由）。
+
+## exe の入れ替え（`swap-rs-exe.ps1`・2026-12-17）
+
+タスク（`\Xandurbolte Receiver`）を止めずに、受付役の本体（`--remote-job` の付かない `xandurbolte-receiver-rs.exe`）だけを
+止めて exe を差し替える道具。タスクを止めると、同じまとまりで動く見えない窓（依頼の会話）も終わるため
+（2026-12-17 14:15 に実測）。本体だけ止めると見えない窓は残り、新しい本体が `desktop-runs.json` から見張りを続ける。
+
+```powershell
+# 受付役の子として動かさない（本体を止めると一緒に終わるため）。WMI から Windows PowerShell 5.1 で立てる。
+$d = "$env:LOCALAPPDATA\xandurbolte-receiver"
+$ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$cmd = "`"$ps`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$d\swap-rs-exe.ps1`" -NewExe `"<新しい exe>`" -Sha256 <新しい exe の SHA-256> -Label <名前> -KeepId <切らずに残す依頼 ID>"
+Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = $d }
+```
+
+- 先に `-DryRun` を付けると、控えを取って「入れ替えてよい状態か」まで見て、何も変えずに終わる。
+- `-AfterLabel <名前>`（2026-12-17）: 先に立てた別の入れ替えの係 `<名前>` が終わる（記録に `RESULT=OK`・`ROLLBACK`・`ABORT` などの
+  最後の行が出る、または係のプロセスが無くなる）まで待ってから、控え・待ち・入れ替えに進む。2 つの係が同時に入れ替えないため。
+  控えは、前の係が入れ替えたあとの exe から取る。
+- 順番: 新しい exe の SHA-256 を確かめる → 控え（`backup-before-<名前>-<日時>` にタスクの定義・設定・見張りの記録・今の exe）
+  → `-KeepId` 以外の依頼が動いていない・最後の行が新しい `No request.` になるまで待つ（既定 240 分まで）→ 本体だけ止める
+  → 今の exe を `.old-<名前>-<日時>` に名前を変えて残し、新しい exe を写す → タスクを始める →
+  2 回取りに行った（`No request.` か `Request started.`）・`Cycle failed.` などが無いのを確かめる。だめなら元の exe に戻す。
+- 記録は `swap-<名前>.log`。文字は ASCII だけ（Windows PowerShell 5.1 で読むため）。
+- 2026-12-17 15:28 の 1 回目は、5.1 で「1 件だけのときに件数が空になる」書き方のせいで「本体が無い」と誤って判断し、
+  自分で元の exe に戻した（見えない窓 6 つは残った）。`@()` で数えるように直し、15:33 の 2 回目で入れ替えた。
+
+## 完成の確かめコマンド（段 4・2026-12-17）
+
+- 取り出した依頼に `check_command` があると、見えない窓の形では見張りの記録（`desktop-runs.json`）に `check`・`model`・
+  `effort`・`goal_title`・`check_attempts` を残す。会話が結果（返事待ち・失敗でない）で終わったら、`check.rs` が
+  決まりをもう一度確かめてから `pwsh -NoProfile -NonInteractive -Command` で作業フォルダで動かす（10 分まで・
+  `PYTHONIOENCODING=utf-8`・`NO_COLOR=1`・`CLAUDE_CODE_OAUTH_TOKEN` は渡さない）。`Test-Path` は答え（True・False）を終わりの番号にする。
+- 合格 → 結果に `check:{status:"passed",output,attempts}` を付けて返す（`Check passed.`）。
+- 1 回目の不合格 → 出力の最後 2,000 字（色の記号と制御文字を除き、鍵を伏せる）を付けた「直して」の文で、同じ会話を
+  `--resume` で開き直す（返事の続きと同じ道・`Check failed; asking for a fix.`）。その続きが結果で終わったら、もう一度動かす。
+- 2 回目の不合格 → 状態を `failed` にし、Claude の返事は残して `check:{status:"failed",...,attempts:2}` を付けて返す（`Check failed.`）。
+  サーバーが知らせ箱に `check_failed` を入れる。
+- 画面なしの形（`claude -p`）でも同じ（1 回目の結果 → 確かめ → 直させる `claude -p --resume` → 確かめ）。アプリの中で動かす形は確かめない。
+- 確かめている間（最大 10 分×2）も、別の流れが 60 秒ごとに生きている知らせを送る（`beat_while`）。
+
+確かめたこと（2026-12-17・事務所PC）: `cargo test` 27 件（決まりの表はサーバーのテストと同じ例）と、PowerShell 7 を
+本当に動かすテスト 1 件（`--ignored`。Test-Path の真偽・git diff の終わりの番号・決まりに合わない物は動かさない）。
+手元の偽のサーバーと偽の Claude で exe を `--once`（画面なしの形）: ①直させたら通る → `attempts:2`・passed
+②直しても通らない → Claude を 2 回呼び、`status:"failed"`・`check:{status:"failed",attempts:2}`。

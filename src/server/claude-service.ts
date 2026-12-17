@@ -9,9 +9,13 @@ import { canWrite, findGoalAccess, viewerOnlyMessage } from './goal-access';
 export class RequestFailure extends Error {
   constructor(message: string, readonly status: 400 | 403 | 404) { super(message); }
 }
-export async function registerMachine(stores: Stores, userId: string, name: string, now: string) {
-  const secret = 'xbm_' + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+/** パソコンの鍵。`xbm_`＋乱数32バイトのbase64url（43字）。 */
+export function newMachineSecret(): string {
+  return 'xbm_' + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+export async function registerMachine(stores: Stores, userId: string, name: string, now: string) {
+  const secret = newMachineSecret();
   const machine: Machine = { id: crypto.randomUUID(), name: name.trim(), created_at: now, last_seen_at: null, paused: 0, revoked_at: null,
     running_count: 0, capacity: 1 };
   const created = await stores.machines.create({ ...machine, user_id: userId, key_hash: await hashApiKey(secret) });

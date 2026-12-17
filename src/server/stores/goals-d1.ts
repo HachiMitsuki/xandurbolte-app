@@ -62,6 +62,14 @@ export const ownedLiveGoals = `WITH RECURSIVE me(id) AS (SELECT ?),
 export const ownedLiveCount = `((SELECT COUNT(*) FROM owned_personal)
   + (SELECT COUNT(*) FROM team_tree CROSS JOIN me WHERE team_tree.user_id = me.id))`;
 
+/** 個人のゴールを 1 件足す INSERT … SELECT（あとに WHERE を続けられる）。bind は personalGoalValues の順。 */
+export const personalGoalInsertSql = `INSERT INTO goals (id, user_id, parent_id, title, ideal, body, status, due_date, completed_at, sort_order, created_at, updated_at, deleted_at, last_ai_at, last_ai_name)
+  SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?,
+    (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM goals WHERE user_id = ? AND parent_id IS ? AND deleted_at IS NULL AND team_id IS NULL),
+    ?, ?, NULL, ?, ?`;
+export const personalGoalValues = (goal: Goal) => [goal.id, goal.user_id, goal.parent_id, goal.title, goal.ideal, goal.body, goal.status, goal.due_date, goal.completed_at,
+  goal.user_id, goal.parent_id, goal.created_at, goal.updated_at, goal.last_ai_at, goal.last_ai_name];
+
 export function createD1GoalStores(db: D1Database): Pick<Stores, 'goals' | 'goalComments' | 'todayTodos'> {
   const appendToday = (userId: string, goalId: string, now: string, parentId: string | null = null) => appendTodayStatement(db, userId, goalId, now, parentId);
   return {
@@ -116,16 +124,10 @@ export function createD1GoalStores(db: D1Database): Pick<Stores, 'goals' | 'goal
           .bind(id, userId, includeCompleted ? 1 : 0, maxDepth, userId, includeCompleted ? 1 : 0).all<GoalSummary>()).results;
       },
       async create(goal, limit = 0) {
-        const insertSql = `INSERT INTO goals (id, user_id, parent_id, title, ideal, body, status, due_date, completed_at, sort_order, created_at, updated_at, deleted_at, last_ai_at, last_ai_name)
-          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?,
-            (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM goals WHERE user_id = ? AND parent_id IS ? AND deleted_at IS NULL AND team_id IS NULL),
-            ?, ?, NULL, ?, ?`;
-        const values = [goal.id, goal.user_id, goal.parent_id, goal.title, goal.ideal, goal.body, goal.status, goal.due_date, goal.completed_at,
-          goal.user_id, goal.parent_id, goal.created_at, goal.updated_at, goal.last_ai_at, goal.last_ai_name];
         // 上限があるときは、数えることと作ることを 1 つの文で行う（同時に作っても上限を超えない）。
         const insert = limit > 0
-          ? db.prepare(`${ownedLiveGoals} ${insertSql} WHERE ${ownedLiveCount} < ?`).bind(goal.user_id, ...values, limit)
-          : db.prepare(insertSql).bind(...values);
+          ? db.prepare(`${ownedLiveGoals} ${personalGoalInsertSql} WHERE ${ownedLiveCount} < ?`).bind(goal.user_id, ...personalGoalValues(goal), limit)
+          : db.prepare(personalGoalInsertSql).bind(...personalGoalValues(goal));
         const [inserted] = await db.batch([insert, ...(goal.parent_id === null ? [] : [appendToday(goal.user_id, goal.id, goal.created_at, goal.parent_id)])]);
         return inserted!.meta.changes === 1;
       },

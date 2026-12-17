@@ -6,6 +6,7 @@ import { isObject, readGoalPatch, validText } from './goal-validation';
 import { createTodayRoutes } from './today';
 import { createKeyRoutes } from './keys';
 import { createClaudeRoutes } from './claude-requests';
+import { createConnectGoalRoutes } from './connect-goal';
 import { createTeamRoutes } from './teams';
 import { freeGoalLimit, goalLimitMessage, isSignupOpen, isTrusted } from './access';
 
@@ -23,7 +24,10 @@ export function createGoalRoutes(now: () => Date) {
   app.use('/keys/*', authenticate);
   app.use('/machines', authenticate);
   app.use('/machines/*', authenticate);
+  app.use('/machine-connect-codes', authenticate);
   app.use('/claude-requests/*', authenticate);
+  app.use('/connect-goal', authenticate);
+  app.use('/connect-goal/*', authenticate);
   // グループの窓口はすべてログイン必須。招待リンクの中身を読む /invitations/peek だけはログイン不要。
   app.use('/teams', authenticate);
   app.use('/teams/*', authenticate);
@@ -31,6 +35,7 @@ export function createGoalRoutes(now: () => Date) {
   app.route('/', createTodayRoutes(now));
   app.route('/', createKeyRoutes(now));
   app.route('/', createClaudeRoutes(now));
+  app.route('/', createConnectGoalRoutes(now));
   app.route('/', createTeamRoutes(now));
 
   app.get('/goals', async (c) => c.json({ goals: await c.get('stores').goals.listVisible(c.get('goalUser')!.id) }));

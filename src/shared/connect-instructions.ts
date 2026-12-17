@@ -1,0 +1,78 @@
+/** receiver.json（受け取り役の配布の目録）の形。files は片方だけのこともある。 */
+export interface ReceiverFile { file: string; sha256: string }
+export interface ReceiverManifest {
+  version: string;
+  files: { 'windows-x64'?: ReceiverFile; 'macos-universal'?: ReceiverFile };
+}
+export interface ConnectInstructionInput {
+  /** サーバーの住所（末尾の / はあってもなくても同じ）。 */
+  origin: string;
+  /** つなぐ鍵（xbc_…）。 */
+  code: string;
+  /** 表示用の期限（例 2026-12-17 18:30）。 */
+  expires: string;
+  receiver: ReceiverManifest;
+}
+
+const missing = (name: string) => `${name} 版は準備中です。この種類のパソコンなら、止まって持ち主に伝える`;
+
+/**
+ * AI（Claude Code か Codex）に貼る指示文を作る。値はすべて入力から入れ、書き換え・推測は AI にさせない。
+ * Windows か Mac の配布が目録に無ければ、その手順の代わりに「準備中です。止まって持ち主に伝える」を入れる。
+ * つなぐ鍵が文に出るのは、「値」の行と、手順 5 のコマンドの行だけ。
+ */
+export function buildConnectInstructions(input: ConnectInstructionInput): string {
+  const origin = input.origin.replace(/\/+$/, '');
+  const { code, expires } = input;
+  const win = input.receiver.files['windows-x64'], mac = input.receiver.files['macos-universal'];
+  const lines: (string | null)[] = [
+    '# サンダーボルト：このパソコンをつなぐ（AI への手順書・v2）',
+    '',
+    'あなた（このパソコンの Claude Code か Codex）へ。持ち主に頼まれて、サンダーボルトの「受け取り役」をこのパソコンに入れます。受け取り役は、持ち主がサンダーボルト（ゴール管理のサイト）で「Claude に頼む」を押すと、このパソコンの Claude Code を動かして結果を返す常駐プログラムです。入れると、持ち主がログオンしている間、1 分おきにサーバーへ依頼を見に行きます。依頼の作業は確認なしの Claude Code で動きます。',
+    '',
+    '## 値（書き換えない・推測で補わない）',
+    `- サーバー: ${origin}`,
+    `- つなぐ鍵: ${code}（1 回だけ・${expires} まで。この文は会話に残るが、使うか期限が来れば無効になる）`,
+    `- 受け取り役の版: ${input.receiver.version}`,
+    win ? `- Windows（64bit）用: ${origin}/downloads/${win.file}　指紋（SHA-256）: ${win.sha256}` : `- Windows（64bit）用: ${missing('Windows')}`,
+    mac ? `- Mac 用（Apple Silicon と Intel の両方入り）: ${origin}/downloads/${mac.file}　指紋（SHA-256）: ${mac.sha256}` : `- Mac 用: ${missing('Mac')}`,
+    '',
+    '## 言葉の決まり',
+    '- 「止まる」= それより先のコマンドを実行せず、持ち主に状況を伝えて返事を待つ。',
+    '- コマンドは実行する前に持ち主に見せ、許可を得る（道具の許可の画面でよい）。',
+    '',
+    '## 手順',
+    `0. 持ち主に 1 つだけ聞く:「サーバーの住所 ${origin} は、あなたがいつも開いているサンダーボルトの住所と同じですか？」違う・分からないなら止まる。`,
+    '1. このパソコンの種類を確かめる。Windows（64bit）か Mac（`uname -s` が Darwin）なら次へ。それ以外なら止まり、「受け取り役は Windows と Mac だけです」と伝える。',
+    '2. `claude --version` が動くか確かめる。動かなければ止まり、「受け取り役は依頼を Claude Code で動かすので、先に Claude Code を入れてログインしてください（https://code.claude.com/docs/en/setup ）。入れたら、サイトで指示文をもう一度コピーして貼ってください」と伝える。Claude Code を自分で入れない。',
+    '3〜5 は、Codex ではサンドボックスの外での実行が要る（ネットと、作業フォルダの外への書き込みを使う）。承認を求めるときは「受け取り役を落として入れるため」と添える。コマンドごとに今いるフォルダが戻ることがあるので、ファイルは必ずフルパスで指す。',
+    '3. 一時フォルダへ落とす（このパソコンに合う 1 つ）',
+    ...(win ? [
+      `   - Windows の PowerShell: curl.exe -fL -o "$env:TEMP\\${win.file}" ${origin}/downloads/${win.file}`,
+      `   - Windows の Git Bash:   curl.exe -fL -o "$TEMP/${win.file}" ${origin}/downloads/${win.file}`,
+    ] : [`   - Windows: ${missing('Windows')}`]),
+    ...(mac ? [`   - Mac:                   curl -fL -o "$TMPDIR/${mac.file}" ${origin}/downloads/${mac.file}`] : [`   - Mac: ${missing('Mac')}`]),
+    '4. 指紋を確かめる',
+    ...(win ? [
+      `   - Windows の PowerShell: (Get-FileHash "$env:TEMP\\${win.file}" -Algorithm SHA256).Hash`,
+      `   - Windows の Git Bash:   certutil -hashfile "$TEMP/${win.file}" SHA256（出力から 64 文字の 16 進を抜き出す）`,
+    ] : [`   - Windows: ${missing('Windows')}`]),
+    ...(mac ? [`   - Mac:                   shasum -a 256 "$TMPDIR/${mac.file}"`] : [`   - Mac: ${missing('Mac')}`]),
+    '   大文字・小文字を区別せず、上の指紋と 1 文字でも違えば、実行せずに止まる。',
+    '5. 入れる',
+    ...(win ? [
+      `   - Windows の PowerShell: & "$env:TEMP\\${win.file}" --setup --server ${origin} --code ${code}`,
+      `   - Windows の Git Bash:   "$TEMP/${win.file}" --setup --server ${origin} --code ${code}`,
+    ] : [`   - Windows: ${missing('Windows')}`]),
+    ...(mac ? [`   - Mac: chmod +x "$TMPDIR/${mac.file}" のあと "$TMPDIR/${mac.file}" --setup --server ${origin} --code ${code}`] : [`   - Mac: ${missing('Mac')}`]),
+    '6. 最後の行で判断する',
+    '   - RESULT=OK: 「つながりました。サンダーボルトの画面に戻ってください。1〜2 分でテストの依頼が返り、緑になります」と伝えて終える。',
+    '   - RESULT=NG <理由コード>: その前の日本語の 1 行（次にすることも書いてある）をそのまま見せて止まる。日本語が化けて読めないときは、理由コードをそのまま伝える。つなぐ鍵は 1 回しか使えないので、同じコマンドをくり返さない。',
+    '',
+    '## してはいけないこと',
+    '- つなぐ鍵を、手順 5 のコマンドの外（ファイル・メモ・ゴール・コメント）に書く',
+    '- 手順にないコマンド、ほかのファイルを消す・書き換える操作、Claude Code を自分で入れること',
+    '- 指紋が合わないファイル、上の住所と違う所から落としたファイルを動かす',
+  ];
+  return lines.filter((line): line is string => line !== null).join('\n');
+}

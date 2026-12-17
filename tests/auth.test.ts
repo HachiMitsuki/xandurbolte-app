@@ -44,7 +44,7 @@ describe('認証API（メモリ保管庫 + Hono app.request）', () => {
     const registration = await post('register', { ...credentials, email: ' YOU@EXAMPLE.COM ' });
     expect(registration.status).toBe(201);
     const result = await registration.json();
-    expect(result).toEqual({ user: { id: expect.any(String), email: credentials.email, trusted: true } });
+    expect(result).toEqual({ user: { id: expect.any(String), email: credentials.email, trusted: true, connect_goal_id: null, connect_goal_offered: false } });
     const sessionCookie = cookie(registration);
     const token = tokenFromCookie(sessionCookie);
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);

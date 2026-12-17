@@ -1,0 +1,56 @@
+# Builds the receiver for macOS (Apple Silicon + Intel in one file) on GitHub's macOS machine.
+# It only runs in the public repository: the private development repository would spend the free minutes.
+name: receiver-macos
+
+# next: the owner's server takes it first, so the Mac file for a new receiver is made from next (see RELEASING.md).
+on:
+  push:
+    branches: [next, release]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event.repository.private == false
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: receiver-rs
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build (Apple Silicon)
+        run: cargo build --release --locked --target aarch64-apple-darwin
+
+      - name: Build (Intel)
+        run: cargo build --release --locked --target x86_64-apple-darwin
+
+      - name: One file with both
+        run: |
+          mkdir -p out
+          lipo -create \
+            target/aarch64-apple-darwin/release/xandurbolte-receiver-rs \
+            target/x86_64-apple-darwin/release/xandurbolte-receiver-rs \
+            -output out/xandurbolte-receiver-macos
+          chmod +x out/xandurbolte-receiver-macos
+          lipo -info out/xandurbolte-receiver-macos
+          cd out
+          shasum -a 256 xandurbolte-receiver-macos > xandurbolte-receiver-macos.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          # The name `gh run download -n receiver-macos` uses in RELEASING.md.
+          name: receiver-macos
+          path: |
+            receiver-rs/out/xandurbolte-receiver-macos
+            receiver-rs/out/xandurbolte-receiver-macos.sha256
+          if-no-files-found: error

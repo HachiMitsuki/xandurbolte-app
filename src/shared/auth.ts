@@ -12,6 +12,10 @@ export interface PublicUser {
  */
 export interface SessionUser extends PublicUser {
   trusted: boolean;
+  /** 「PCとつなぐ」ゴールの ID（まだ無ければ null）。 */
+  connect_goal_id: string | null;
+  /** 「PCとつなぐ」ゴールを用意する手続きを済ませたか（上限で作れなかった場合も true）。 */
+  connect_goal_offered: boolean;
 }
 
 export interface AuthResponse {

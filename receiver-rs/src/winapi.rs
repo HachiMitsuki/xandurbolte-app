@@ -1,0 +1,316 @@
+use crate::util::{self, Result, Secret};
+use std::{
+    ffi::c_void,
+    fs,
+    mem::{size_of, zeroed},
+    os::windows::ffi::OsStrExt,
+    path::Path,
+    ptr::{null, null_mut},
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Security::{Authorization::ConvertSidToStringSidW, Cryptography::*, *},
+    Storage::FileSystem::*,
+    System::{Diagnostics::ToolHelp::*, Threading::*},
+    UI::{
+        Shell::ShellExecuteW,
+        WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL},
+    },
+};
+
+pub fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+    s.as_ref().encode_wide().chain(Some(0)).collect()
+}
+pub struct Handle(pub HANDLE);
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+pub fn move_file(from: &Path, to: &Path, replace: bool) -> Result<()> {
+    unsafe {
+        if MoveFileExW(wide(from).as_ptr(), wide(to).as_ptr(), if replace { MOVEFILE_REPLACE_EXISTING } else { 0 }) == 0
+        {
+            Err(())
+        } else {
+            Ok(())
+        }
+    }
+}
+pub fn missing() -> bool {
+    matches!(unsafe { GetLastError() }, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
+}
+pub fn unique() -> Result<String> {
+    let mut bytes = [0u8; 16];
+    unsafe {
+        if BCryptGenRandom(null_mut(), bytes.as_mut_ptr(), 16, BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0 {
+            return Err(());
+        }
+    }
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+pub fn protect(text: &str) -> Result<String> {
+    let mut plain: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let input = CRYPT_INTEGER_BLOB { cbData: plain.len().try_into().map_err(|_| ())?, pbData: plain.as_mut_ptr() };
+    let mut output = unsafe { zeroed() };
+    let ok =
+        unsafe { CryptProtectData(&input, null(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output) };
+    for b in &mut plain {
+        unsafe {
+            std::ptr::write_volatile(b, 0);
+        }
+    }
+    if ok == 0 {
+        return Err(());
+    }
+    let encoded = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    unsafe {
+        LocalFree(output.pbData as *mut c_void);
+    }
+    Ok(encoded)
+}
+pub fn unprotect(hex: &str) -> Result<Secret> {
+    let hex = hex.trim_start_matches('\u{feff}').trim();
+    if hex.len() % 2 != 0 || hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(());
+    }
+    let mut bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| ()))
+        .collect::<Result<_>>()?;
+    let input = CRYPT_INTEGER_BLOB { cbData: bytes.len().try_into().map_err(|_| ())?, pbData: bytes.as_mut_ptr() };
+    let mut output = unsafe { zeroed() };
+    if unsafe { CryptUnprotectData(&input, null_mut(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output) }
+        == 0
+    {
+        return Err(());
+    }
+    let data = unsafe { std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize) };
+    let mut units: Vec<u16> = data.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    let decoded = if data.len() % 2 == 0 { String::from_utf16(&units).map(Secret).map_err(|_| ()) } else { Err(()) };
+    for b in data {
+        unsafe {
+            std::ptr::write_volatile(b, 0);
+        }
+    }
+    for u in &mut units {
+        unsafe {
+            std::ptr::write_volatile(u, 0);
+        }
+    }
+    unsafe {
+        LocalFree(output.pbData as *mut c_void);
+    }
+    decoded
+}
+pub fn read_protected(path: &Path) -> Result<Secret> {
+    unprotect(&fs::read_to_string(path).map_err(|_| ())?)
+}
+pub fn write_protected(path: &Path, text: &str) -> Result<()> {
+    util::atomic(path, protect(text)?.as_bytes())
+}
+fn sid() -> Result<String> {
+    unsafe {
+        let mut token = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return Err(());
+        }
+        let token = Handle(token);
+        let mut length = 0;
+        GetTokenInformation(token.0, TokenUser, null_mut(), 0, &mut length);
+        if length == 0 {
+            return Err(());
+        }
+        let mut buf = vec![0usize; (length as usize).div_ceil(size_of::<usize>())];
+        if GetTokenInformation(token.0, TokenUser, buf.as_mut_ptr().cast(), length, &mut length) == 0 {
+            return Err(());
+        }
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut text = null_mut();
+        if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 {
+            return Err(());
+        }
+        let mut len = 0;
+        while *text.add(len) != 0 {
+            len += 1;
+        }
+        let result = String::from_utf16(std::slice::from_raw_parts(text, len)).map_err(|_| ());
+        LocalFree(text.cast());
+        result
+    }
+}
+pub struct Mutex(Handle);
+impl Mutex {
+    pub fn acquire(dir: &Path, default: &Path) -> Result<Self> {
+        let path = std::path::absolute(dir).map_err(|_| ())?;
+        let default = std::path::absolute(default).map_err(|_| ())?;
+        let mut name = format!("Local\\XandurbolteReceiver-{}", sid()?);
+        if path.to_string_lossy().trim_end_matches('\\').to_lowercase()
+            != default.to_string_lossy().trim_end_matches('\\').to_lowercase()
+        {
+            name.push_str(&format!("-{:016x}", util::fnv_path(&path)));
+        }
+        unsafe {
+            let h = Handle(CreateMutexW(null(), 0, wide(name).as_ptr()));
+            if h.0.is_null() {
+                return Err(());
+            }
+            match WaitForSingleObject(h.0, 0) {
+                WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self(h)),
+                _ => Err(()),
+            }
+        }
+    }
+}
+impl Drop for Mutex {
+    fn drop(&mut self) {
+        unsafe {
+            ReleaseMutex(self.0 .0);
+        }
+    }
+}
+pub fn process_stamp(pid: u32) -> Option<String> {
+    unsafe {
+        let h = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid));
+        if h.0.is_null() {
+            return None;
+        }
+        // A process that has exited but whose object another program still holds open is gone for
+        // PowerShell's Get-Process, so it has no start stamp here either (a kept console is then forgotten).
+        let mut code = 0;
+        if GetExitCodeProcess(h.0, &mut code) == 0 || code != STILL_ACTIVE as u32 {
+            return None;
+        }
+        let (mut created, mut exited, mut kernel, mut user) = (zeroed(), zeroed(), zeroed(), zeroed());
+        if GetProcessTimes(h.0, &mut created, &mut exited, &mut kernel, &mut user) == 0 {
+            return None;
+        }
+        Some((((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64).to_string())
+    }
+}
+pub fn process_alive(pid: u32) -> bool {
+    unsafe {
+        let h = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid));
+        if h.0.is_null() {
+            // PowerShell's Get-Process -Id only asks whether the process exists: one this user may not
+            // open (higher integrity, say) still exists, so a working session is not taken for ended.
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut code = 0;
+        GetExitCodeProcess(h.0, &mut code) != 0 && code == STILL_ACTIVE as u32
+    }
+}
+pub fn process_tree(root: u32) -> Vec<u32> {
+    unsafe {
+        let snap = Handle(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+        let mut edges = Vec::new();
+        let mut e: PROCESSENTRY32W = zeroed();
+        e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        if snap.0 != INVALID_HANDLE_VALUE && Process32FirstW(snap.0, &mut e) != 0 {
+            loop {
+                edges.push((e.th32ParentProcessID, e.th32ProcessID));
+                if Process32NextW(snap.0, &mut e) == 0 {
+                    break;
+                }
+            }
+        }
+        let mut stack = vec![root];
+        let mut order = Vec::new();
+        while let Some(pid) = stack.pop() {
+            if order.contains(&pid) {
+                continue;
+            }
+            order.push(pid);
+            stack.extend(edges.iter().filter(|(p, c)| *p == pid && *c != pid).map(|(_, c)| *c));
+        }
+        order.reverse();
+        order
+    }
+}
+pub fn kill_tree(pid: u32) {
+    for id in process_tree(pid) {
+        unsafe {
+            let h = Handle(OpenProcess(PROCESS_TERMINATE, 0, id));
+            if !h.0.is_null() {
+                TerminateProcess(h.0, 1);
+            }
+        }
+    }
+}
+pub fn quote(t: &str) -> String {
+    let mut result = String::from("\"");
+    let mut slashes = 0;
+    for c in t.chars() {
+        if c == '\\' {
+            slashes += 1;
+            continue;
+        }
+        if c == '"' {
+            result.push_str(&"\\".repeat(slashes * 2 + 1));
+        } else {
+            result.push_str(&"\\".repeat(slashes));
+        }
+        slashes = 0;
+        result.push(c);
+    }
+    result.push_str(&"\\".repeat(slashes * 2));
+    result.push('"');
+    result
+}
+pub fn hidden_console(exe: &Path, args: &[String], cwd: &Path) -> Result<u32> {
+    unsafe {
+        let command = std::iter::once(exe.to_string_lossy().into_owned())
+            .chain(args.iter().cloned())
+            .map(|s| quote(&s))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut command = wide(command);
+        let mut startup: STARTUPINFOW = zeroed();
+        startup.cb = size_of::<STARTUPINFOW>() as u32;
+        startup.dwFlags = STARTF_USESHOWWINDOW;
+        startup.wShowWindow = SW_HIDE as u16;
+        let mut process = zeroed();
+        if CreateProcessW(
+            wide(exe).as_ptr(),
+            command.as_mut_ptr(),
+            null(),
+            null(),
+            0,
+            CREATE_NEW_CONSOLE,
+            null(),
+            wide(cwd).as_ptr(),
+            &startup,
+            &mut process,
+        ) == 0
+        {
+            return Err(());
+        }
+        let _process = Handle(process.hProcess);
+        let _thread = Handle(process.hThread);
+        Ok(process.dwProcessId)
+    }
+}
+pub fn open_session(session: &str) -> Result<()> {
+    unsafe {
+        let result = ShellExecuteW(
+            null_mut(),
+            wide("open").as_ptr(),
+            wide(format!("claude://resume?session={session}")).as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        );
+        if result as isize <= 32 {
+            Err(())
+        } else {
+            Ok(())
+        }
+    }
+}

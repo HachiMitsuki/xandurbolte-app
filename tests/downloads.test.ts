@@ -273,3 +273,80 @@ describe('ログインなしで渡す更新用のファイル（パソコン版�
     expect(next).not.toHaveBeenCalled();
   });
 });
+
+describe('ログインなしで渡す受け取り役（receiver-rs）の配布', () => {
+  const sha = 'a'.repeat(64);
+  const receiverManifest = {
+    version: '0.2.0',
+    files: {
+      'windows-x64': { file: 'xandurbolte-receiver-x64.exe', sha256: sha },
+      'macos-universal': { file: 'xandurbolte-receiver-macos', sha256: 'b'.repeat(64) },
+    },
+  };
+  const json = (value: unknown) => new Response(JSON.stringify(value), {
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=3600' },
+  });
+  // stores を渡さない。ログインの確かめ（D1）を呼べば落ちる＝呼んでいないことの確認になる。
+  const publicRequest = (downloadPath: string, next: () => Promise<Response>, init: RequestInit = {}) =>
+    handleDownload(new Request(`${origin}${downloadPath}`, init), {} as Bindings, next);
+
+  it.each([
+    ['/downloads/xandurbolte-receiver-x64.exe', 'attachment; filename="xandurbolte-receiver-x64.exe"'],
+    ['/downloads/xandurbolte-receiver-macos', 'attachment; filename="xandurbolte-receiver-macos"'],
+    ['/downloads/Xandurbolte_x64-setup.exe', 'attachment; filename="Xandurbolte_x64-setup.exe"'],
+  ])('実行ファイルはログインなしで 200・正しいファイル名 (%s)', async (downloadPath, disposition) => {
+    const next = vi.fn(async () => new Response(installer, { headers: { 'Content-Type': 'application/x-msdownload' } }));
+    const response = await publicRequest(downloadPath, next);
+    expect(response.status).toBe(200);
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(response.headers.get('content-disposition')).toBe(disposition);
+    expect(response.headers.get('cache-control')).toBe('public, no-cache');
+    if (downloadPath.endsWith('macos')) expect(response.headers.get('content-type')).toBe('application/octet-stream');
+  });
+
+  it.each(['GET', 'HEAD'])('receiver.json は正しい形なら 200・no-store・中身はそのまま (%s)', async (method) => {
+    const response = await publicRequest('/downloads/receiver.json', async () => json(receiverManifest), { method });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/json; charset=UTF-8');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    if (method === 'GET') expect(await response.json()).toEqual(receiverManifest);
+    else expect(await response.text()).toBe('');
+  });
+
+  it('files は片方だけでもよい', async () => {
+    const only = { version: '0.2.0', files: { 'windows-x64': receiverManifest.files['windows-x64'] } };
+    expect((await publicRequest('/downloads/receiver.json', async () => json(only))).status).toBe(200);
+  });
+
+  const win = (entry: unknown) => ({ version: '0.2.0', files: { 'windows-x64': entry } });
+  it.each([
+    ['指紋が短い', win({ file: 'a.exe', sha256: 'a'.repeat(63) })],
+    ['指紋が長い', win({ file: 'a.exe', sha256: 'a'.repeat(65) })],
+    ['指紋が大文字', win({ file: 'a.exe', sha256: 'A'.repeat(64) })],
+    ['file に ../', win({ file: '../a.exe', sha256: sha })],
+    ['file に /', win({ file: 'x/a.exe', sha256: sha })],
+    ['file に \\', win({ file: 'x\\a.exe', sha256: sha })],
+    ['file が ..', win({ file: '..', sha256: sha })],
+    ['files が空', { version: '0.2.0', files: {} }],
+    ['files が無い', { version: '0.2.0' }],
+    ['version が違う形', { ...win({ file: 'a.exe', sha256: sha }), version: '0.2' }],
+    ['知らない対象', { version: '0.2.0', files: { 'linux-x64': { file: 'a', sha256: sha } } }],
+  ])('receiver.json が使えない形なら 404 (%s)', async (_name, value) => {
+    const response = await publicRequest('/downloads/receiver.json', async () => json(value));
+    expect(response.status).toBe(404);
+    expect(await response.text()).toBe('そのファイルはありません。');
+  });
+
+  it.each([
+    ['未配置', () => new Response('Not found', { status: 404 })],
+    ['SPA 代替の HTML', () => new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } })],
+  ])('receiver.json の代わりが SPA の HTML や未配置なら 404 (%s)', async (_name, make) => {
+    expect((await publicRequest('/downloads/receiver.json', async () => make())).status).toBe(404);
+  });
+
+  it('受け取り役の実行ファイルの代わりの HTML も 404', async () => {
+    const response = await publicRequest('/downloads/xandurbolte-receiver-macos', async () =>
+      new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } }));
+    expect(response.status).toBe(404);
+  });
+});

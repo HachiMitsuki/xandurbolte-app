@@ -1,0 +1,28 @@
+/** 「PCとつなぐ」ゴールの中身（サーバーが作る）と、つなぐ状況の形。 */
+export const connectGoalTitle = 'PCとつなぐ（このパソコンで Claude に頼めるようにする）';
+export const connectGoalIdeal = 'ゴールの画面で「Claude に頼む」を押すと、自分のパソコンの Claude Code が動き、結果がここに返る。';
+export const connectGoalBody = `このゴールの画面の「つなぐ」パネルで、指示文をコピーして自分の Claude Code か Codex に貼ると、AI がこのパソコンに「受け取り役」を入れます。
+
+## 何が入るか
+- 受け取り役（小さな常駐プログラム）。ログオンしている間、1 分おきにサーバーへ依頼を見に行きます。
+- 「Claude に頼む」の依頼は、このパソコンの Claude Code が確認なしで動かします。
+
+## つながると
+- このゴールに「つながりました」と書かれ、テストの依頼が自動で 1 件出ます。テストが終わるとこのゴールが自動で完了します。
+
+## 外すとき
+- 受け取り役を --uninstall --remove-config で動かすと、止めて設定も消えます。
+
+## このゴールについて
+- 消してかまいません。消したあとは、AI の口の画面のボタンから作り直せます。`;
+
+export const connectTestText = 'つながりの確かめです。『テストOK』とだけ返してください。ファイルやゴールは変えないでください。';
+export const connectTestRequestedBy = 'サンダーボルト（つながりの確かめ）';
+
+export interface ConnectStatus {
+  goal_id: string | null;
+  code: { expires_at: string } | null;
+  /** added_at はそのパソコンをつないだ時刻（「まだ来ない」の経過を数える）。 */
+  machine: { id: string; name: string; seen: boolean; added_at: string } | null;
+  test: { id: string; status: string; error: string | null } | null;
+}

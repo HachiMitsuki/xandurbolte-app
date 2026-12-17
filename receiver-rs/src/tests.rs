@@ -1,0 +1,945 @@
+use super::*;
+use serde_json::{json, Value};
+use std::{fs, time::Instant};
+
+const SESSION: &str = "01234567-89ab-cdef-0123-456789abcdef";
+struct Temp {
+    path: PathBuf,
+    root: PathBuf,
+}
+impl Temp {
+    fn new() -> Self {
+        let root = env::current_dir().unwrap().join("target");
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let path = root.join(format!("receiver-test-{}", winapi::unique().unwrap()));
+        fs::create_dir(&path).unwrap();
+        Self { path, root }
+    }
+    fn join(&self, p: &str) -> PathBuf {
+        self.path.join(p)
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        if let Ok(path) = self.path.canonicalize() {
+            if path.parent() == Some(self.root.as_path())
+                && path.file_name().unwrap_or_default().to_string_lossy().starts_with("receiver-test-")
+            {
+                let _ = fs::remove_dir_all(path);
+            }
+        }
+    }
+}
+fn rec(v: Value) -> Record {
+    record(v).unwrap()
+}
+
+/// Manual interop check with PowerShell (not run by default): writes a DPAPI file the way the receiver does,
+/// to the path in XB_INTEROP_OUT, and reads back the file in XB_INTEROP_IN (written by PowerShell's
+/// ConvertFrom-SecureString) expecting the text in XB_INTEROP_EXPECT.
+/// Run: cargo test --offline interop_with_powershell -- --ignored
+#[test]
+#[ignore]
+fn interop_with_powershell() {
+    let text = "Xandurbolte interop \u{3042}\u{1F600} test";
+    if let Ok(out) = env::var("XB_INTEROP_OUT") {
+        winapi::write_protected(Path::new(&out), text).unwrap();
+    }
+    if let (Ok(input), Ok(expect)) = (env::var("XB_INTEROP_IN"), env::var("XB_INTEROP_EXPECT")) {
+        let secret = winapi::read_protected(Path::new(&input)).unwrap();
+        assert_eq!(secret.0.as_str(), expect);
+    }
+}
+fn request() -> Record {
+    rec(json!({"id":"req-1","prompt":"test only","model":"sonnet","claude_session_id":SESSION,"goal":{"title":"test"}}))
+}
+fn run_record() -> Record {
+    runs::base(&request(), "desktop", 100000, vec![])
+}
+fn entry(status: &str) -> Record {
+    rec(json!({"sessionId":SESSION,"pid":123,"status":status,"cwd":"D:\\work\\","startedAt":100000}))
+}
+fn poll(run: &mut Record, status: Option<&str>, now: i64, limit: f64) -> runs::Poll {
+    let entries: Vec<_> = status.map(entry).into_iter().collect();
+    runs::update(run, &entries, &[], "d:\\WORK", limit, now)
+}
+
+#[test]
+fn validators_and_scalar_limits() {
+    assert!(uuid(SESSION));
+    for bad in ["", "../file", "01234567-89ab-cdef-0123-456789abcdeg", &format!("{SESSION}\n")] {
+        assert!(!uuid(bad));
+    }
+    for valid in ["a", "A_9-", &"a".repeat(80)] {
+        assert!(inapp_id(valid));
+    }
+    for bad in ["", "x/y", "x.y", "x\n", &"a".repeat(81)] {
+        assert!(!inapp_id(bad));
+    }
+    assert!(task_id("xandurbolte-a"));
+    assert!(task_id(&format!("xandurbolte-{}", "a".repeat(52))));
+    for bad in [
+        "xandurbolte-",
+        "xandurbolte-A",
+        "xandurbolte--a",
+        "xandurbolte-a\n",
+        &format!("xandurbolte-{}", "a".repeat(53)),
+    ] {
+        assert!(!task_id(bad));
+    }
+    assert!(app_session(&format!("local_{SESSION}")));
+    assert!(app_session(&format!("local_{}", "-".repeat(36))));
+    assert!(!app_session(&format!("LOCAL_{SESSION}")));
+    assert!(!app_session(&format!("local_{SESSION}\n")));
+    let key = format!("xbm_{}", "a".repeat(43));
+    assert!(machine_key(&key));
+    assert!(!machine_key(&(key + "\n")));
+    assert!(!machine_key(&format!("xbm_{}", "a".repeat(42))));
+    assert!(token(&"a".repeat(200), 200));
+    assert!(!token(&"a".repeat(201), 200));
+    assert!(!token("a\n", 200));
+    assert!(model("fable"));
+    assert!(!model("Sonnet"));
+    // haiku goes to Claude Code, but not to the in-app path (no scheduled task for it).
+    assert!(!model("haiku"));
+    for m in ["haiku", "sonnet", "opus", "fable"] {
+        assert!(cli_model(m));
+    }
+    assert!(!cli_model("Haiku") && !cli_model("") && !cli_model("opus[1m]"));
+    for e in ["low", "medium", "high", "xhigh"] {
+        assert!(effort(e));
+    }
+    assert!(!effort("max") && !effort("XHIGH") && !effort("") && !effort("high "));
+    assert_eq!(limit_text("a😀𠮷z", 3), "a😀𠮷");
+    assert_eq!(limit_text("😀", 0), "");
+}
+#[test]
+fn title_removes_unicode_categories() {
+    assert_eq!(clean_title(" \0A\n\u{ad}\u{200d}\u{2028}\u{2029}\u{e0001}\u{e0061}\u{13430}😀 B\t "), "A😀 B");
+    assert_eq!(clean_title(&"😀".repeat(81)).chars().count(), 80);
+    assert_eq!(clean_title("e\u{301}"), "e\u{301}");
+    let mut r = request();
+    r.insert("goal".into(), json!({"title":"\n\u{feff}"}));
+    assert_eq!(remote_name(&r), "【Xandurbolte】Claude req-1");
+}
+#[test]
+fn time_roundtrip_and_o_shape() {
+    assert_eq!(format_ticks(0), "1970-01-01T00:00:00.0000000Z");
+    assert_eq!(format_ticks(-1), "1969-12-31T23:59:59.9999999Z");
+    let t = "2026-12-11T06:21:04.1234567Z";
+    assert_eq!(format_ticks(parse_time(t).unwrap() * 10000 + 4567), t);
+    assert_eq!(parse_time("2026-12-11T15:21:04.123+09:00"), parse_time(t));
+    assert_eq!(parse_time("2024-02-29T00:00:00Z"), Some(1709164800000));
+    for bad in ["bad", "2025-02-29T00:00:00Z", "2026-01-01T24:00:00Z", "2026-01-01T00:00:00.Z"] {
+        assert_eq!(parse_time(bad), None);
+    }
+    let now = utc_now();
+    assert_eq!(now.len(), 28);
+    assert_eq!(&now[19..20], ".");
+    assert!(now[20..27].bytes().all(|b| b.is_ascii_digit()));
+    assert!(now.ends_with('Z'));
+}
+#[test]
+fn url_validation_matches_reference_cases() {
+    for valid in [
+        "https://example.com",
+        "HTTPS://Example.com/",
+        "https://example.com:8443/",
+        "https://example.com/a/../",
+        "http://localhost:8080",
+        "http://127.0.0.2",
+        "http://127.1",
+        "http://2130706433",
+        "http://[::1]:8000",
+        "http://[::ffff:127.0.0.1]",
+        "http://[::127.0.0.1]",
+        "https://example.com//../",
+        "http://loopback",
+        "https://example.com:0/",
+    ] {
+        assert!(http::Origin::parse(valid).is_ok(), "{valid}");
+    }
+    for invalid in [
+        "",
+        "/relative",
+        "ftp://localhost",
+        "http://example.com",
+        "http://localhost.evil",
+        "http://localhost.",
+        "https://user:pass@example.com",
+        "https://example.com?q=1",
+        "https://example.com?",
+        "https://example.com#",
+        "https://example.com/api",
+        "https://example.com//",
+        "https://example.com/%2e",
+        "https://example.com:65536",
+        "https://example.com:abc",
+        "https://",
+        "https://[invalid]",
+        "https://a b",
+        "https://a..b",
+        "https://!foo",
+        "http://[::ffff:127.0.0.2]",
+    ] {
+        assert!(http::Origin::parse(invalid).is_err(), "{invalid}");
+    }
+    let o = http::Origin::parse("http://127.1:82").unwrap();
+    assert_eq!((o.host.as_str(), o.port, o.secure), ("127.0.0.1", 82, false));
+    assert_eq!(escape("a/b ?日本"), "a%2Fb%20%3F%E6%97%A5%E6%9C%AC");
+}
+#[test]
+fn payload_waiting_errors_redaction_and_empty_session() {
+    let mut req = request();
+    put(&mut req, "claude_session_id", "");
+    let output =
+        json!({"result":"before key\u{0000}\r\n 【返事待ち】 \r\n","is_error":false,"session_id":SESSION}).to_string();
+    let p = claude::parse_output(&output, true, &req, "key").unwrap();
+    assert_eq!(p["status"], "waiting");
+    assert_eq!(p["result"], "before [redacted]\r\n 【返事待ち】 \r\n");
+    assert_eq!(p.as_object().unwrap().len(), 4);
+    let p = claude::parse_output(r#"{"result":"ok","is_error":false,"session_id":""}"#, true, &req, "").unwrap();
+    assert!(p["claude_session_id"].is_null());
+    assert_eq!(p["error"], "Claude returned no session ID.");
+    let p = claude::parse_output(&output, false, &req, "").unwrap();
+    assert_eq!(p["status"], "failed");
+    assert_eq!(p["error"], "Claude reported an execution error.");
+    for raw in ["[]", "{}", r#"{"result":1,"is_error":false}"#, r#"{"result":"x","is_error":"false"}"#] {
+        assert!(claude::parse_output(raw, true, &req, "").is_err());
+    }
+    let long = format!("{}\n{MARKER}", "😀".repeat(20001));
+    let p =
+        claude::parse_output(&json!({"result":long,"is_error":false,"session_id":"id_1"}).to_string(), true, &req, "")
+            .unwrap();
+    assert_eq!(p["status"], "waiting");
+    assert_eq!(p["result"].as_str().unwrap().chars().count(), 20000);
+    assert!(normalize_payload(&json!({"status":"done","result":"","claude_session_id":"","extra":true}))
+        ["claude_session_id"]
+        .is_null());
+    let mut run = run_record();
+    put(&mut run, "last_active", "waiting");
+    let p = runs::reply_payload(&run, "gone", None, "");
+    assert_eq!(p["status"], "waiting");
+    assert_eq!(p["result"], format!("{WAIT_NOTE}\n\n{MARKER}"));
+    assert_eq!(runs::reply_payload(&run, "idle", None, "")["error"], "Claude returned no reply.");
+    assert_eq!(runs::reply_payload(&run, "idle", Some("text\n【返事待ち】"), "")["status"], "waiting");
+}
+#[test]
+fn desktop_grace_idle_confirmation_and_discovery() {
+    let mut run = run_record();
+    assert_eq!(poll(&mut run, Some("idle"), 130000, 0.0), runs::Poll::Pending);
+    assert_eq!(l(&run, "idle_since_ms"), 0);
+    assert_eq!(poll(&mut run, Some("idle"), 130001, 0.0), runs::Poll::Pending);
+    assert_eq!(poll(&mut run, Some("idle"), 135000, 0.0), runs::Poll::Pending);
+    assert_eq!(poll(&mut run, Some("idle"), 135001, 0.0), runs::Poll::Reply("idle".into()));
+    let mut run = run_record();
+    put(&mut run, "session", "");
+    let entries = vec![entry("idle")];
+    assert_eq!(runs::update(&mut run, &entries, &[], "d:\\work", 0.0, 102000), runs::Poll::Pending);
+    assert_eq!(s(&run, "session"), SESSION);
+    assert_eq!(l(&run, "watch_ms"), 102000);
+    let mut new_run = run_record();
+    put(&mut new_run, "session", "");
+    assert_eq!(runs::find_session(&new_run, &entries, &[SESSION.into()], "d:\\work"), None);
+    assert_eq!(runs::update(&mut new_run, &[], &[], "d:\\work", 0.0, 699999), runs::Poll::Pending);
+    assert!(
+        matches!(runs::update(&mut new_run,&[],&[],"d:\\work",0.0,700000),runs::Poll::Finish(p) if p["claude_session_id"].is_null())
+    );
+}
+#[test]
+fn desktop_waiting_busy_limit_gap_and_idle_reset() {
+    let mut run = run_record();
+    assert_eq!(poll(&mut run, Some("busy"), 101000, 60.0), runs::Poll::Pending);
+    assert_eq!(n(&run, "busy_seconds"), 1.0);
+    assert_eq!(poll(&mut run, Some("waiting"), 9000000, 60.0), runs::Poll::Pending);
+    assert_eq!(n(&run, "busy_seconds"), 1.0);
+    assert!(yes(&run, "seen_working"));
+    assert_eq!(poll(&mut run, Some("busy"), 9100000, 60.0), runs::Poll::Pending);
+    assert_eq!(n(&run, "busy_seconds"), 11.0);
+    assert_eq!(poll(&mut run, Some("idle"), 9101000, 60.0), runs::Poll::Pending);
+    poll(&mut run, Some("busy"), 9102000, 60.0);
+    assert_eq!(l(&run, "idle_since_ms"), 0);
+    put(&mut run, "busy_seconds", 59.0);
+    assert!(
+        matches!(poll(&mut run,Some("busy"),9103000,60.0),runs::Poll::Finish(p) if p["error"]=="Claude timed out after 1 minutes.")
+    );
+    assert_eq!(runs::busy_limit(&rec(json!({"busy_limit_minutes":"2"}))), 0.0);
+    assert_eq!(runs::busy_limit(&rec(json!({"busy_limit_minutes":1.5}))), 90.0);
+}
+#[test]
+fn kept_consoles_expiry_limit_and_unknown_protection() {
+    let now = 100000000;
+    let kept:Vec<_>=(0..8).map(|i|rec(json!({"session":SESSION,"launcher_pid":i+1,"launcher_start":"1","remote_pid":i.to_string(),"active_ms":now-1000+i}))).collect();
+    let entries: Vec<_> = (0..8).map(|i| rec(json!({"pid":i,"status":if i==0 {"busy"} else {"idle"}}))).collect();
+    let (left, closed) = runs::select_kept(kept.clone(), &entries, &[true; 8], now);
+    assert_eq!(left.len(), 5);
+    assert_eq!(closed.iter().map(|r| s(r, "remote_pid")).collect::<Vec<_>>(), vec!["1", "2", "3"]);
+    assert_eq!(l(&left[0], "active_ms"), now);
+    let mut kept = kept[..3].to_vec();
+    put(&mut kept[0], "active_ms", now - 86400000);
+    put(&mut kept[1], "active_ms", now - 86400000);
+    put(&mut kept[2], "active_ms", now - 86400000);
+    let (left, closed) = runs::select_kept(kept, &entries[..2], &[true; 3], now);
+    assert_eq!(closed.len(), 1);
+    assert_eq!(s(&closed[0], "remote_pid"), "1");
+    assert_eq!(left.len(), 2);
+    let (left, closed) = runs::select_kept(left, &[], &[false, true], now);
+    assert_eq!(left.len(), 1);
+    assert!(closed.is_empty());
+}
+#[test]
+fn transcript_last_valid_reply_with_crlf_and_time_filter() {
+    let tmp = Temp::new();
+    fs::create_dir_all(tmp.join("projects/project")).unwrap();
+    let path = tmp.join(&format!("projects/project/{SESSION}.jsonl"));
+    let lines = [
+        r#"{"type":"assistant","timestamp":"2026-12-11T00:00:00Z","message":{"content":[{"type":"text","text":"old"}]}}"#,
+        r#"{"type":"assistant","timestamp":"bad","message":{"content":[{"type":"text","text":"bad"}]}}"#,
+        r#"{"type":"user","timestamp":"2026-12-11T02:00:00Z","message":{"content":[{"type":"text","text":"user"}]}}"#,
+        r#"{"type":"assistant","timestamp":"2026-12-11T02:00:00Z","message":{"content":[{"type":"text","text":" first "},{"type":"tool_use"},{"type":"text","text":"second "}]}}"#,
+        r#"{"type":"assistant","timestamp":"2026-12-11T03:00:00Z","message":{"content":[{"type":"text","text":"  "}]}}"#,
+        r#"{"type":"assistant","timestamp":"2026-12-11T04:00:00Z","broken""#,
+    ];
+    fs::write(&path, lines.join("\n")).unwrap();
+    assert_eq!(
+        sessions::read_reply(&tmp.path, SESSION, parse_time("2026-12-11T01:00:00Z").unwrap()).unwrap(),
+        Some("first \r\nsecond".into())
+    );
+    assert_eq!(sessions::read_reply(&tmp.path, SESSION, parse_time("2026-12-12T00:00:00Z").unwrap()).unwrap(), None);
+    // A line that is not valid UTF-8 (being written right now) does not make the transcript unreadable.
+    let mut bytes = lines.join("\r\n").into_bytes();
+    bytes.extend_from_slice(b"\r\n{\"type\":\"assistant\",\"timestamp\":\"2026-12-11T05:00:00Z\",\xff\xfe\r\n");
+    bytes.extend_from_slice(
+        br#"{"type":"assistant","timestamp":"2026-12-11T06:00:00Z","message":{"content":[{"type":"text","text":"after"}]}}"#,
+    );
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(
+        sessions::read_reply(&tmp.path, SESSION, parse_time("2026-12-11T01:00:00Z").unwrap()).unwrap(),
+        Some("after".into())
+    );
+}
+#[test]
+fn process_alive_and_stamp_follow_get_process() {
+    // This process: alive, with a start stamp. A finished child whose handle is still held open
+    // (by std's Child here): gone and without a stamp, like PowerShell's Get-Process -Id.
+    assert!(winapi::process_alive(std::process::id()));
+    assert!(winapi::process_stamp(std::process::id()).is_some());
+    let mut child = std::process::Command::new("cmd.exe").args(["/c", "exit", "0"]).spawn().unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    assert!(!winapi::process_alive(pid));
+    assert!(winapi::process_stamp(pid).is_none());
+    drop(child);
+}
+#[test]
+fn dpapi_utf16_hex_roundtrip_and_atomic_replacement() {
+    let tmp = Temp::new();
+    let text = "test-only 😀 日本語\0\r\n";
+    let protected = winapi::protect(text).unwrap_or_else(|_| {
+        panic!("DPAPI protection failed (Windows status {}).", unsafe {
+            windows_sys::Win32::Foundation::GetLastError()
+        })
+    });
+    assert!(protected.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    assert_eq!(winapi::unprotect(&protected).unwrap().0, text);
+    let path = tmp.join("dummy.dpapi");
+    winapi::write_protected(&path, text).unwrap();
+    winapi::write_protected(&path, "replacement").unwrap();
+    assert_eq!(winapi::read_protected(&path).unwrap().0, "replacement");
+    assert!(!suffix(&path, ".tmp").exists());
+    assert!(winapi::unprotect("xyz").is_err());
+    assert!(winapi::unprotect("00").is_err());
+    let source = tmp.join("source");
+    let dest = tmp.join("dest");
+    fs::write(&source, "source").unwrap();
+    fs::write(&dest, "dest").unwrap();
+    assert!(winapi::move_file(&source, &dest, false).is_err());
+    assert_eq!(fs::read_to_string(&dest).unwrap(), "dest");
+    assert!(source.exists());
+}
+#[test]
+fn inapp_take_job_reply_ack_roundtrip_no_listener() {
+    let tmp = Temp::new();
+    let dir = tmp.join("in-app");
+    let mut out = Vec::new();
+    inapp::take_job(&dir, "sonnet", "", "", &tmp.path, &mut out).unwrap();
+    assert_eq!(out, b"XB-NO-JOB\r\n");
+    fs::create_dir(&dir).unwrap();
+    let prompt = "日本語\r\nline\n";
+    winapi::write_protected(
+        &dir.join("job-sonnet-job1.dpapi"),
+        &json!({"id":"job1","model":"sonnet","prompt":prompt,"title":"title"}).to_string(),
+    )
+    .unwrap();
+    out.clear();
+    inapp::take_job(&dir, "sonnet", SESSION, "123", &tmp.path, &mut out).unwrap();
+    assert_eq!(
+        String::from_utf8(out.clone()).unwrap(),
+        format!("XB-JOB id=job1 model=sonnet\r\nXB-TITLE title\r\nXB-PROMPT-BEGIN\r\n{prompt}\r\nXB-PROMPT-END\r\n")
+    );
+    assert!(!dir.join("job-sonnet-job1.dpapi").exists());
+    assert_eq!(s(&read_record(&dir.join("taken-job1.json")).unwrap(), "session"), SESSION);
+    out.clear();
+    inapp::ack(&dir, "job1", "started", &mut out).unwrap();
+    assert_eq!(out, b"XB-ACK id=job1 result=started\r\n");
+    winapi::write_protected(&dir.join("reply-job2.dpapi"),&json!({"id":"job2","model":"fable","prompt":prompt,"claude_session_id":SESSION,"app_session":format!("local_{SESSION}")}).to_string()).unwrap();
+    out.clear();
+    inapp::take_reply(&dir, "job2", "123", &mut out).unwrap();
+    assert!(out.starts_with(format!("XB-REPLY id=job2 session=local_{SESSION}\r\n").as_bytes()));
+    assert!(dir.join("reply-job2.dpapi.taken").exists());
+    out.clear();
+    inapp::take_reply(&dir, "missing", "", &mut out).unwrap();
+    assert_eq!(out, b"XB-NO-REPLY\r\n");
+    out.clear();
+    inapp::ack(&dir, "job2", "sent", &mut out).unwrap();
+    assert_eq!(s(&read_record(&dir.join("ack-job2.json")).unwrap(), "result"), "sent");
+    assert!(inapp::withdraw(&dir.join("job-sonnet-job1.dpapi")).unwrap().is_none());
+    assert!(inapp::withdraw(&dir.join("reply-job2.dpapi.taken")).unwrap().is_some());
+    inapp::remove_files(&dir, "job1");
+    assert!(!dir.join("taken-job1.json").exists());
+    assert!(dir.join("ack-job2.json").exists());
+    assert!(!tmp.join("receiver.log").exists());
+    assert!(!tmp.join("key.dpapi").exists());
+    assert!(!dir.join("listener.json").exists());
+}
+#[test]
+fn inapp_trigger_validation_and_listener_boundaries() {
+    let tmp = Temp::new();
+    let t = rec(json!({"id":"a","action":"run","task":"xandurbolte-sonnet","at_ms":1000}));
+    assert!(inapp::valid_trigger(&t, "trigger-a.json", 301000));
+    assert!(!inapp::valid_trigger(&t, "trigger-a.json", 301001));
+    assert!(!inapp::valid_trigger(&t, "trigger-b.json", 1000));
+    inapp::write_json(&tmp.join("listener.json"), &json!({"at_ms":1000})).unwrap();
+    assert!(inapp::listener(&tmp.path, 91000));
+    assert!(!inapp::listener(&tmp.path, 91001));
+    inapp::write_json(&tmp.join("listener.json"), &json!({"at_ms":"1000"})).unwrap();
+    assert!(!inapp::listener(&tmp.path, 1000));
+}
+#[test]
+fn state_files_bom_numbers_unknown_fields_and_bad_archive() {
+    let tmp = Temp::new();
+    let path = tmp.join("desktop-runs.json");
+    let run =
+        rec(json!({"id":"a","session":"","sent_ms":"1234","watch_ms":1234.0,"busy_seconds":"1.5","future":{"x":1}}));
+    fs::write(&path, format!("\u{feff}{}", json!([run]))).unwrap();
+    let (mut all, bad) = runs::read(&path).unwrap();
+    assert!(!bad);
+    assert_eq!(l(&all[0], "sent_ms"), 1234);
+    assert_eq!(l(&all[0], "watch_ms"), 1234);
+    assert_eq!(n(&all[0], "busy_seconds"), 1.5);
+    put(&mut all[0], "errors", 1);
+    save_records(&path, &all).unwrap();
+    assert_eq!(read_json(&path).unwrap()[0]["future"]["x"], 1);
+    save_records(&path, &[]).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "[]");
+    // An empty file is no runs (as in PowerShell), not a broken file to set aside.
+    fs::write(&path, "\u{feff} \r\n").unwrap();
+    let (all, bad) = runs::read(&path).unwrap();
+    assert!(all.is_empty() && !bad && path.exists());
+    fs::write(&path, "broken").unwrap();
+    let (all, bad) = runs::read(&path).unwrap();
+    assert!(all.is_empty() && bad);
+    assert!(!path.exists());
+    assert!(files(&tmp.path).unwrap().iter().any(|p| p.file_name().unwrap().to_string_lossy().contains(".bad-")));
+}
+#[test]
+fn cli_dispatch_validation_and_command_arguments() {
+    let parse = |a: &[&str]| parse_args(a.iter().map(OsString::from).collect(), PathBuf::from("fixture"));
+    assert_eq!(parse(&[]).unwrap().mode, Mode::Receiver);
+    assert_eq!(parse(&["--watch-in-app"]).unwrap().mode, Mode::Watch(1740));
+    assert_eq!(parse(&["--watch-in-app", "--watch-seconds", "0"]).unwrap().mode, Mode::Watch(0));
+    for args in [
+        &["--take-job", "sonnet", "--take-reply", "x"][..],
+        &["--ack-result", "sent"],
+        &["--in-app-ack", "x"],
+        &["--watch-in-app", "--watch-seconds", "-1"],
+    ] {
+        assert!(matches!(parse(args), Err(true)));
+    }
+    assert!(matches!(parse(&["--unknown"]), Err(false)));
+    assert!(matches!(parse(&["--check", "--once"]), Err(false)));
+    let mut req = request();
+    put(&mut req, "prompt", "text \"quoted\" \\ $value");
+    let args = claude::args(&req, false);
+    assert_eq!(&args[..5], ["-p", "--output-format", "json", "--permission-mode", "bypassPermissions"]);
+    assert_eq!(args.last().unwrap(), s(&req, "prompt"));
+    assert!(args.contains(&"--resume".into()));
+    // No effort in the request (or a request made before the field): no --effort, as before.
+    assert!(!args.contains(&"--effort".into()));
+    let pair = |args: &[String], flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].clone());
+    assert_eq!(pair(&args, "--model").as_deref(), Some("sonnet"));
+    // haiku and xhigh reach Claude Code, before the "--" that ends the options; replies (--resume) keep them.
+    put(&mut req, "model", "haiku");
+    put(&mut req, "effort", "xhigh");
+    for remote in [false, true] {
+        let args = claude::args(&req, remote);
+        let end = args.iter().position(|a| a == "--").unwrap();
+        assert_eq!(pair(&args, "--model").as_deref(), Some("haiku"));
+        assert_eq!(pair(&args, "--effort").as_deref(), Some("xhigh"));
+        assert!(args.iter().position(|a| a == "--effort").unwrap() < end);
+        assert!(args.contains(&"--resume".into()));
+    }
+    // Unknown values are left out rather than passed on, so Claude Code keeps its default.
+    put(&mut req, "model", "gpt");
+    put(&mut req, "effort", "max");
+    let args = claude::args(&req, false);
+    assert!(!args.contains(&"--model".into()) && !args.contains(&"--effort".into()));
+    req.insert("effort".into(), Value::Null);
+    assert!(!claude::args(&req, false).contains(&"--effort".into()));
+    assert_eq!(winapi::quote("a b\\"), "\"a b\\\\\"");
+    assert_eq!(winapi::quote("a\"b"), "\"a\\\"b\"");
+}
+#[test]
+fn check_is_read_only_and_only_emits_check_lines() {
+    let tmp = Temp::new();
+    fs::create_dir(tmp.join("sessions")).unwrap();
+    fs::write(tmp.join("dummy.exe"), b"").unwrap();
+    let config = json!({"url":"https://example.invalid","claude_path":tmp.join("dummy.exe"),"pwsh_path":tmp.join("missing.exe"),"in_app":false,"remote_control":true});
+    fs::write(tmp.join("config.json"), config.to_string()).unwrap();
+    winapi::write_protected(&tmp.join("key.dpapi"), &format!("xbm_{}", "x".repeat(43))).unwrap();
+    let before: Vec<_> =
+        files(&tmp.path).unwrap().iter().map(|p| (p.clone(), fs::metadata(p).unwrap().modified().unwrap())).collect();
+    let mut out = Vec::new();
+    assert_eq!(check(&tmp.path, &tmp.path, &mut out), 0);
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.lines().all(|l| l.starts_with("CHECK ")));
+    assert!(text.contains("CHECK mode=remote_control"));
+    assert!(text.contains("CHECK full_login=NG"));
+    assert_eq!(files(&tmp.path).unwrap().len(), before.len());
+    for (p, time) in before {
+        assert_eq!(fs::metadata(p).unwrap().modified().unwrap(), time);
+    }
+    assert!(!tmp.join("receiver.log").exists());
+}
+#[test]
+fn fixed_log_rotation_timestamp_and_no_dynamic_messages() {
+    let tmp = Temp::new();
+    let path = tmp.join("receiver.log");
+    fs::write(&path, vec![b'x'; 1048576]).unwrap();
+    let mut log = receiver::Log::new(&tmp.path);
+    let before = Instant::now();
+    log.write("No request.");
+    assert!(log.last >= before);
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.ends_with("Z No request.\r\n"));
+    assert_eq!(text.len(), 42);
+    log.write("not an approved message");
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+}
+#[test]
+fn process_stamp_and_fnv_are_stable() {
+    let stamp = winapi::process_stamp(std::process::id()).unwrap();
+    assert!(stamp.parse::<u64>().unwrap() > 116444736000000000);
+    assert!(winapi::process_alive(std::process::id()));
+    assert_eq!(fnv_path(Path::new("D:\\Work")), fnv_path(Path::new("d:\\work")));
+    assert_ne!(fnv_path(Path::new("D:\\Work")), fnv_path(Path::new("D:\\Trial")));
+}
+
+#[test]
+fn session_registry_checks_process_identity_and_entrypoint() {
+    let tmp = Temp::new();
+    fs::create_dir(tmp.join("sessions")).unwrap();
+    let pid = std::process::id();
+    let stamp = winapi::process_stamp(pid).unwrap();
+    let base = json!({"pid":pid,"procStart":stamp,"sessionId":SESSION,"entrypoint":"claude-desktop","hostSessionId":format!("local_{SESSION}")});
+    fs::write(tmp.join("sessions/valid.json"), base.to_string()).unwrap();
+    let mut wrong = base.clone();
+    wrong["procStart"] = json!("1");
+    fs::write(tmp.join("sessions/stale.json"), wrong.to_string()).unwrap();
+    wrong = base.clone();
+    wrong["entrypoint"] = json!("cli");
+    fs::write(tmp.join("sessions/cli.json"), wrong.to_string()).unwrap();
+    wrong = base;
+    wrong["hostSessionId"] = json!("remote_session");
+    fs::write(tmp.join("sessions/foreign.json"), wrong.to_string()).unwrap();
+    assert_eq!(sessions::entries(&tmp.path, "claude-desktop").unwrap().len(), 1);
+    assert_eq!(sessions::entries(&tmp.path, "cli").unwrap().len(), 1);
+    assert_eq!(sessions::entries(&tmp.path, "").unwrap().len(), 3);
+}
+
+#[test]
+fn app_session_store_and_login_only_use_fixture_files() {
+    let tmp = Temp::new();
+    fs::create_dir_all(tmp.join("store/nested")).unwrap();
+    let app = format!("local_{SESSION}");
+    fs::write(
+        tmp.join("store/nested/local_test.json"),
+        json!({"sessionId":app,"cliSessionId":SESSION,"isArchived":false}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(sessions::find_app_session(&[tmp.join("store")], SESSION).unwrap(), Some(app.clone()));
+    fs::write(
+        tmp.join("store/nested/local_test.json"),
+        json!({"sessionId":app,"cliSessionId":SESSION,"isArchived":true}).to_string(),
+    )
+    .unwrap();
+    assert!(sessions::find_app_session(&[tmp.join("store")], SESSION).unwrap().is_none());
+    for (expiry, expected) in [
+        (json!(1001), true),
+        (json!(1000), false),
+        (Value::Null, true),
+        (json!("1002"), true),
+        (json!("invalid"), false),
+    ] {
+        fs::write(
+            tmp.join(".credentials.json"),
+            json!({"claudeAiOauth":{"refreshToken":"test-only-placeholder","refreshTokenExpiresAt":expiry}})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(sessions::full_login(&tmp.path, 1000), expected);
+    }
+}
+
+#[test]
+fn empty_app_command_ack_and_claim_collision_without_dpapi() {
+    let tmp = Temp::new();
+    let dir = tmp.join("in-app");
+    let mut out = Vec::new();
+    inapp::take_job(&dir, "fable", "", "", &tmp.path, &mut out).unwrap();
+    assert_eq!(out, b"XB-NO-JOB\r\n");
+    out.clear();
+    inapp::take_reply(&dir, "missing", "", &mut out).unwrap();
+    assert_eq!(out, b"XB-NO-REPLY\r\n");
+    out.clear();
+    inapp::ack(&dir, "test-1", "busy", &mut out).unwrap();
+    assert_eq!(out, b"XB-ACK id=test-1 result=busy\r\n");
+    assert_eq!(s(&read_record(&dir.join("ack-test-1.json")).unwrap(), "result"), "busy");
+    let source = dir.join("reply-collision.dpapi");
+    let taken = suffix(&source, ".taken");
+    fs::write(&source, "source").unwrap();
+    fs::write(&taken, "claimed").unwrap();
+    out.clear();
+    assert!(inapp::take_reply(&dir, "collision", "", &mut out).is_err());
+    assert!(out.is_empty());
+    assert_eq!(fs::read_to_string(source).unwrap(), "source");
+    assert_eq!(fs::read_to_string(taken).unwrap(), "claimed");
+    assert!(!tmp.join("receiver.log").exists());
+    assert!(!tmp.join("key.dpapi").exists());
+}
+
+#[test]
+fn check_missing_config_reports_failure_without_creating_files() {
+    let tmp = Temp::new();
+    let mut out = Vec::new();
+    assert_eq!(check(&tmp.path, &tmp.path, &mut out), 1);
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.lines().all(|line| line.starts_with("CHECK ")));
+    assert!(text.contains("CHECK config=NG"));
+    assert!(text.contains("CHECK key=NG"));
+    assert!(files(&tmp.path).unwrap().is_empty());
+}
+
+#[test]
+fn check_command_rules_match_the_server() {
+    use crate::check::allowed;
+    // The same examples as tests/check-command.test.ts (checkCommandProblem on the server).
+    for ok in [
+        "npm test", "npm run verify", "npm --prefix D:\\Repos\\app test", "node scripts/verify.js", "node --test", "node tests\\a.mjs",
+        "cargo test --offline", "cargo clippy --release", "cargo test --manifest-path D:\\Repos\\x\\Cargo.toml", "pytest -q",
+        "python check.py", "python -m pytest tests", "python -m unittest", "Test-Path projects\\成果物.xlsx",
+        "Test-Path 'D:\\作業 場\\a.txt'", "git diff --exit-code", "git -C D:\\Repos\\x status --porcelain", "GIT log -1", "  npm test  ",
+    ] {
+        assert!(allowed(ok), "{ok}");
+    }
+    let long = "x".repeat(501);
+    for ng in [
+        "", long.as_str(), "npm test; rm -r x", "npm test | Out-Null", "npm test && echo", "Test-Path $env:TEMP",
+        "Test-Path (Remove-Item a)", "npm test > out.txt", "npm test\nrm x", "node -e \"1\"", "node --eval x", "node",
+        "python -c \"print\"", "python -m pip install x", "python script.sh", "npm install left-pad", "npm ci", "npm exec foo",
+        "npm start", "cargo install ripgrep", "cargo run", "cargo doc", "git push", "git -C . commit -m x", "Remove-Item x",
+        "pwsh -c \"npm test\"", "C:\\tools\\npm.cmd test", "npm test '",
+    ] {
+        assert!(!allowed(ng), "{ng}");
+    }
+}
+#[test]
+fn check_script_output_and_fix_prompt() {
+    use crate::check::{clean, fix_prompt, script, tail, TAIL};
+    let path = script("Test-Path a.txt");
+    assert!(path.starts_with("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"));
+    assert!(path.contains("if (-not (Test-Path a.txt)) { 'Test-Path: False'; exit 1 }"));
+    let npm = script(" npm test ");
+    assert!(npm.contains("\nnpm test\n$ok = $?\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nif (-not $ok) { exit 1 }"));
+    assert_eq!(clean("\u{1b}[31mFAIL\u{1b}[0m a\r\nb\u{7}\tc"), "FAIL a\nb\tc");
+    let long = format!("{}END", "x".repeat(2500));
+    let end = tail(&long);
+    assert_eq!(end.chars().count(), TAIL);
+    assert!(end.ends_with("END"));
+    let prompt = fix_prompt(" npm test ", 1, "boom");
+    assert!(prompt.starts_with("[Xandurbolte の確かめ]"));
+    assert!(prompt.contains("`npm test`") && prompt.contains("終わりの番号 1") && prompt.contains("```\nboom\n```"));
+    assert!(fix_prompt("npm test", 1, "").contains("（出力なし）"));
+}
+#[test]
+fn payload_keeps_only_a_valid_check() {
+    use crate::util::{normalize_payload, payload, with_check};
+    let done = payload("done", "ok", "11111111-2222-4333-8444-555555555555", None);
+    let passed = with_check(&done, true, "12 passed", 1, "");
+    assert_eq!(passed["status"], "done");
+    assert_eq!(normalize_payload(&passed)["check"], json!({"status": "passed", "output": "12 passed", "attempts": 1}));
+    let failed = with_check(&done, false, "boom", 2, "twice");
+    assert_eq!((failed["status"].as_str(), failed["result"].as_str(), failed["error"].as_str()), (Some("failed"), Some("ok"), Some("twice")));
+    assert_eq!(normalize_payload(&failed)["check"], json!({"status": "failed", "output": "boom", "attempts": 2}));
+    for bad in [
+        json!({"status": "ok", "output": "", "attempts": 1}),
+        json!({"status": "passed", "output": "", "attempts": 0}),
+        json!({"status": "passed", "output": "", "attempts": 10}),
+        json!("passed"),
+        json!({"status": "failed", "output": "", "attempts": 1}),
+    ] {
+        let mut p = done.clone();
+        p["check"] = bad;
+        assert!(normalize_payload(&p).get("check").is_none());
+    }
+    assert!(normalize_payload(&done).get("check").is_none());
+}
+#[test]
+#[ignore = "runs PowerShell 7 on this PC"]
+fn check_run_uses_exit_codes_and_test_path() {
+    use crate::check::run;
+    let config = rec(json!({"working_directory": env!("CARGO_MANIFEST_DIR")}));
+    assert!(run(&config, "Test-Path Cargo.toml", "").passed);
+    let missing = run(&config, "Test-Path no-such-file.txt", "");
+    assert!(!missing.passed && missing.tail.contains("Test-Path: False"));
+    assert!(!run(&config, "git diff --no-index --exit-code Cargo.toml README.md", "").passed);
+    assert!(!run(&config, "npm install x", "").passed);
+}
+#[test]
+fn at_capacity_stops_claiming_at_max_parallel() {
+    use crate::receiver::{at_capacity, capacity};
+    let default = capacity(&rec(json!({})));
+    assert!(!at_capacity(0, default));
+    assert!(!at_capacity(1, default));
+    assert!(at_capacity(2, default));
+    assert!(at_capacity(5, default));
+    let one = capacity(&rec(json!({"max_parallel": 1})));
+    assert!(!at_capacity(0, one));
+    assert!(at_capacity(1, one));
+    let three = capacity(&rec(json!({"max_parallel": 3})));
+    assert!(!at_capacity(2, three));
+    assert!(at_capacity(3, three));
+}
+#[test]
+fn claim_and_heartbeat_bodies_carry_load_and_only_request_ids() {
+    use crate::receiver::{capacity, claim_body, heartbeat_body};
+    assert_eq!(capacity(&rec(json!({}))), 2);
+    assert_eq!(capacity(&rec(json!({"max_parallel": 1}))), 1);
+    assert_eq!(capacity(&rec(json!({"max_parallel": 3}))), 3);
+    for bad in [json!(0), json!(4), json!(-1), json!(2.5), json!("3"), Value::Null] {
+        assert_eq!(capacity(&rec(json!({ "max_parallel": bad }))), 2);
+    }
+    assert_eq!(claim_body(0, 2), json!({"running": 0, "capacity": 2}));
+    assert_eq!(claim_body(150, 1), json!({"running": 99, "capacity": 1}));
+    let many: Vec<String> = (0..25).map(|i| format!("{i:08}-0000-0000-0000-000000000000")).collect();
+    let mut ids: Vec<&str> = many.iter().map(String::as_str).collect();
+    ids.insert(0, "inapp-token");
+    ids.insert(1, "");
+    let body = heartbeat_body(&ids, 2, 3);
+    assert_eq!(body["running"], json!(2));
+    assert_eq!(body["capacity"], json!(3));
+    let sent = body["ids"].as_array().unwrap();
+    assert_eq!(sent.len(), 20);
+    assert_eq!(sent[0], json!(many[0]));
+    assert!(sent.iter().all(|id| uuid(id.as_str().unwrap())));
+    assert_eq!(heartbeat_body(&[SESSION], 1, 2), json!({"ids": [SESSION], "running": 1, "capacity": 2}));
+}
+#[test]
+fn beat_ids_keep_every_watched_request_and_the_blocking_one() {
+    use crate::receiver::beat_ids;
+    let watched = vec!["w-1".to_owned(), "w-2".to_owned()];
+    assert_eq!(beat_ids(&watched, "b-1"), ["w-1", "w-2", "b-1"]);
+    // An in-app fallback is already one of the watched runs: sent once.
+    assert_eq!(beat_ids(&watched, "w-2"), ["w-1", "w-2"]);
+    assert_eq!(beat_ids(&[], "b-1"), ["b-1"]);
+    assert_eq!(beat_ids(&["".to_owned(), "w-1".to_owned(), "w-1".to_owned()], ""), ["w-1"]);
+}
+
+/// A local HTTP server for receiver tests (127.0.0.1 only, never the network). It hands out `request` on the
+/// first claim and 204 after, answers heartbeats with 200 and finishes with `finish` (a status line such as
+/// "204 No Content"), and records every call.
+struct FakeServer {
+    port: u16,
+    calls: std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl FakeServer {
+    fn start(request: Value, finish: &'static str) -> Self {
+        use std::io::{Read, Write};
+        use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (log, flag) = (calls.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            let mut handed = false;
+            while !flag.load(Ordering::Relaxed) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let head_end = loop {
+                    if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break at + 4;
+                    }
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break raw.len();
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                };
+                let head = String::from_utf8_lossy(&raw[..head_end]).to_string();
+                let length = head
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                    .unwrap_or(0);
+                while raw.len() < head_end + length {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                }
+                let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
+                let body = serde_json::from_slice(&raw[head_end..]).unwrap_or(Value::Null);
+                log.lock().unwrap().push((path.clone(), body));
+                let (status, reply) = if path == "/api/machine/claim" && !handed {
+                    handed = true;
+                    ("200 OK", request.to_string())
+                } else if path == "/api/machine/claim" {
+                    ("204 No Content", String::new())
+                } else if path.ends_with("/finish") {
+                    (finish, String::new())
+                } else if path == "/api/machine/heartbeat" {
+                    ("200 OK", "{\"ok\":true}".to_owned())
+                } else {
+                    ("404 Not Found", String::new())
+                };
+                let _ = stream.write_all(
+                    format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len())
+                        .as_bytes(),
+                );
+            }
+        });
+        Self { port, calls, stop, thread: Some(thread) }
+    }
+    fn calls(&self) -> Vec<(String, Value)> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+impl Drop for FakeServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// 2026-12-17 (Codex review of stage 2): while one request runs headless (`claude -p` blocks the loop for up
+/// to an hour), the heartbeats must keep EVERY watched request alive, not only the blocking one. Before the fix
+/// the side thread sent only the headless request, so a run watched in a hidden console lost its lease after
+/// 15 minutes and the inbox called it stale. Here a run is watched (a busy session of this test process), the
+/// fake server hands out a second request, a fake Claude (PowerShell 7, as on both PCs) takes 3 seconds,
+/// and the side thread beats every 0.3 seconds: every heartbeat after the claim must carry both requests.
+const WATCHED: &str = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
+const WATCHED_SESSION: &str = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
+/// A receiver (headless form, capacity 2) talking to the fake server on `port`, that already watches one run
+/// in a hidden console whose Claude (this test process) is busy. The fake Claude is `fake-claude.ps1` in `tmp`.
+fn receiver_watching_one_run(tmp: &Temp, port: u16) -> receiver::Receiver {
+    let config = json!({
+        "url": format!("http://127.0.0.1:{port}"), "claude_path": tmp.join("fake-claude.ps1"),
+        "working_directory": tmp.path, "remote_control": false, "in_app": false, "run_in_desktop": false,
+        "open_in_desktop": false, "max_parallel": 2
+    });
+    fs::write(tmp.join("config.json"), config.to_string()).unwrap();
+    winapi::write_protected(&tmp.join("key.dpapi"), &format!("xbm_{}", "x".repeat(43))).unwrap();
+    let home = tmp.join("home");
+    fs::create_dir_all(home.join("sessions")).unwrap();
+    let pid = std::process::id();
+    fs::write(
+        home.join(format!("sessions/{pid}.json")),
+        json!({"pid": pid, "procStart": winapi::process_stamp(pid).unwrap(), "sessionId": WATCHED_SESSION,
+            "status": "busy", "entrypoint": "cli", "cwd": tmp.path})
+        .to_string(),
+    )
+    .unwrap();
+    let mut watched =
+        runs::base(&rec(json!({"id": WATCHED, "claude_session_id": WATCHED_SESSION})), "remote", now_ms(), vec![]);
+    put(&mut watched, "remote_pid", pid.to_string());
+    save_records(&tmp.join("desktop-runs.json"), &[watched]).unwrap();
+    receiver::Receiver::load(tmp.path.clone(), home).unwrap()
+}
+#[test]
+fn headless_run_keeps_every_watched_lease_alive() {
+    const BLOCKING: &str = "cccccccc-3333-4333-8333-cccccccccccc";
+    const BLOCKING_SESSION: &str = "dddddddd-4444-4444-8444-dddddddddddd";
+    let tmp = Temp::new();
+    let probe = rec(json!({}));
+    if claude::pwsh(&probe).is_none() {
+        eprintln!("skipped: PowerShell 7 (pwsh.exe) was not found on this PC");
+        return;
+    }
+    let server = FakeServer::start(
+        json!({"id": BLOCKING, "prompt": "test only", "model": "haiku", "effort": "low", "goal": {"title": "heartbeat test"}}),
+        "204 No Content",
+    );
+    fs::write(
+        tmp.join("fake-claude.ps1"),
+        format!("Start-Sleep -Seconds 3\n'{{\"result\":\"heartbeat test done\",\"is_error\":false,\"session_id\":\"{BLOCKING_SESSION}\"}}'\n"),
+    )
+    .unwrap();
+    let mut receiver = receiver_watching_one_run(&tmp, server.port);
+    receiver.beat_every = Duration::from_millis(300);
+    assert!(receiver.cycle());
+
+    let calls = server.calls();
+    let paths: Vec<&str> = calls.iter().map(|(p, _)| p.as_str()).collect();
+    let claim = paths.iter().position(|p| *p == "/api/machine/claim").expect("claimed");
+    assert_eq!(calls[claim].1, json!({"running": 1, "capacity": 2}));
+    // The cycle's own heartbeat before the claim carries the watched run.
+    assert!(calls[..claim].iter().any(|(p, b)| p == "/api/machine/heartbeat" && b["ids"] == json!([WATCHED])));
+    let during: Vec<&Value> =
+        calls[claim..].iter().filter(|(p, _)| p == "/api/machine/heartbeat").map(|(_, b)| b).collect();
+    assert!(during.len() >= 3, "heartbeats while the headless run blocked: {}", during.len());
+    for body in &during {
+        assert_eq!(body["ids"], json!([WATCHED, BLOCKING]));
+        assert_eq!(body["running"], json!(2));
+    }
+    let finish = format!("/api/machine/requests/{BLOCKING}/finish");
+    let sent = calls.iter().find(|(p, _)| *p == finish).expect("finished");
+    assert_eq!(sent.1["status"], "done");
+    assert_eq!(sent.1["claude_session_id"], BLOCKING_SESSION);
+    // The watched run is still watched (its Claude is busy), and no finish was sent for it.
+    assert!(!paths.iter().any(|p| p.contains(WATCHED)));
+    assert_eq!(receiver.read_runs().unwrap().len(), 1);
+}
+/// 2026-12-17 (review of the fix above): a result that cannot be sent yet (the server answers 503) ends every
+/// cycle early. The heartbeat used to come after that point, so the other watched runs went stale in 15 minutes
+/// while one finish kept failing. Now it comes first. (No PowerShell needed: nothing is claimed.)
+#[test]
+fn a_result_that_cannot_be_sent_does_not_stop_the_other_heartbeats() {
+    const STUCK: &str = "eeeeeeee-5555-4555-8555-eeeeeeeeeeee";
+    let tmp = Temp::new();
+    let server = FakeServer::start(json!({}), "503 Service Unavailable");
+    let mut receiver = receiver_watching_one_run(&tmp, server.port);
+    let payload = payload("done", "ok", "ffffffff-6666-4666-8666-ffffffffffff", None);
+    winapi::write_protected(&tmp.join("finish.dpapi"), &json!({"id": STUCK, "payload": payload}).to_string()).unwrap();
+    assert!(!receiver.cycle());
+    let calls = server.calls();
+    let paths: Vec<&str> = calls.iter().map(|(p, _)| p.as_str()).collect();
+    assert!(paths.contains(&format!("/api/machine/requests/{STUCK}/finish").as_str()));
+    assert!(!paths.contains(&"/api/machine/claim"));
+    let beats: Vec<&Value> = calls.iter().filter(|(p, _)| p == "/api/machine/heartbeat").map(|(_, b)| b).collect();
+    assert_eq!(beats.len(), 1);
+    assert_eq!(beats[0]["ids"], json!([WATCHED]));
+    assert!(tmp.join("finish.dpapi").exists(), "the result is kept to retry");
+}

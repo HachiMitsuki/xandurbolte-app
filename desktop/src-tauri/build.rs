@@ -7,6 +7,11 @@ fn main() {
                 "get_server_url",
                 "save_server_url",
                 "return_to_server",
+                "connect_status",
+                "connect_run",
+                "connect_install_claude",
+                "connect_login",
+                "connect_clear",
             ]),
         ),
     )

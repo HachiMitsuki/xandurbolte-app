@@ -1,14 +1,38 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { ApiKey, CreatedApiKey } from '../shared/keys';
-import { ApiError, keyApi } from './api';
+import { ApiError, connectApi, keyApi } from './api';
 import { GoalDialog } from './GoalDialog';
 import { lastUsedLabel, mcpAddCommand } from './ai-view';
 import { MachinePanel } from './MachinePanel';
 
+/** 「PCとつなぐ」ゴールが無いとき（消した・上限で作れなかった）だけ出す、作り直しのボタン。 */
+function ConnectGoalRestore({ onCreated }: { onCreated: (id: string) => void }) {
+  const [missing, setMissing] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    void connectApi.status().then((status) => { if (mounted.current) setMissing(status.goal_id === null); }).catch(() => {});
+    return () => { mounted.current = false; };
+  }, []);
+  if (!missing) return null;
+  return <section className="ai-keys connect-restore" aria-labelledby="connect-restore-title">
+    <h2 id="connect-restore-title">PCとつなぐ</h2>
+    <p className="muted">「PCとつなぐ」ゴールがありません。作ると、そのゴールの画面から、このパソコンに受け取り役を入れられます。</p>
+    {error && <p className="error-message" role="alert">{error}</p>}
+    <div className="goal-actions"><button className="goal-button lime" disabled={busy} onClick={() => {
+      setBusy(true); setError('');
+      void connectApi.offer(true).then((result) => {
+        if (!mounted.current) return;
+        if (result.goal_id) { setMissing(false); onCreated(result.goal_id); window.location.hash = `/goals/${result.goal_id}`; }
+      }).catch((cause: unknown) => { if (mounted.current) setError(message(cause)); }).finally(() => { if (mounted.current) setBusy(false); });
+    }}>『PCとつなぐ』ゴールを作る</button></div>
+  </section>;
+}
+
 type Modal = { kind: 'create' } | { kind: 'created'; result: CreatedApiKey } | { kind: 'revoke'; key: ApiKey };
 const message = (cause: unknown) => cause instanceof ApiError ? cause.message : '処理に失敗しました。もう一度お試しください。';
 
-export function AiScreen() {
+export function AiScreen({ onConnectGoal }: { onConnectGoal?: (id: string) => void } = {}) {
   const [keys, setKeys] = useState<ApiKey[]>([]);
   const [modal, setModal] = useState<Modal | null>(null);
   const [name, setName] = useState('');
@@ -79,6 +103,7 @@ export function AiScreen() {
           <td><button className="goal-button" disabled={busy} aria-label={`${key.name}を取り消す`} onClick={() => { setError(''); setModal({ kind: 'revoke', key }); }}>取り消す</button></td>
         </tr>)}</tbody></table>}
     </section>
+    <ConnectGoalRestore onCreated={(id) => onConnectGoal?.(id)} />
     <MachinePanel />
     <div className="ai-capabilities">
       <section><h2>AI が読める物（v1）</h2><ul><li>今日のToDo</li><li>ゴール 1 件（理想・本文・子・コメント）</li><li>ゴールの木</li><li>ゴールを言葉で探す</li><li>コメント一覧</li><li>パソコンの一覧・Claude への依頼</li></ul></section>

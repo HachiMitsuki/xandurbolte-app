@@ -16,6 +16,7 @@ import { createUpdateRoutes } from './update';
 import { createMcpRoutes } from './mcp';
 import { GROK_WAIT_MS } from './grok';
 import { createMachineRoutes } from './machine';
+import { createMachineConnectRoutes } from './machine-connect';
 import { createLineNotifyRoutes } from './line-notify';
 import { dailyLimitMessage, logUnexpectedError } from './database-errors';
 import { ensureMigrations } from './auto-migrate';
@@ -49,6 +50,8 @@ export interface Bindings {
   UPDATE_REPO_URL?: string;
   /** 合わせる枝の名前（既定 release。先行の枝 next を受け取る本番だけ next にする）。 */
   UPDATE_BRANCH?: string;
+  /** パソコンをつなぐ鍵（xbc_）の有効な分数（1〜1440 の整数・既定 30）。 */
+  MACHINE_CONNECT_CODE_MINUTES?: string;
   LINE_NOTIFY_SHARED_SECRET?: string;
   LINE_DAI_CHANNEL_ACCESS_TOKEN?: string;
   LINE_NOTIFY_TO_USER_ID?: string;
@@ -58,7 +61,8 @@ export interface Bindings {
 export type AppEnv = { Bindings: Bindings; Variables: { stores: Stores; goalUser?: PublicUser } };
 const publicUser = ({ id, email }: UserRecord): PublicUser => ({ id, email });
 /** 登録・ログイン・me の応答用。trusted は持ち主が費用と鍵を預けている人かどうか。 */
-const sessionUser = (env: Bindings | undefined, user: UserRecord): SessionUser => ({ ...publicUser(user), trusted: isTrusted(env, user.email) });
+const sessionUser = (env: Bindings | undefined, user: UserRecord): SessionUser => ({ ...publicUser(user), trusted: isTrusted(env, user.email),
+  connect_goal_id: user.connect_goal_id ?? null, connect_goal_offered: !!user.connect_goal_offered_at });
 const invalidCredentials = 'メールアドレスまたはパスワードが正しくありません。';
 
 const signupLimitErrors = {
@@ -233,6 +237,8 @@ export function createApp(options: { stores?: Stores; now?: () => Date; fetch?: 
   app.route('/api/update', createUpdateRoutes(now, options.fetch ?? fetch));
   app.route('/api', createGoalRoutes(now));
   app.route('/api/machine', createMachineRoutes(now));
+  // ログインも鍵も要らない（つなぐ鍵がその代わり）。/api/machine/* の鍵の確かめの外に置く。
+  app.route('/api/machine-connect', createMachineConnectRoutes(now));
   app.route('/', createMcpRoutes(now, options.stores, {
     fetch: options.fetch ?? ((...args) => globalThis.fetch(...args)), grokWaitMs: options.grokWaitMs ?? GROK_WAIT_MS,
     grokPollMs: options.grokPollMs,

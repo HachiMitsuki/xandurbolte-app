@@ -366,6 +366,8 @@ MCP では `effort` に大文字や前後の空白を入れても小文字で受
 
 ### 受付役を入れる
 
+Rust 版の受付役（`receiver-rs/`）は、PowerShell を使わず `xandurbolte-receiver.exe --setup --server <URL> --code <つなぐ鍵>` の 1 回で入れられます（外すのは `--uninstall`。使い方と理由コードは `receiver-rs/README.md`。画面の「指示文をコピー」は次の段です）。下は PowerShell 版の入れ方です。
+
 1. 使うWindowsのユーザーでPowerShell 7とClaude Codeを準備し、Claudeへのログインを済ませます。指定する作業フォルダで、CLAUDE.mdとXandurbolteのMCP接続（上の「AI の口をつなぐ」）を使える状態にします。受付用の `xbm_` 鍵と、MCP用の `xbk_` 鍵は別です。
 2. 「AI の口」→「パソコンを足す」で名前を付けます。同じ人のパソコン名は、外した物も含めて重複できません。鍵は作った窓に1回だけ表示されます。
 3. 使うPCでリポジトリのフォルダを開き、次の1行をPowerShell 7で実行します。URLと作業フォルダは実際の物に合わせます。画面にも現在のURLを入れた1行が出ます。
@@ -388,6 +390,8 @@ URLはHTTPSのorigin（末尾の `/` は可）を指定します。ローカル�
 promptの頭に `/goal` を付け、作業を終えたときか本人の判断待ちで止まったときに満たされる完了の条件を渡します。返事のpromptにも `/goal` と同じ完了の条件を付けます。`/goal ` の後ろが4000字（JavaScriptの `string.length`）を超えるときは、頼まれたことや返事の文だけを絵文字の途中で切らないように短くし、依頼IDと `list_claude_requests` で全文を読む案内の印を付けて、全体を4000字以内に収めます。
 
 設定と受付役のコピーは `%LOCALAPPDATA%\xandurbolte-receiver\` に置きます。`config.json` にはURL・作業フォルダ・Claudeの場所だけ、鍵は同じWindowsユーザーだけが復号できるDPAPIの `key.dpapi` に保存します。鍵はプロセスの引数・ログに出しません。ログは `receiver.log` に固定の英語メッセージを1行ずつ書き、1MBを超える前に古い内容を捨てます。
+
+受け取り役の実行ファイルは、サーバーの `/downloads/receiver.json`（版と SHA-256 の表）・`/downloads/xandurbolte-receiver-x64.exe`（Windows 用）・`/downloads/xandurbolte-receiver-macos`（Mac 用）から、ログインなしで落とせます（中身はつなぎ先も鍵も入っていない殻です）。指示文の形は次の段で作ります。出し方は [RELEASING.md](RELEASING.md) の「受け取り役を配る」。
 
 ### 頼む・返事する・止める
 
@@ -544,9 +548,38 @@ finishのstatusはdone/waiting/failed、resultは0〜20000文字、errorはnull�
 - **例**: `npm test`・`cargo test --offline --manifest-path D:\Repos\app\Cargo.toml`・`Test-Path projects\成果物.xlsx`・`git -C D:\Repos\app diff --exit-code`
 - **受付役**: 新しい Rust 版（1.6.0 から）だけが確かめます。見えない窓の形と画面なしの形の両方で動きます（アプリの中で動かす形は確かめません）。古い受付役は確かめず、今までどおり Claude の返事で終わります
 - 表の更新: `0017_check_command`（依頼に `check_command`・`check_status`・`check_output`・`check_attempts` を足すだけ。今ある依頼は確かめなし）
+
+### パソコンをつなぐ鍵（`xbc_`）
+パソコンの鍵（`xbm_`）を画面や会話に出さずにパソコンを足すための、短時間・1 回だけの鍵です。つなぐ鍵は指示文に入れて AI に渡す想定で、会話に残っても、使い終わったあとは何にも使えません。
+
+| 窓口 | 内容 |
+|---|---|
+| POST /api/machine-connect-codes | ログイン必須。`{goal_id?}` → 201 `{code,expires_at}`。`code` は `xbc_`＋43文字で、作ったときだけ返ります（`Cache-Control: no-store`）。`goal_id` は自分の個人のゴールだけ（グループ・他人のゴールは404）。生きている鍵は1人1本で、新しく作ると前の鍵は使えなくなります |
+| POST /api/machine-connect | ログインも `xbm_` も不要。`{code,name}` → 201 `{machine:{id,name},secret}`（`secret` は `xbm_…`）。使えない鍵（形が違う・無い・期限切れ・使用済み・取り消し済み）は区別せず404、同じ名前のパソコンがあれば409（鍵は使われず残ります） |
+
+- 期限は環境変数 `MACHINE_CONNECT_CODE_MINUTES`（1〜1440の整数、無い・おかしい値は30分）。
+- 引き換えは1回だけです。パソコンの追加と鍵の消費は1回の書き込み（batch）で行うので、同時に2回引き換えてもパソコンは1台しかできません。保存するのはSHA-256だけで、元の鍵は残しません。
+- `goal_id` を付けた鍵でつないだパソコンが初めて来たとき（`claim` か `heartbeat` の早い方）、そのゴールに「つながりました（パソコン名）」のコメントを1回だけ書きます（失敗しても受け取りは続きます。2 回目からは表を読みません）。
+- 表の更新: `0018_machine_connect_codes`（足すだけ）。
+- `POST /api/machine-connect` の体に `ai_key: true` を足すと、引き換えに成功したとき AI の鍵（`xbk_…`）も 1 本作って返事の `ai_key` に入れます（名前は「受け取り役（パソコン名）」・64 字以内）。受け取り役が AI の口（MCP）を一緒に設定するための物です。省略・`false` なら返事に `ai_key` はありません。`boolean` 以外は 400。AI の鍵の作成に失敗してもパソコンはできているので、`ai_key` なしで 201 を返します。
+- `POST /api/machine/unregister`（`xbm_` の鍵・体なし）→ 204。そのパソコン自身を外します（受け取り役の `--uninstall`・入れ直しの巻き戻し用）。外したあとはその鍵で `claim` などが 401 になります。
+- 受け取り役（Rust 版）の `--setup`・`--uninstall` はこの 2 つを使います（`receiver-rs/README.md`）。画面でのつなぐ鍵の発行と指示文の形は次の段です。
 ### 通しの確認
 
 `npx vitest run` → `npm run build` → `npm run db:migrate:local` → `npm run preview:pages` の順で準備します。画面からパソコンを追加し、受付役を設置したら常駐を停止して、依頼作成→`-Once`→結果コメント→返事→`-Once`で同じ会話の続き、を確認します。PC幅と375px幅でパソコン追加・依頼・長い結果・返事欄を確認してください。自動テストはmemoryとSQLiteの両方でAPIとMCP、同時claim/finish/reply、制約とbatchの巻き戻しを検証します。
+
+## PCとつなぐ
+
+受け取り役を入れる手順を、画面の「つなぐ」パネルから AI（Claude Code か Codex）に任せる仕組みです。PowerShell を自分で開く必要はありません。
+
+- **用意**: どの人にも「PCとつなぐ（このパソコンで Claude に頼めるようにする）」ゴールが 1 件あります。ログイン後に `me` の `connect_goal_offered` が false なら、画面が `POST /api/connect-goal` を 1 回呼んで作ります（新しい人は最初から、今いる人は次に画面を開いたとき）。サーバーは「用意した時刻が空のとき」だけ、時刻の記録とゴールの追加を 1 回の書き込み（D1 の batch）で行うので、同時に呼んでも 1 件です。無料のゴールの上限に当たるときはゴールを作らず時刻だけ記録します（エラーにしません。返事は `goal_id: null`）。消したあとや作れなかったときは、AI の口の画面の「『PCとつなぐ』ゴールを作る」（`{ "recreate": true }`）で作り直せます（上限なら 400 で上限の文）。`GET /api/auth/me` に `connect_goal_id` と `connect_goal_offered` が付きます。
+- **パネル**: そのゴールの画面の上に出ます（`src/client/ConnectPanel.tsx`）。「指示文をコピー」は `POST /api/machine-connect-codes` で 30 分・1 回だけのつなぐ鍵（`xbc_`）を作り、`GET /downloads/receiver.json`（受け取り役の版と指紋）と合わせて指示文を作ってクリップボードに入れます（`src/shared/connect-instructions.ts`）。鍵は画面に出しません（コピーできなかったときだけ、指示文を選んで写せる欄を 1 回出します）。もう一度コピーすると新しい鍵になり、前の鍵は使えなくなります。状態は次のとおりです。待っている間は 10 秒おきに `GET /api/connect-goal/status` を読み直します。
+  - 配布の目録が無い: 「受け取り役の配布の準備中です」（ボタンなし）／何もしていない: 手順の案内と「指示文をコピー」／鍵あり: 「AI に貼って待っています（HH:MM まで使えます）」／期限切れ／パソコンを足して 2 分以上見に来ない／つながった・テスト待ち／テストが done（緑）／テストが failed（エラーの文と「テストをやり直す」）。
+- **テストの依頼**: 受け取り役が初めて `claim` か `heartbeat` に来ると、サーバーがそのゴールに「つながりました」と書き、続けてそのパソコンあてに Haiku・effort low の依頼を 1 件作ります（文は「つながりの確かめです。『テストOK』とだけ返してください。…」）。依頼の ID は鍵の行の `test_request_id` に書きます。作れなくても受け取りは続けます。`POST /api/connect-goal/retest` は、テストが failed か取り消しで終わっていて、パソコンが 3 分以内に見に来ているときだけ作り直し、それ以外は 409 です。
+- **自動の完了**: テストの依頼が `done` で終わる（`finish`）と、サーバーが `test_request_id` の索引で鍵の行を 1 回だけ引き、結んだゴールを完了にします（完了済みなら何もしません。失敗しても `finish` の返事は変えません）。
+- **パソコン版の中のボタン**: パソコン版（Windows）の中では、パネルに「このパソコンで受け取る（パソコン版）」が出ます。パソコン版が同梱した受け取り役を `--setup` で動かし、PowerShell は開きません。その場限りの合言葉・同梱・Claude Code を入れる流れは `desktop/README.md` の節に書いてあります。`/desktop-connect` は画面の道ではなく、パソコン版だけが受ける合図です（ふつうのブラウザで開いても `#` 以降をすぐ消して `/` に戻します）。
+- **表の更新 0019**: `users` に `connect_goal_id`・`connect_goal_offered_at`、`machine_connect_codes` に `test_request_id`（索引つき）を足すだけです。
+- `GET /api/connect-goal/status` は鍵の文字・パソコンの鍵を返しません。返すのは `goal_id`・`code.expires_at`・`machine`（ID・名前・`seen`・`added_at`）・`test`（ID・状態・エラー）です。
 
 ## LINE へ送る口
 

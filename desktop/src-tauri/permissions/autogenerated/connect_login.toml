@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-connect-login"
+description = "Enables the connect_login command without any pre-configured scope."
+commands.allow = ["connect_login"]
+
+[[permission]]
+identifier = "deny-connect-login"
+description = "Denies the connect_login command without any pre-configured scope."
+commands.deny = ["connect_login"]

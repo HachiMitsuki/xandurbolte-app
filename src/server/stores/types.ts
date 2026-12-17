@@ -15,6 +15,9 @@ export interface UserRecord extends PublicUser {
   signup_ip_hash?: string | null;
   /** 利用規約に同意した時刻。登録を開いたサーバーで同意したときだけ入る。 */
   terms_accepted_at?: string | null;
+  /** 「PCとつなぐ」ゴールの ID と、用意した時刻（空ならまだ用意していない）。古い行・メモリ版では無いことがある。 */
+  connect_goal_id?: string | null;
+  connect_goal_offered_at?: string | null;
 }
 
 export interface SessionRecord {
@@ -52,6 +55,12 @@ export interface UserStore {
   countCreatedSince(iso: string): Promise<number>;
   /** 同じ回線の印で、iso 以降に作られた人の数。 */
   countCreatedSinceByIp(ipHash: string, iso: string): Promise<number>;
+  /**
+   * 「PCとつなぐ」ゴールを用意する（1 回の書き込み・同時に呼んでも 1 件）。
+   * offer: 用意した時刻が空のときだけ。ゴールを足せたら created、上限で足せなければ時刻だけ記録して limited、すでに用意していれば exists。
+   * recreate: 今のゴールが無い（消した）ときだけ新しく作り、付け替える。上限なら limited（何も変えない）、今のゴールがあれば exists。
+   */
+  offerConnectGoal(goal: Goal, goalLimit: number, mode: 'offer' | 'recreate'): Promise<'created' | 'limited' | 'exists'>;
 }
 
 export interface SessionStore {
@@ -64,6 +73,7 @@ export interface Stores {
   grokQuestions: GrokQuestionStore;
   lineNotifications: LineNotificationStore;
   machines: MachineStore;
+  machineConnectCodes: MachineConnectCodeStore;
   claudeRequests: ClaudeRequestStore;
   requestEvents: RequestEventStore;
   apiKeys: ApiKeyStore;
@@ -121,6 +131,37 @@ export interface MachineStore {
   touch(id: string, now: string, load?: MachineLoad): Promise<void>;
   pause(userId: string, id: string, paused: 0 | 1): Promise<boolean>;
   revoke(userId: string, id: string, now: string): Promise<boolean>;
+}
+/** パソコンをつなぐ鍵（xbc_）。短い時間だけ・1 回だけ使える。元の文字列は持たない。 */
+export interface MachineConnectCodeRecord {
+  id: string; user_id: string; token_hash: string; goal_id: string | null; created_at: string; expires_at: string;
+}
+export interface MachineConnectCodeStore {
+  /** その人のまだ使える鍵を全部取り消してから、新しい 1 本を入れる（1 回の batch。生きている鍵は 1 人 1 本）。 */
+  issue(code: MachineConnectCodeRecord, now: string): Promise<void>;
+  /**
+   * 使える鍵なら、パソコンの追加と鍵の消費を 1 回で行う。使えなければ invalid、同じ名前があれば duplicate（鍵は消費しない）。
+   * machine.user_id は鍵の持ち主で決まるので、渡した値は使わない。
+   */
+  redeem(tokenHash: string, machine: Omit<MachineRecord, 'user_id'>, now: string): Promise<'created' | 'invalid' | 'duplicate'>;
+  /** このパソコンの鍵にゴールがあり、まだお知らせしていなければ、印を付けてゴール ID と鍵の行の ID を 1 回だけ返す。 */
+  takeAnnouncement(machineId: string, now: string): Promise<{ goal_id: string; code_id: string } | null>;
+  /** 鍵の行に、テストの依頼の ID を書く（付け替えもこれ）。 */
+  setTestRequest(codeId: string, requestId: string): Promise<void>;
+  /** 依頼の ID が、どれかの鍵のテストの依頼なら、その持ち主とゴール。索引つきの 1 回の読み。 */
+  findByTestRequest(requestId: string): Promise<{ user_id: string; goal_id: string } | null>;
+  /**
+   * そのゴールに結んだ鍵の状況。code は未使用・期限内・取り消していない最新の 1 本。
+   * machine は使われた鍵のうち最後にパソコンが作られた物（外したパソコンなら null）。鍵の文字は返さない。
+   */
+  statusForGoal(userId: string, goalId: string, now: string): Promise<ConnectStatusRow>;
+}
+export interface ConnectStatusRow {
+  code_expires_at: string | null;
+  /** machine があるときだけ入る。code_id は retest で test_request_id を付け替えるため。 */
+  machine: { id: string; name: string; last_seen_at: string | null; added_at: string; paused: 0 | 1 } | null;
+  code_id: string | null;
+  test_request_id: string | null;
 }
 /**
  * 依頼は頼んだ本人（user_id）にだけ見える。対象のゴールは、本人の個人のゴールか、

@@ -552,3 +552,13 @@ a.goal-button { text-decoration: none; }
 @media (max-width: 600px) {
   .desktop-download-card { padding: 16px; }
 }
+
+/* 「PCとつなぐ」ゴールの、つなぐパネル */
+.connect-panel { min-width: 0; margin: 0 0 22px; padding: 16px; border: 1px solid var(--line); border-left: 4px solid var(--steel); border-radius: 10px; background: var(--white); overflow-wrap: anywhere; }
+.connect-panel h2 { font-size: 15px; margin: 0 0 8px; }
+.connect-panel p { margin: 6px 0; }
+.connect-panel.connect-done { border-left-color: var(--lime); background: var(--lime-soft); }
+.connect-ok { font-weight: 700; }
+.connect-panel .goal-actions { flex-wrap: wrap; margin-top: 10px; }
+.connect-manual { display: block; width: 100%; min-width: 0; max-width: 100%; margin-top: 10px; font-size: 12px; resize: vertical; }
+.connect-restore { margin-top: 24px; }

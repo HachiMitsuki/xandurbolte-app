@@ -5,7 +5,7 @@ Builds the signed Windows installer of the desktop app and puts it where the ser
   public/downloads/Xandurbolte_x64-setup.exe.sig    (signature)
   public/downloads/latest.json                      (update notice read by installed apps)
 
-Steps: check the key -> build with the signing key -> make sure no private paths are inside the app
+Steps: check the key -> build the receiver (receiver-rs) and copy it into src-tauri/binaries -> build with the signing key -> make sure no private paths are inside the app
        -> copy the files -> write latest.json.
 
 - Raise "version" in src-tauri/tauri.conf.json before running (the app only updates to a NEWER version).
@@ -93,6 +93,24 @@ try {
     )
     $env:CARGO_ENCODED_RUSTFLAGS = ($flags -join [string][char]0x1f)
 
+    # Build the receiver (receiver-rs) first and copy it where Tauri bundles it (externalBin).
+    # The desktop app runs it with --setup for the "receive on this PC" button. Same path remap as the app.
+    $receiverDirectory = Join-Path $repositoryRoot 'receiver-rs'
+    Push-Location -LiteralPath $receiverDirectory
+    try {
+        & cargo build --release --locked
+        $receiverExitCode = $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
+    if ($receiverExitCode -ne 0) { Stop-WithError 'The receiver build failed.' }
+    $receiverBuilt = Join-Path $receiverDirectory 'target/release/xandurbolte-receiver-rs.exe'
+    if (-not (Test-Path -LiteralPath $receiverBuilt -PathType Leaf)) { Stop-WithError "Receiver was not made: $receiverBuilt" }
+    $binariesDirectory = Join-Path $tauriDirectory 'binaries'
+    [System.IO.Directory]::CreateDirectory($binariesDirectory) | Out-Null
+    $receiverBundled = Join-Path $binariesDirectory 'xandurbolte-receiver-x86_64-pc-windows-msvc.exe'
+    Copy-Item -LiteralPath $receiverBuilt -Destination $receiverBundled -Force
+
     $buildArguments = @('build', '--config', $overrideFile)
     if ($ExtraConfig) { $buildArguments += @('--config', $ExtraConfig) }
     if ($CargoFeatures.Count -gt 0) { $buildArguments += @('--features', ($CargoFeatures -join ',')) }
@@ -122,7 +140,7 @@ foreach ($path in @($installer, $signatureFile)) {
 }
 
 # Look for this PC's private strings inside the program (plain and UTF-16 forms). Fail before anything is copied.
-$programs = @(Get-ChildItem -LiteralPath $releaseDirectory -Filter '*.exe' -File) + @(Get-Item -LiteralPath $installer)
+$programs = @(Get-ChildItem -LiteralPath $releaseDirectory -Filter '*.exe' -File) + @(Get-Item -LiteralPath $installer) + @(Get-Item -LiteralPath $receiverBundled)
 $needles = @($env:USERNAME, $HOME, $repositoryRoot, (Split-Path -Parent $repositoryRoot)) |
     Where-Object { $_ -and $_.Length -ge 3 } | Select-Object -Unique
 $found = [System.Collections.Generic.List[string]]::new()

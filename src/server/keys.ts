@@ -1,11 +1,21 @@
 import { Hono } from 'hono';
 import type { AppEnv } from './app';
+import type { Stores } from './stores/types';
 import type { ApiKey } from '../shared/keys';
 import { isObject, validText } from './goal-validation';
 import { toHex } from './password';
 
 export async function hashApiKey(secret: string): Promise<string> {
   return toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret))));
+}
+
+/** AI の鍵（xbk_＋乱数32バイトのbase64url＝43字）を作って保存する。返す secret は作ったときだけ見える。 */
+export async function createApiKey(stores: Stores, userId: string, name: string, timestamp: string): Promise<{ key: ApiKey; secret: string }> {
+  const secret = 'xbk_' + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const key: ApiKey = { id: crypto.randomUUID(), name, created_at: timestamp, last_used_at: null };
+  await stores.apiKeys.create({ ...key, user_id: userId, key_hash: await hashApiKey(secret), revoked_at: null });
+  return { key, secret };
 }
 
 export function createKeyRoutes(now: () => Date) {
@@ -16,10 +26,7 @@ export function createKeyRoutes(now: () => Date) {
     if (!isObject(data) || typeof data.name !== 'string' || !validText(data.name.trim(), 1, 64)) {
       return c.json({ error: '鍵の名前は前後の空白を除いて1〜64文字で入力してください。' }, 400);
     }
-    const secret = 'xbk_' + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
-      .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-    const key: ApiKey = { id: crypto.randomUUID(), name: data.name.trim(), created_at: now().toISOString(), last_used_at: null };
-    await c.get('stores').apiKeys.create({ ...key, user_id: c.get('goalUser')!.id, key_hash: await hashApiKey(secret), revoked_at: null });
+    const { key, secret } = await createApiKey(c.get('stores'), c.get('goalUser')!.id, data.name.trim(), now().toISOString());
     return c.json({ key, secret }, 201);
   });
   app.delete('/keys/:id', async (c) => {

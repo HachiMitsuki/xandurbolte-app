@@ -2,7 +2,7 @@ import type { D1Database } from '@cloudflare/workers-types';
 import { createD1GrokQuestionStore } from './grok-d1';
 import type { ApiKeyRecord, SessionRecord, Stores, UserRecord } from './types';
 import type { ApiKey } from '../../shared/keys';
-import { createD1GoalStores } from './goals-d1';
+import { createD1GoalStores, ownedLiveCount, ownedLiveGoals, personalGoalInsertSql, personalGoalValues } from './goals-d1';
 import { createD1ClaudeStores } from './claude-d1';
 import { createD1LineNotificationStore } from './line-notifications';
 import { createD1TeamMessageStore, createD1TeamStores } from './teams-d1';
@@ -50,6 +50,31 @@ export function createD1Stores(db: D1Database): Stores {
           : db.prepare(`INSERT INTO users (id, email, password_hash, password_salt, password_iterations, created_at, signup_ip_hash, terms_accepted_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO NOTHING`).bind(...values)).run();
         return result.meta.changes === 1;
+      },
+      async offerConnectGoal(goal, goalLimit, mode) {
+        // 条件・ゴールの追加・users の更新を 1 回の batch で行う（同時に 2 回来ても 1 件。負けた側は条件に合わず何も足さない）。
+        const gate = mode === 'offer'
+          ? 'EXISTS (SELECT 1 FROM users WHERE id = ? AND connect_goal_offered_at IS NULL)'
+          : `EXISTS (SELECT 1 FROM users WHERE id = ?) AND NOT EXISTS (SELECT 1 FROM goals WHERE deleted_at IS NULL
+              AND id = (SELECT connect_goal_id FROM users WHERE id = ?))`;
+        const gateValues = mode === 'offer' ? [goal.user_id] : [goal.user_id, goal.user_id];
+        const insert = goalLimit > 0
+          ? db.prepare(`${ownedLiveGoals} ${personalGoalInsertSql} WHERE ${gate} AND ${ownedLiveCount} < ?`)
+            .bind(goal.user_id, ...personalGoalValues(goal), ...gateValues, goalLimit)
+          : db.prepare(`${personalGoalInsertSql} WHERE ${gate}`).bind(...personalGoalValues(goal), ...gateValues);
+        // 時刻の記録は、足せたときも上限で足せなかったときも書く（offer のときだけ。毎回作ろうとしないため）。
+        const record = mode === 'offer'
+          ? db.prepare(`UPDATE users SET connect_goal_offered_at = ?,
+              connect_goal_id = CASE WHEN EXISTS (SELECT 1 FROM goals WHERE id = ? AND user_id = ?) THEN ? ELSE connect_goal_id END
+              WHERE id = ? AND connect_goal_offered_at IS NULL`).bind(goal.created_at, goal.id, goal.user_id, goal.id, goal.user_id)
+          : db.prepare(`UPDATE users SET connect_goal_id = ?, connect_goal_offered_at = COALESCE(connect_goal_offered_at, ?)
+              WHERE id = ? AND EXISTS (SELECT 1 FROM goals WHERE id = ? AND user_id = ?)`).bind(goal.id, goal.created_at, goal.user_id, goal.id, goal.user_id);
+        const [inserted, recorded] = await db.batch([insert, record]);
+        if (inserted!.meta.changes === 1) return 'created';
+        // 足せなかった理由。offer で時刻を書けたのは上限（先に用意済みなら書けない）。recreate は上限か、今のゴールがあるか。
+        if (mode === 'offer') return recorded!.meta.changes === 1 ? 'limited' : 'exists';
+        return (await db.prepare('SELECT 1 AS ok FROM goals WHERE deleted_at IS NULL AND id = (SELECT connect_goal_id FROM users WHERE id = ?)')
+          .bind(goal.user_id).first()) ? 'exists' : 'limited';
       },
       async countAll() {
         return (await db.prepare('SELECT COUNT(*) AS n FROM users').first<{ n: number }>())?.n ?? 0;

@@ -28,7 +28,7 @@ function requestVisibility(seedSql: string, write: boolean): string {
 }
 const requestSeed = 'SELECT goal_id FROM claude_requests WHERE id = ? AND user_id = ?';
 
-export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 'claudeRequests' | 'requestEvents'> {
+export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 'machineConnectCodes' | 'claudeRequests' | 'requestEvents'> {
   // These statements immediately follow a conditional write in the same D1 batch.
   // A losing concurrent writer cannot add a comment or change the AI stamp.
   const commentStatements = (comment: GoalComment) => [
@@ -44,6 +44,65 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
       .bind(comment.created_at, comment.ai_name, comment.goal_id, comment.ai_name, comment.id),
   ];
   return {
+    machineConnectCodes: {
+      async issue(code, now) {
+        // 使える鍵を全部取り消してから入れる。1 回の batch なので、途中で止まっても鍵が 2 本生きることはない。
+        await db.batch([
+          db.prepare(`UPDATE machine_connect_codes SET revoked_at = ?
+            WHERE user_id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?`).bind(now, code.user_id, now),
+          db.prepare(`INSERT INTO machine_connect_codes (id, user_id, token_hash, goal_id, created_at, expires_at, used_at, machine_id, announced_at, revoked_at)
+            VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL)`)
+            .bind(code.id, code.user_id, code.token_hash, code.goal_id, code.created_at, code.expires_at),
+        ]);
+      },
+      async redeem(tokenHash, machine, now) {
+        // 使える鍵で、同じ名前のパソコンが無いときだけ、パソコンを足す（1 文目）。足せたときだけ同じ batch の 2 文目で鍵を消費する。
+        // 同時に 2 回引き換えても、used_at IS NULL の条件で 1 回だけ通る。同じ名前があるときは何も変えない（鍵は残る）。
+        const results = await db.batch([
+          db.prepare(`INSERT INTO machines (id, user_id, name, key_hash, created_at, paused)
+            SELECT ?, c.user_id, ?, ?, ?, 0 FROM machine_connect_codes c
+            WHERE c.token_hash = ? AND c.used_at IS NULL AND c.revoked_at IS NULL AND c.expires_at > ?
+            AND NOT EXISTS (SELECT 1 FROM machines m WHERE m.user_id = c.user_id AND m.name = ?)`)
+            .bind(machine.id, machine.name, machine.key_hash, machine.created_at, tokenHash, now, machine.name),
+          db.prepare(`UPDATE machine_connect_codes SET used_at = ?, machine_id = ?
+            WHERE token_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? AND changes() = 1`)
+            .bind(now, machine.id, tokenHash, now),
+        ]);
+        if (results[0]!.meta.changes === 1) return 'created';
+        const usable = await db.prepare(`SELECT 1 AS ok FROM machine_connect_codes c
+          WHERE c.token_hash = ? AND c.used_at IS NULL AND c.revoked_at IS NULL AND c.expires_at > ?
+          AND EXISTS (SELECT 1 FROM machines m WHERE m.user_id = c.user_id AND m.name = ?)`).bind(tokenHash, now, machine.name).first();
+        return usable ? 'duplicate' : 'invalid';
+      },
+      async takeAnnouncement(machineId, now) {
+        // 毎回の受け取りで呼ばれるので、まず読むだけで確かめ、お知らせが残っているときだけ書く。
+        const row = await db.prepare(`SELECT id, goal_id FROM machine_connect_codes
+          WHERE machine_id = ? AND goal_id IS NOT NULL AND announced_at IS NULL`).bind(machineId).first<{ id: string; goal_id: string }>();
+        if (!row) return null;
+        const taken = (await db.prepare('UPDATE machine_connect_codes SET announced_at = ? WHERE id = ? AND announced_at IS NULL')
+          .bind(now, row.id).run()).meta.changes === 1;
+        return taken ? { goal_id: row.goal_id, code_id: row.id } : null;
+      },
+      async setTestRequest(codeId, requestId) {
+        await db.prepare('UPDATE machine_connect_codes SET test_request_id = ? WHERE id = ?').bind(requestId, codeId).run();
+      },
+      // 依頼が終わるたびに呼ばれる。索引（test_request_id）で 1 行だけ引く。
+      findByTestRequest: (requestId) => db.prepare('SELECT user_id, goal_id FROM machine_connect_codes WHERE test_request_id = ? AND goal_id IS NOT NULL LIMIT 1')
+        .bind(requestId).first<{ user_id: string; goal_id: string }>(),
+      async statusForGoal(userId, goalId, now) {
+        const code = await db.prepare(`SELECT expires_at FROM machine_connect_codes
+          WHERE user_id = ? AND goal_id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+          ORDER BY created_at DESC, id DESC LIMIT 1`).bind(userId, goalId, now).first<{ expires_at: string }>();
+        const used = await db.prepare(`SELECT c.id AS code_id, c.test_request_id, c.used_at, m.id AS machine_id, m.name, m.last_seen_at, m.paused, m.revoked_at
+          FROM machine_connect_codes c JOIN machines m ON m.id = c.machine_id
+          WHERE c.user_id = ? AND c.goal_id = ? AND c.used_at IS NOT NULL
+          ORDER BY c.used_at DESC, c.id DESC LIMIT 1`).bind(userId, goalId).first<{ code_id: string; test_request_id: string | null; used_at: string;
+          machine_id: string; name: string; last_seen_at: string | null; paused: 0 | 1; revoked_at: string | null }>();
+        const live = used && used.revoked_at === null ? used : null;
+        return { code_expires_at: code?.expires_at ?? null, code_id: live?.code_id ?? null, test_request_id: live?.test_request_id ?? null,
+          machine: live ? { id: live.machine_id, name: live.name, last_seen_at: live.last_seen_at, added_at: live.used_at, paused: live.paused } : null };
+      },
+    },
     machines: {
       async listActive(userId) {
         return (await db.prepare(`SELECT id, name, created_at, last_seen_at, paused, revoked_at, running_count, capacity FROM machines

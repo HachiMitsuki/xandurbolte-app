@@ -1,4 +1,6 @@
 #[cfg(desktop)]
+mod connect;
+#[cfg(desktop)]
 mod server;
 #[cfg(desktop)]
 mod updates;
@@ -208,7 +210,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             server::get_server_url,
             server::save_server_url,
-            server::return_to_server
+            server::return_to_server,
+            connect::connect_status,
+            connect::connect_run,
+            connect::connect_install_claude,
+            connect::connect_login,
+            connect::connect_clear
         ]);
 
     builder
@@ -232,6 +239,7 @@ pub fn run() {
             let start_url = {
                 let saved = server::load(app.handle());
                 app.manage(server::ServerState::new(saved.clone()));
+                app.manage(connect::ConnectState::new());
                 match saved {
                     Some(server) => WebviewUrl::External(server),
                     None => WebviewUrl::App("index.html".into()),
@@ -249,7 +257,59 @@ pub fn run() {
                 // 記憶した位置を戻してから表示し、自動起動では非表示のままにする。
                 .visible(false)
                 .focused(false);
+            // 保存したサーバーのページを読み終えるたびに、「その場限りの合言葉」をそのページへ差し込む。
+            // 合言葉が付いた移動だけを受け入れるため（書かれたリンクでは合言葉を知り得ない）。
+            #[cfg(desktop)]
+            let window = window.on_page_load(|webview, payload| {
+                if !matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                    return;
+                }
+                let app = webview.app_handle();
+                let on_server = app
+                    .try_state::<server::ServerState>()
+                    .and_then(|state| state.get())
+                    .is_some_and(|saved| server::is_server_url(payload.url(), &saved));
+                if !on_server {
+                    return;
+                }
+                let script = app
+                    .try_state::<connect::ConnectState>()
+                    .and_then(|state| state.current_nonce())
+                    .and_then(|nonce| connect::injection_script(&nonce));
+                if let Some(script) = script {
+                    if webview.eval(script).is_err() {
+                        eprintln!("パソコン版の目印をページに渡せませんでした。");
+                    }
+                }
+            });
             let window = window.on_navigation(move |url| {
+                // 「このパソコンで受け取る」の移動: 合言葉が合ったときだけ受け入れ、窓はアプリの中の画面へ移す。
+                // 形が合わない・合言葉が違うときは止めるだけ（ブラウザにも渡さない・何も記録しない）。
+                #[cfg(desktop)]
+                if let Some(saved) = navigation_app
+                    .try_state::<server::ServerState>()
+                    .and_then(|state| state.get())
+                {
+                    match connect::judge_navigation(url, &saved) {
+                        connect::Navigation::NotConnect => {}
+                        connect::Navigation::Malformed => return false,
+                        connect::Navigation::Candidate { code, nonce } => {
+                            let accepted = navigation_app
+                                .try_state::<connect::ConnectState>()
+                                .is_some_and(|state| state.accept(code, &nonce));
+                            if accepted {
+                                // この中で直接移すと固まる恐れがあるので、あとから移す。
+                                let app = navigation_app.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    if server::navigate_main(&app, &server::local_page("connect.html")).is_err() {
+                                        eprintln!("つなぐ画面を開けませんでした。");
+                                    }
+                                });
+                            }
+                            return false;
+                        }
+                    }
+                }
                 // アプリの中の画面と、保存したつなぎ先（https・443 だけ）以外は窓に出さず、ブラウザへ渡す。
                 // 似た名前のドメインや別ポートも許可しない。
                 #[cfg(desktop)]

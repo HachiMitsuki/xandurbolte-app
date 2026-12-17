@@ -3,6 +3,8 @@ import type { AppEnv } from './app';
 import { isObject, validText } from './goal-validation';
 import { createClaudeRequest, findRequest, registerMachine, replyClaudeRequest, RequestFailure, requestEffortInvalidMessage, requestModelRequiredMessage } from './claude-service';
 import { anyMachineValue, checkCommandGuide, isRequestEffort, isRequestModel } from '../shared/claude-requests';
+import { findGoalAccess } from './goal-access';
+import { connectCodeMinutes, newConnectCode } from './machine-connect';
 import { dailyLimitMessage, logUnexpectedError } from './database-errors';
 
 export function createClaudeRoutes(now: () => Date) {
@@ -20,6 +22,22 @@ export function createClaudeRoutes(now: () => Date) {
       return c.json({ error: 'パソコンの名前を1〜64文字で入力してください。' }, 400);
     }
     return c.json(await registerMachine(c.get('stores'), c.get('goalUser')!.id, data.name, now().toISOString()), 201);
+  });
+  // パソコンをつなぐ鍵（xbc_）を作る。短い時間だけ・1 回だけ使える。作ったときだけ返す。生きている鍵は 1 人 1 本。
+  app.post('/machine-connect-codes', async (c) => {
+    const data: unknown = await c.req.json().catch(() => null);
+    if (!isObject(data) || Object.keys(data).some((k) => k !== 'goal_id') || (data.goal_id !== undefined && (typeof data.goal_id !== 'string' || !data.goal_id))) {
+      return c.json({ error: 'goal_id は、ゴールの ID だけ指定できます。' }, 400);
+    }
+    const stores = c.get('stores'), userId = c.get('goalUser')!.id;
+    const goalId = data.goal_id as string | undefined;
+    // 知らせを書けるのは自分の個人のゴールだけ。グループのゴール・他人のゴールは見つからない扱い。
+    if (goalId !== undefined && (await findGoalAccess(stores, userId, goalId))?.kind !== 'personal') return c.json({ error: 'ゴールが見つかりません。' }, 404);
+    const created = now(), expires = new Date(created.getTime() + connectCodeMinutes(c.env) * 60000);
+    const issued = await newConnectCode();
+    await stores.machineConnectCodes.issue({ id: crypto.randomUUID(), user_id: userId, token_hash: issued.hash, goal_id: goalId ?? null,
+      created_at: created.toISOString(), expires_at: expires.toISOString() }, created.toISOString());
+    return c.json({ code: issued.code, expires_at: expires.toISOString() }, 201);
   });
   app.patch('/machines/:id', async (c) => {
     const data: unknown = await c.req.json().catch(() => null);

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AuthConfig, SessionUser } from '../shared/auth';
 import type { InvitationPeek } from '../shared/teams';
-import { ApiError, authConfigApi, authRequest, invitationApi, keyApi, teamApi, updateApi } from './api';
+import { ApiError, authConfigApi, authRequest, connectApi, invitationApi, keyApi, teamApi, updateApi } from './api';
 import { GoalScreen } from './GoalScreen';
 import { TodayScreen } from './TodayScreen';
 import { AiScreen } from './AiScreen';
@@ -130,6 +130,17 @@ export function App() {
       });
     return () => { active = false; };
   }, [checking, user, inviteToken]);
+
+  // 「PCとつなぐ」ゴールを、まだ用意していない人にだけ 1 回用意する（サーバーは何度呼ばれても 1 件）。
+  // できたら、ゴールの画面を作り直して（key が変わる）新しいゴールが一覧に出るようにする。失敗しても使い続けられる。
+  useEffect(() => {
+    if (!userId || user?.connect_goal_offered !== false) return;
+    let active = true;
+    void connectApi.offer().then((result) => {
+      if (active) setUser((current) => current && current.id === userId ? { ...current, connect_goal_id: result.goal_id, connect_goal_offered: true } : current);
+    }).catch(() => { /* 次に開いたときにもう一度 */ });
+    return () => { active = false; };
+  }, [userId, user?.connect_goal_offered]);
 
   // 初めて開いたとき（この端末に「済み・あとで」の記憶が無く、鍵が 1 本も無い）だけ、Claude とつなぐ流れを出す。
   // 鍵の一覧は開いたときに 1 回だけ読む。自動の読み直しはしない。招待から参加している途中は邪魔しない。
@@ -279,14 +290,14 @@ export function App() {
           onLater={() => { saveDismissedVersion(setupStorage(), latestVersion); setDismissedVersion(latestVersion); }} />}
         {section === '設定' && <header className="page-header"><p className="eyebrow">マイワークスペース</p><h1>{section}</h1></header>}
         {error && <p className="error-message" role="alert">{error}</p>}
-        {section === '今日のToDo' ? <TodayScreen today={today} teams={teams.teams} /> : section === 'ゴール' ? <GoalScreen user={user} today={today} teams={teams.teams} />
+        {section === '今日のToDo' ? <TodayScreen today={today} teams={teams.teams} /> : section === 'ゴール' ? <GoalScreen key={user.connect_goal_id ?? 'none'} user={user} today={today} teams={teams.teams} />
           : section === 'グループ' ? (route?.kind === 'team' ? <TeamGoalScreen key={route.teamId} user={user} teamId={route.teamId} goalId={route.goalId} teams={teams} today={today} />
             : route?.kind === 'chat' ? <TeamChatScreen key={route.teamId} user={user} teamId={route.teamId} teams={teams} />
             : route?.kind === 'minutes' ? <TeamMinutesScreen key={route.teamId} userId={user.id} teamId={route.teamId} minutesId={route.minutesId} teams={teams} />
             : route?.kind === 'settings' ? <TeamSettingsScreen key={route.teamId} user={user} teamId={route.teamId} teams={teams} />
               : route?.kind === 'join' ? <JoinScreen key={route.token} token={route.token} teams={teams} />
                 : <TeamListScreen teams={teams} />)
-          : section === 'AI の口' ? <AiScreen /> : <section className="empty-state" aria-labelledby="preparing-title">
+          : section === 'AI の口' ? <AiScreen onConnectGoal={(id) => setUser((current) => current ? { ...current, connect_goal_id: id, connect_goal_offered: true } : current)} /> : <section className="empty-state" aria-labelledby="preparing-title">
           <span className="empty-mark" aria-hidden="true">X</span>
           <p className="status-label">準備中</p>
           <h2 id="preparing-title">{section}を、ここから。</h2>

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-connect-clear"
+description = "Enables the connect_clear command without any pre-configured scope."
+commands.allow = ["connect_clear"]
+
+[[permission]]
+identifier = "deny-connect-clear"
+description = "Denies the connect_clear command without any pre-configured scope."
+commands.deny = ["connect_clear"]

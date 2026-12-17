@@ -54,6 +54,19 @@ export function createMemoryStores(): Stores {
         users.set(user.id, { ...user });
         return true;
       },
+      // 足せるかの確かめから goals.create まで await をはさまない（同時に呼んでも 1 件。D1 版の 1 回の batch と同じ）。
+      async offerConnectGoal(goal, goalLimit, mode) {
+        const user = users.get(goal.user_id);
+        if (!user) return 'exists';
+        const current = user.connect_goal_id ? goalState.goals.get(user.connect_goal_id) : undefined;
+        if (mode === 'offer' ? user.connect_goal_offered_at : current && current.deleted_at === null) return 'exists';
+        const create = goalStores.goals.create(goal, goalLimit);
+        if (mode === 'offer') user.connect_goal_offered_at = goal.created_at;
+        return create.then((created) => {
+          if (created) { user.connect_goal_id = goal.id; user.connect_goal_offered_at ??= goal.created_at; }
+          return created ? 'created' : 'limited';
+        });
+      },
       async countAll() { return users.size; },
       async countCreatedSince(iso) { return [...users.values()].filter((user) => user.created_at >= iso).length; },
       async countCreatedSinceByIp(ipHash, iso) {

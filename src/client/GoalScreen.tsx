@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { PublicUser } from '../shared/auth';
+import type { SessionUser } from '../shared/auth';
 import type { Goal, GoalComment, GoalPatch, GoalSummary } from '../shared/goals';
 import { ApiError, goalApi, teamApi, todayApi } from './api';
 import type { TodayState } from './useTodayTodos';
@@ -8,6 +8,7 @@ import { GoalDueDate, GoalEditor, GoalMarkdown } from './GoalEditor';
 import { GoalDialog } from './GoalDialog';
 import { aiTimeLabel } from './ai-view';
 import { GoalClaudeRequests } from './GoalClaudeRequests';
+import { ConnectPanel } from './ConnectPanel';
 import type { TeamListItem } from '../shared/teams';
 import { teamHash, writableTeams } from './team-view';
 
@@ -16,7 +17,7 @@ const selectedFromHash = () => /^#\/goals\/([^/]+)$/.exec(window.location.hash)?
 type Modal = { kind: 'create'; parentId: string | null } | { kind: 'move'; goal: Goal } | { kind: 'delete'; goal: Goal } | { kind: 'comment'; comment: GoalComment }
   | { kind: 'toTeam'; goal: Goal };
 
-export function GoalScreen({ user, today, teams = [] }: { user: PublicUser; today: TodayState; teams?: TeamListItem[] }) {
+export function GoalScreen({ user, today, teams = [] }: { user: SessionUser; today: TodayState; teams?: TeamListItem[] }) {
   const [goals, setGoals] = useState<GoalSummary[]>([]);
   const [selected, setSelected] = useState(selectedFromHash);
   const [goal, setGoal] = useState<Goal | null>(null);
@@ -187,6 +188,7 @@ export function GoalScreen({ user, today, teams = [] }: { user: PublicUser; toda
           {movableTeams.length > 0 && <button className="goal-button" disabled={busy} onClick={() => { setTeamChoice(movableTeams[0]!.id); setTeamGoals(null); setTeamParent(''); setError(''); setModal({ kind: 'toTeam', goal }); }}>グループへ移す</button>}
           <button className="goal-button" disabled={busy} onClick={() => { setError(''); setModal({ kind: 'delete', goal }); }}>消す</button>
         </div>
+        {goal.id === user.connect_goal_id && <ConnectPanel onDone={() => { void refresh().catch(() => {}); }} />}
         <section className="goal-ideal" aria-labelledby="ideal-title"><h2 id="ideal-title">理想</h2><GoalEditor label="理想" value={goal.ideal} max={4000} multiline busy={busy} onSave={(ideal) => patch({ ideal })}>
           <span className={`ideal-text ${goal.ideal ? '' : 'muted'}`}>{goal.ideal || 'どんな状態になったら、うれしいですか？'}</span>
         </GoalEditor></section>

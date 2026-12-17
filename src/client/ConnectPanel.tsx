@@ -1,0 +1,120 @@
+import { useEffect, useRef, useState } from 'react';
+import type { ConnectStatus } from '../shared/connect-goal';
+import type { ReceiverManifest } from '../shared/connect-instructions';
+import { buildConnectInstructions } from '../shared/connect-instructions';
+import { ApiError, connectApi } from './api';
+import { desktopConnectUrl, desktopNonce } from './desktop-connect';
+import { connectView, expiresLabel, hhmm, isWaitingView, type ConnectView } from './connect-view';
+
+const message = (cause: unknown) => cause instanceof ApiError ? cause.message : '処理に失敗しました。もう一度お試しください。';
+const empty: ConnectStatus = { goal_id: null, code: null, machine: null, test: null };
+
+/** 「PCとつなぐ」ゴールの画面の上に出す、つなぐパネル。指示文をコピーして AI に貼ると、受け取り役が入る。 */
+export function ConnectPanel({ onDone }: { onDone?: () => void }) {
+  const [status, setStatus] = useState<ConnectStatus>(empty);
+  const [receiver, setReceiver] = useState<ReceiverManifest | null | undefined>(undefined);
+  const [now, setNow] = useState(() => new Date());
+  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [note, setNote] = useState('');
+  const [manual, setManual] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const lastExpires = useRef<string | null>(null);
+  const mounted = useRef(true), doneReported = useRef(false);
+  const loading = useRef(false);
+  // パソコン版（新しい版）の中だけ、合言葉が差し込まれてボタンが出る。差し込みは読み込みのあとなので出来事を聞く。
+  const [nonce, setNonce] = useState<string | null>(() => desktopNonce());
+  useEffect(() => {
+    const sync = () => setNonce(desktopNonce());
+    window.addEventListener('xandurbolte-desktop', sync); sync();
+    return () => window.removeEventListener('xandurbolte-desktop', sync);
+  }, []);
+
+  async function load() {
+    if (loading.current) return;
+    loading.current = true;
+    try {
+      const [next, manifest] = await Promise.all([connectApi.status(), connectApi.receiver()]);
+      if (!mounted.current) return;
+      if (next.code) lastExpires.current = next.code.expires_at;
+      setStatus(next); setReceiver(manifest); setNow(new Date()); setLoaded(true); setError('');
+    } catch (cause) { if (mounted.current) { setError(message(cause)); setLoaded(true); } }
+    finally { loading.current = false; }
+  }
+  useEffect(() => { mounted.current = true; void load(); return () => { mounted.current = false; }; }, []);
+
+  const view: ConnectView = connectView(status, !!receiver, lastExpires.current, now);
+  const waiting = isWaitingView(view);
+  // 待っている間（鍵あり・テスト待ち）は 10 秒おきに読み直す。画面を離れたら止める。
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setInterval(() => { if (document.visibilityState !== 'hidden') void load(); else setNow(new Date()); }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [waiting]);
+  // 緑になったら、ゴールの完了の印を読み直してもらう（1 回だけ）。
+  useEffect(() => { if (view === 'done' && !doneReported.current) { doneReported.current = true; onDone?.(); } }, [view]);
+
+  async function copyInstructions() {
+    if (busy || !receiver) return;
+    setBusy(true); setError(''); setNote(''); setManual(null);
+    try {
+      if (!status.goal_id) throw new ApiError('「PCとつなぐ」ゴールが見つかりません。', 404);
+      const issued = await connectApi.issueCode(status.goal_id);
+      lastExpires.current = issued.expires_at;
+      const text = buildConnectInstructions({ origin: location.origin, code: issued.code, expires: expiresLabel(issued.expires_at), receiver });
+      try { await navigator.clipboard.writeText(text); setNote('コピーしました。自分の Claude Code か Codex に貼ってください。'); }
+      catch { setManual(text); setNote('コピーできませんでした。下の文を選んで写してください。'); }
+      await load();
+    } catch (cause) { if (mounted.current) setError(message(cause)); }
+    finally { if (mounted.current) setBusy(false); }
+  }
+  async function receiveHere() {
+    if (busy || !nonce) return;
+    setBusy(true); setError(''); setNote(''); setManual(null);
+    try {
+      if (!status.goal_id) throw new ApiError('「PCとつなぐ」ゴールが見つかりません。', 404);
+      const issued = await connectApi.issueCode(status.goal_id);
+      lastExpires.current = issued.expires_at;
+      const target = desktopConnectUrl(issued.code, nonce);
+      if (!target) throw new ApiError('このパソコン版では使えません。パソコン版を新しくしてください。', 0);
+      location.assign(target);
+    } catch (cause) { if (mounted.current) setError(message(cause)); }
+    finally { if (mounted.current) setBusy(false); }
+  }
+  async function retest() {
+    if (busy) return;
+    setBusy(true); setError(''); setNote('');
+    try { await connectApi.retest(); await load(); }
+    catch (cause) { if (mounted.current) setError(message(cause)); }
+    finally { if (mounted.current) setBusy(false); }
+  }
+  const copyButton = (label: string, lime = true) => <button className={`goal-button${lime ? ' lime' : ''}`} disabled={busy} onClick={() => { void copyInstructions(); }}>{label}</button>;
+  const desktopButton = nonce && <div className="connect-desktop">
+    <div className="goal-actions"><button className="goal-button" disabled={busy} onClick={() => { void receiveHere(); }}>このパソコンで受け取る（パソコン版）</button></div>
+    <p className="muted">パソコン版が、このパソコンに受け取り役を入れます。PowerShell は開きません。</p></div>;
+  const name = status.machine?.name ?? '';
+  return <section className={`connect-panel${view === 'done' ? ' connect-done' : ''}`} aria-labelledby="connect-title" aria-busy={busy}>
+    <h2 id="connect-title">つなぐ</h2>
+    {!loaded && <p className="muted" role="status">つなぐ状況を読み込んでいます…</p>}
+    {loaded && view === 'preparing' && <p role="status">受け取り役の配布の準備中です。もうしばらくお待ちください。</p>}
+    {view === 'idle' && <>
+      <p>① 下のボタンで指示文をコピー　② 自分の Claude Code か Codex に貼る。AI が受け取り役を入れます（PowerShell を開く必要はありません）。</p>
+      <p className="muted">貼ると AI が「住所はいつもの住所か」を 1 回聞き、「実行してよいか」を数回聞きます。内容を見て許可してください。</p>
+      <div className="goal-actions">{copyButton('指示文をコピー')}</div>{desktopButton}</>}
+    {view === 'code' && status.code && <>
+      <p role="status">AI に貼って待っています（{hhmm(status.code.expires_at)}まで使えます）</p>
+      <p className="muted">もう一度コピーすると新しい鍵になり、前の鍵は使えなくなります。</p>
+      <div className="goal-actions">{copyButton('もう一度コピー', false)}</div>{desktopButton}</>}
+    {view === 'expired' && <>
+      <p role="status">指示文の期限が切れました</p><div className="goal-actions">{copyButton('もう一度コピー')}</div>{desktopButton}</>}
+    {view === 'waiting-machine' && <p role="status">パソコン（{name}）を足しました。受け取り役が最初に見に来るのを待っています…</p>}
+    {view === 'not-seen' && <p role="status">パソコン（{name}）が見に来ていません。スリープしていないか、受け取り役が止まっていないかを見てください。</p>}
+    {view === 'testing' && <p role="status">つながりました（{name}）。テストの依頼を送りました（1〜2 分で返ります）</p>}
+    {view === 'done' && <p className="connect-ok" role="status">完了。ゴールの画面から Claude に頼めます。</p>}
+    {view === 'failed' && <>
+      <p role="alert">テストの依頼が終わりませんでした。{status.test?.error ? `エラー: ${status.test.error}` : ''}</p>
+      <p className="muted">Claude Code にログインしているか、受け取り役のパソコンが起きているかを見てください。</p>
+      <div className="goal-actions"><button className="goal-button lime" disabled={busy} onClick={() => { void retest(); }}>テストをやり直す</button></div></>}
+    {note && ['idle', 'code', 'expired'].includes(view) && <p role="status" className="muted">{note}</p>}
+    {manual && ['idle', 'code', 'expired'].includes(view) && <textarea className="connect-manual" readOnly rows={8} value={manual} aria-label="指示文" onFocus={(event) => event.currentTarget.select()} />}
+    {error && <p role="alert" className="error-message">{error}</p>}
+  </section>;
+}

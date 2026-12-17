@@ -27,6 +27,8 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls-no-p
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 「このパソコンで受け取る」の合言葉（乱数 32 バイト）。Cargo.lock にすでにある 0.3.4 を直接の依存にするだけ。
+getrandom = "0.3"
 tokio = { version = "1", features = ["time"] }
 
 [features]

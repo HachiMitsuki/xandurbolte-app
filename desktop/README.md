@@ -48,6 +48,17 @@ npm run build
 
 開発中に動かす場合は、部品とアイコンを用意したあと `npm run dev` を使います。この場合も、最初の起動で住所を入れる画面が出ます。
 
+## 「このパソコンで受け取る」ボタン（パソコン版の中だけ・2026-12-17）
+
+Claude Code や Codex を使わない人のための道です。パソコン版の中でサンダーボルトを開き、「PCとつなぐ」ゴールのパネルでボタンを押すと、パソコン版が同梱した受け取り役（`xandurbolte-receiver.exe`）を `--setup` で動かします。PowerShell を本人が開くことはありません。
+
+- **流れ**: パネルが鍵（`xbc_…`）を作る → `/desktop-connect#code=<鍵>&n=<合言葉>` へ移る → パソコン版（`src-tauri/src/connect.rs`・`lib.rs` の `on_navigation`）がその移動を止めて鍵をメモリにだけ置き、窓をアプリの中の `connect.html` へ移す → 「はい・入れる」で `connect_run` が受け取り役を動かす（窓なし・5 分で打ち切り・最後の行 `RESULT=OK` か `RESULT=NG <理由>` を読む）。
+- **合言葉の理由**: グループのゴールの本文やコメントに `/desktop-connect#code=<他人の鍵>` というリンクを書かれ、パソコン版の中で押されると、他人のアカウントのパソコンとしてつながる恐れがあります（つながると、相手がこのパソコンの Claude を確認なしで動かせる）。そこで、パソコン版が起動のたびに乱数 32 バイト（16 進 64 字）の合言葉を作り、保存したサーバーのページを読み終えるたびにそのページへ差し込みます。合言葉が付いた移動だけを受け入れ、1 回使ったら作り直します。書かれたリンクでは合言葉を知り得ません。合言葉が無い（古いパソコン版・ふつうのブラウザ）ときは、パネルにボタンが出ません。
+- **権限**: サーバーのページには権限を渡しません（`capabilities/default.json` は `local: true` のまま）。新しい命令（`connect_status`・`connect_run`・`connect_install_claude`・`connect_login`・`connect_clear`）はアプリの中のページからだけ呼べます。サーバーの住所はページから受け取らず、保存した物だけを使います。shell プラグインは足していません（`std::process::Command` で動かします）。
+- **同梱**: `tauri.conf.json` の `bundle.externalBin` に `binaries/xandurbolte-receiver` があり、組み立てには `src-tauri/binaries/xandurbolte-receiver-x86_64-pc-windows-msvc.exe` が要ります（`.gitignore` 済み・コミットしない）。`scripts/release-desktop.ps1` が、組み立ての前に `receiver-rs` を `cargo build --release --locked` で組み立ててここへ写し、私的な文字が入っていないかの確かめも当てます。`npm run build` で自分の試しを組み立てるときは、この exe を自分で置いてください。実行時は、パソコン版の exe の隣の `xandurbolte-receiver.exe` を使います。
+- **Claude Code を入れる流れ**: 受け取り役が `no-claude` を返したら、画面で「入れますか？」と聞き、「はい」のときだけ公式の入れ方（Windows PowerShell の 1 行・https://code.claude.com/docs/en/setup ）を裏で動かします（直前が `no-claude` のときだけ動く・10 分で打ち切り・出力は画面に渡さない）。入ったら「ログイン」の画面（`claude.exe auth login` を見える窓で開く）→「続ける」でもう一度 `--setup`。`claude-not-logged-in` のときも同じログインの画面です。
+- **確かめていないこと**: 本物のパソコン版の画面での通し（まっさらな Windows で行う）／`claude auth login` だけでログインが済むか／公式の入れ方の 1 行を、このアプリから動かしたときの実際の結果。
+
 ## 入れる・消す（Windows）
 
 インストーラーを開き、表示される案内に沿って進めます。自分の Windows ユーザーだけに入る設定なので、アプリの導入に管理者の許可は不要です。WebView2 がない PC では、表示用の部品の取得が必要になります。
