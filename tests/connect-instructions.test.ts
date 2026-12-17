@@ -51,6 +51,22 @@ describe('AI に貼る指示文', () => {
     expect(text).toContain('shasum -a 256');
   });
 
+  it('ターミナル版のログインはアプリのログインと別だと書き、NG のときの直し方（claude auth login）を持ち主に頼ませる', () => {
+    const text = buildConnectInstructions(input);
+    const line = text.split('\n').find((l) => l.includes('アプリのログインとは別'));
+    expect(line).toBeDefined();
+    expect(line).toContain('ターミナル版 Claude Code');
+    expect(line).toContain('RESULT=NG claude-not-logged-in');
+    expect(line).toContain('`claude auth login`');
+    expect(line).toContain('あなたが代わりに動かさない');
+    // 手順 2 のすぐ下（手順 5 で NG が出る前に読まれる）
+    const lines = text.split('\n');
+    expect(lines[lines.indexOf(line!) - 1]).toMatch(/^2\. /);
+    // 手順 6 の「同じコマンドをくり返さない」は、この NG だけ別だと書いてある
+    expect(text).toContain('同じコマンドをくり返さない（claude-not-logged-in だけは別');
+    expect(text).toContain('5 分にする');
+  });
+
   it('住所の末尾の / があってもなくても同じ文になる', () => {
     const plain = buildConnectInstructions(input);
     expect(buildConnectInstructions({ ...input, origin: input.origin + '/' })).toBe(plain);

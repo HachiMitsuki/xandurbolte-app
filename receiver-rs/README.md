@@ -134,7 +134,7 @@ xandurbolte-receiver.exe --uninstall [--remove-config] [--config-dir <フォル�
 1. 引数の確認（`--server` は https かローカルの http だけ・`--code` は `xbc_`＋43 字・名前は前後の空白を除いて 1〜64 字）。
 2. 設定フォルダに `config.json` か `key.dpapi` があれば `already-installed`（鍵は使わない）。
 3. Claude Code を探す（PATH の `claude.exe` → PATH の `claude.cmd` の隣の `claude.ps1` → `%USERPROFILE%\.local\bin\claude.exe`）。`.ps1` で PowerShell 7 が無ければ `no-pwsh`。
-4. `claude auth status` の終わりの番号が 0 か（窓を出さず出力は捨てる・60 秒で打ち切り）。続けて、`--no-mcp` でなければ `claude mcp get xandurbolte` で AI の口がもうあるかを見る（あれば 7 で AI の鍵を頼まない。使わない鍵がサーバーの鍵の一覧に残るのを防ぐため）。
+4. ターミナル版 Claude Code のログインを確かめる（下の「ログインの確かめ」）。ログインしていない・切れていれば `claude-not-logged-in`（鍵はまだ使っていない）。確かめきれなかったとき（時間切れ・使用量の上限など、ログイン以外の理由）は「注意:」の 1 行を出して続ける。続けて、`--no-mcp` でなければ `claude mcp get xandurbolte` で AI の口がもうあるかを見る（あれば 7 で AI の鍵を頼まない。使わない鍵がサーバーの鍵の一覧に残るのを防ぐため）。
 5. 作業フォルダを確かめる／作る。
 6. 今動いている exe を設定フォルダの `xandurbolte-receiver.exe` に写す（そこから動いていれば写さない）。
 7. つなぐ鍵を引き換える（`POST /api/machine-connect` に `{code, name, ai_key}`）。名前がかぶる（409）と「（2）」〜「（9）」を付けて同じ鍵でやり直す。**ここから先の失敗は、下の巻き戻しをしてから NG にします。**
@@ -144,6 +144,36 @@ xandurbolte-receiver.exe --uninstall [--remove-config] [--config-dir <フォル�
 11. `POST /api/machine/heartbeat` で最初の連絡（サーバーが「つながりました」を書く）。
 12. `schtasks /Run` で常駐を起動（失敗しても NG にはしない。次のログオンで動く）。
 13. 「つながりました（名前）」と `RESULT=OK`。
+
+### ログインの確かめ（2026-12-17 夜に足した）
+
+受け取り役は**ターミナル版の Claude Code（`claude` コマンド）**で依頼を動かします。そのログインは Claude のアプリのログインとは別です。
+MacBook で、アプリにはログインしていたのにターミナル版のログインが切れていて、`--setup` は通ったのにテストの依頼が 3 回とも
+`Failed to authenticate: OAuth session expired and could not be refreshed` で失敗しました（`claude auth login` をしたら 4 回目は通った）。
+
+- **`claude auth status` だけでは見分けられない（確かめた）**: 保存されたログインを読むだけなので、期限が切れて作り直せない控えでも、
+  一度も本物の呼び出しをしていなければ「終わりの番号 0・`loggedIn: true`」と答えます。Windows で、作り物の期限切れの控えを
+  入れた別の設定フォルダ（`CLAUDE_CONFIG_DIR`）で再現しました（Claude Code 2.1.351）。一度本物の呼び出しで作り直しに失敗すると、
+  そのあとは `auth status` も「ログインしていない」になります。
+- そこで、`auth status`（0 でなければその場で `claude-not-logged-in`）のあと、**本物の短い呼び出しを 1 回**します:
+  `claude -p --output-format json --model haiku --no-session-persistence -- "Reply with only the word OK."`
+  （窓なし・一時フォルダで・会話として残さない・60 秒で打ち切り）。返事が `is_error: false` なら OK。
+  結果かエラー出力にログインの失敗の言葉（`Failed to authenticate`・`Not logged in`・`Please run /login`・`Invalid API key`・
+  `OAuth token has expired`・`API Error: 401` など・`claude::login_failure`）があれば `claude-not-logged-in`。
+  それ以外の失敗（時間切れ・使用量の上限・混雑・知らないフラグ）は止めずに「注意:」の 1 行を出して続けます
+  （このときもテストの依頼が失敗すれば、下の常駐中の文で分かる）。
+- 測った時間（この PC）: ログインが無い・切れているとき 1 秒ほど、使えるとき 8〜9 秒（その人の hooks が動く分を含む）。
+- 確かめの間だけ、ログインの環境変数（`CLAUDE_CODE_OAUTH_TOKEN`・`ANTHROPIC_API_KEY`・`ANTHROPIC_AUTH_TOKEN`）を、常駐が受け取らない物なら
+  外します。Mac の launchd はシェルの変数を 1 つも渡さず（plist の PATH だけ）、Windows の予定タスクはユーザーかパソコンに保存された
+  変数だけを渡すためです（Windows は `reg query` の終わりの番号だけを見る。値は読まない）。シェルの設定や AI を動かしているプログラムから
+  来た変数でだけ通るログインは、常駐では通らないので、確かめでも通さない。
+
+**常駐中にログインで失敗したとき**: 画面なしの依頼で、Claude の結果（JSON の `result`、JSON でなければエラー出力の先頭 16KB）に
+同じ言葉があれば、依頼の `error` を「このパソコンのターミナル版 Claude Code（claude コマンド）のログインが切れています（Claude のアプリの
+ログインとは別です）。…で claude auth login をしてから、依頼をもう一度送ってください。」にし、`result` の先頭にも同じ文、その下に元の英語の
+エラーを残します（知らせ箱は失敗のとき `error` を先に、ゴールのコメントは `result` を出すため）。見えない窓（リモート操作）の依頼が
+始まらなかったときは、Windows でログインの控え（`.credentials.json`）が無い・切れていれば同じ文を前に付けます（リモート操作は
+`claude auth login` のログインでしか動かないため）。
 
 ### 巻き戻し（7 より後の失敗）
 
@@ -169,7 +199,7 @@ xandurbolte-receiver.exe --uninstall [--remove-config] [--config-dir <フォル�
 | `already-installed` | このパソコンにはもう受け取り役が入っています。入れ直すときは、先に --uninstall --remove-config で外してください。 |
 | `no-claude` | Claude Code が見つかりません。公式の入れ方（https://code.claude.com/docs/en/setup ）で入れてログインしてから、サンダーボルトで指示文をもう一度コピーして貼ってください。 |
 | `no-pwsh` | Claude Code の起動に PowerShell 7（pwsh）が要りますが見つかりません。PowerShell 7 を入れるか、Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れ直してから、指示文をもう一度コピーして貼ってください。 |
-| `claude-not-logged-in` | Claude Code にログインしていません。Claude Code を開いてログインしてから、指示文をもう一度コピーして貼ってください。 |
+| `claude-not-logged-in` | このパソコンのターミナル版 Claude Code（claude コマンド）のログインが切れているか、ログインしていません（Claude のアプリのログインとは別です）。PowerShell などのターミナル（Mac は「ターミナル」アプリ）で claude auth login をしてログインしてから、指示文をもう一度貼ってください（30 分を過ぎたら、サンダーボルトでコピーし直してください）。 |
 | `workdir-failed` | 作業フォルダを使えません（作れない・フォルダではない）。--workdir で別のフォルダを指定するか、フォルダの場所を確かめてから、指示文をもう一度コピーして貼ってください。 |
 | `copy-failed` | 受け取り役の実行ファイルを設定フォルダへ写せませんでした。フォルダの場所・空き容量・他のプログラムが使っていないかを確かめて、指示文をもう一度コピーして貼ってください。 |
 | `name-taken` | 同じ名前のパソコンがすでに登録されています。--name で別の名前を指定し、サンダーボルトで指示文をもう一度コピーして貼ってください。 |

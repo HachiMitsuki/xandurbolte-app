@@ -423,7 +423,8 @@ impl Receiver {
                 return Ok(None);
             }
             runs::stop(run);
-            return Ok(Some(failed(s(run, "session"), "Claude did not start in the hidden console.")));
+            let no_login = cfg!(windows) && !sessions::full_login(&self.home, now);
+            return Ok(Some(failed(s(run, "session"), &claude::remote_start_error(no_login))));
         }
         let own: Vec<_> = entries
             .iter()

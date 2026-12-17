@@ -26,7 +26,7 @@ export function buildConnectInstructions(input: ConnectInstructionInput): string
   const { code, expires } = input;
   const win = input.receiver.files['windows-x64'], mac = input.receiver.files['macos-universal'];
   const lines: (string | null)[] = [
-    '# サンダーボルト：このパソコンをつなぐ（AI への手順書・v2）',
+    '# サンダーボルト：このパソコンをつなぐ（AI への手順書・v3）',
     '',
     'あなた（このパソコンの Claude Code か Codex）へ。持ち主に頼まれて、サンダーボルトの「受け取り役」をこのパソコンに入れます。受け取り役は、持ち主がサンダーボルト（ゴール管理のサイト）で「Claude に頼む」を押すと、このパソコンの Claude Code を動かして結果を返す常駐プログラムです。入れると、持ち主がログオンしている間、1 分おきにサーバーへ依頼を見に行きます。依頼の作業は確認なしの Claude Code で動きます。',
     '',
@@ -45,6 +45,7 @@ export function buildConnectInstructions(input: ConnectInstructionInput): string
     `0. 持ち主に 1 つだけ聞く:「サーバーの住所 ${origin} は、あなたがいつも開いているサンダーボルトの住所と同じですか？」違う・分からないなら止まる。`,
     '1. このパソコンの種類を確かめる。Windows（64bit）か Mac（`uname -s` が Darwin）なら次へ。それ以外なら止まり、「受け取り役は Windows と Mac だけです」と伝える。',
     '2. `claude --version` が動くか確かめる。動かなければ止まり、「受け取り役は依頼を Claude Code で動かすので、先に Claude Code を入れてログインしてください（https://code.claude.com/docs/en/setup ）。入れたら、サイトで指示文をもう一度コピーして貼ってください」と伝える。Claude Code を自分で入れない。',
+    '   受け取り役が使うのはターミナル版 Claude Code（`claude` コマンド）のログインで、Claude のアプリのログインとは別。手順 5 で RESULT=NG claude-not-logged-in が出たら、持ち主にターミナル（Mac は「ターミナル」アプリ、Windows は PowerShell）で `claude auth login` をしてもらい（あなたが代わりに動かさない）、済んだら手順 5 からやり直す（この NG では鍵はまだ使われていない）。',
     '3〜5 は、Codex ではサンドボックスの外での実行が要る（ネットと、作業フォルダの外への書き込みを使う）。承認を求めるときは「受け取り役を落として入れるため」と添える。コマンドごとに今いるフォルダが戻ることがあるので、ファイルは必ずフルパスで指す。',
     '3. 一時フォルダへ落とす（このパソコンに合う 1 つ）',
     ...(win ? [
@@ -59,7 +60,7 @@ export function buildConnectInstructions(input: ConnectInstructionInput): string
     ] : [`   - Windows: ${missing('Windows')}`]),
     ...(mac ? [`   - Mac:                   shasum -a 256 "$TMPDIR/${mac.file}"`] : [`   - Mac: ${missing('Mac')}`]),
     '   大文字・小文字を区別せず、上の指紋と 1 文字でも違えば、実行せずに止まる。',
-    '5. 入れる',
+    '5. 入れる（ログインの確かめで Claude Code を 1 回短く動かすので、1〜2 分かかることがある。コマンドの待ち時間を決められるなら 5 分にする）',
     ...(win ? [
       `   - Windows の PowerShell: & "$env:TEMP\\${win.file}" --setup --server ${origin} --code ${code}`,
       `   - Windows の Git Bash:   "$TEMP/${win.file}" --setup --server ${origin} --code ${code}`,
@@ -67,7 +68,7 @@ export function buildConnectInstructions(input: ConnectInstructionInput): string
     ...(mac ? [`   - Mac: chmod +x "$TMPDIR/${mac.file}" のあと "$TMPDIR/${mac.file}" --setup --server ${origin} --code ${code}`] : [`   - Mac: ${missing('Mac')}`]),
     '6. 最後の行で判断する',
     '   - RESULT=OK: 「つながりました。サンダーボルトの画面に戻ってください。1〜2 分でテストの依頼が返り、緑になります」と伝えて終える。',
-    '   - RESULT=NG <理由コード>: その前の日本語の 1 行（次にすることも書いてある）をそのまま見せて止まる。日本語が化けて読めないときは、理由コードをそのまま伝える。つなぐ鍵は 1 回しか使えないので、同じコマンドをくり返さない。',
+    '   - RESULT=NG <理由コード>: その前の日本語の 1 行（次にすることも書いてある）をそのまま見せて止まる。日本語が化けて読めないときは、理由コードをそのまま伝える。つなぐ鍵は 1 回しか使えないので、同じコマンドをくり返さない（claude-not-logged-in だけは別。手順 2 の下の行のとおり）。',
     '',
     '## してはいけないこと',
     '- つなぐ鍵を、手順 5 のコマンドの外（ファイル・メモ・ゴール・コメント）に書く',

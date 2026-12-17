@@ -225,6 +225,57 @@ fn payload_waiting_errors_redaction_and_empty_session() {
     assert_eq!(runs::reply_payload(&run, "idle", None, "")["error"], "Claude returned no reply.");
     assert_eq!(runs::reply_payload(&run, "idle", Some("text\n【返事待ち】"), "")["status"], "waiting");
 }
+/// 2026-12-17 MacBook: three requests failed with only `Failed to authenticate: OAuth session expired and could not
+/// be refreshed` and `Claude reported an execution error.` (the inbox shows the error first).
+#[test]
+fn a_dead_login_says_so_in_japanese() {
+    let req = request();
+    let raw = "Failed to authenticate: OAuth session expired and could not be refreshed";
+    let output = json!({"type":"result","subtype":"success","is_error":true,"result":raw,"session_id":SESSION}).to_string();
+    for exit_ok in [false, true] {
+        let p = claude::parse_output(&output, exit_ok, &req, "").unwrap();
+        assert_eq!(p["status"], "failed");
+        assert_eq!(p["error"], claude::LOGIN_EXPIRED);
+        let error = p["error"].as_str().unwrap();
+        assert!(error.contains("ターミナル版 Claude Code") && error.contains("claude auth login"), "{error}");
+        assert!(error.contains("アプリのログインとは別"), "{error}");
+        let result = p["result"].as_str().unwrap();
+        assert!(result.starts_with(claude::LOGIN_EXPIRED), "{result}");
+        assert!(result.contains(raw), "the raw error is kept below: {result}");
+        assert_eq!(p["claude_session_id"], SESSION);
+    }
+    // The key never reaches the result, even inside an error text.
+    let leaky = json!({"result":"Not logged in · Please run /login (key)","is_error":true,"session_id":SESSION}).to_string();
+    let p = claude::parse_output(&leaky, false, &req, "key").unwrap();
+    assert_eq!(p["error"], claude::LOGIN_EXPIRED);
+    assert!(!p["result"].as_str().unwrap().contains("key)") && p["result"].as_str().unwrap().contains("[redacted]"));
+    // Other failures and normal answers are as before.
+    let other = json!({"result":"API Error: 529 Overloaded","is_error":true,"session_id":SESSION}).to_string();
+    assert_eq!(claude::parse_output(&other, false, &req, "").unwrap()["error"], "Claude reported an execution error.");
+    let talk = json!({"result":"The docs say: please run /login when the session is gone.","is_error":false,"session_id":SESSION}).to_string();
+    assert_eq!(claude::parse_output(&talk, true, &req, "").unwrap()["status"], "done");
+    // A long answer that only mentions the words late is not a login failure.
+    let long = format!("{}Failed to authenticate", "あ".repeat(700));
+    let late = json!({"result":long,"is_error":true,"session_id":SESSION}).to_string();
+    assert_eq!(claude::parse_output(&late, false, &req, "").unwrap()["error"], "Claude reported an execution error.");
+}
+#[test]
+fn a_dead_login_printed_instead_of_json_says_so_too() {
+    let req = request();
+    let p = claude::not_json_login("", "Error: Not logged in · Please run /login\n", false, &req, "").unwrap();
+    assert_eq!((p["status"].as_str(), p["error"].as_str()), (Some("failed"), Some(claude::LOGIN_EXPIRED)));
+    assert!(p["result"].as_str().unwrap().contains("Not logged in"));
+    assert!(claude::not_json_login("Failed to authenticate: OAuth session expired", "", false, &req, "").is_some());
+    // Not a login failure, or the run ended with 0: the usual "could not run" stays.
+    assert!(claude::not_json_login("", "TypeError: x is undefined", false, &req, "").is_none());
+    assert!(claude::not_json_login("", "Not logged in", true, &req, "").is_none());
+}
+#[test]
+fn a_remote_run_that_never_started_points_at_the_login_when_none_is_saved() {
+    assert_eq!(claude::remote_start_error(false), "Claude did not start in the hidden console.");
+    let line = claude::remote_start_error(true);
+    assert!(line.starts_with(claude::LOGIN_EXPIRED) && line.contains("Claude did not start in the hidden console."), "{line}");
+}
 #[test]
 fn desktop_grace_idle_confirmation_and_discovery() {
     let mut run = run_record();

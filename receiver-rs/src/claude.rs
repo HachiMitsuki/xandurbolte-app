@@ -81,6 +81,54 @@ pub fn args(request: &Record, remote: bool) -> Vec<String> {
     args.extend(["--".into(), s(request, "prompt").into()]);
     args
 }
+/// What Claude Code says when its login does not work. Seen: `Failed to authenticate: OAuth session expired and
+/// could not be refreshed` (the MacBook on 2026-12-17, and Windows with a made-up expired login), `Not logged in ·
+/// Please run /login` (no login); known forms: `Invalid API key · Please run /login`, `OAuth token has expired`,
+/// `API Error: 401 … authentication_error`. Only the start is read: a long text is Claude's own answer.
+pub fn login_failure(text: &str) -> bool {
+    let head = text.chars().take(600).collect::<String>().to_lowercase();
+    [
+        "failed to authenticate",
+        "authentication_error",
+        "please run /login",
+        "not logged in",
+        "invalid api key",
+        "oauth token has expired",
+        "oauth token revoked",
+        "oauth session expired",
+        "could not be refreshed",
+        "api error: 401",
+    ]
+    .iter()
+    .any(|w| head.contains(w))
+}
+/// The line a request that failed on the login gets (as its error, and first in its result): the raw English error
+/// alone did not tell anyone that the terminal login, not the app's, had run out.
+#[cfg(windows)]
+pub const LOGIN_EXPIRED: &str = "このパソコンのターミナル版 Claude Code（claude コマンド）のログインが切れています（Claude のアプリのログインとは別です）。このパソコンの PowerShell などのターミナルで claude auth login をしてから、依頼をもう一度送ってください。";
+#[cfg(target_os = "macos")]
+pub const LOGIN_EXPIRED: &str = "このパソコンのターミナル版 Claude Code（claude コマンド）のログインが切れています（Claude のアプリのログインとは別です）。この Mac の「ターミナル」アプリで claude auth login をしてから、依頼をもう一度送ってください。";
+fn login_payload(raw: &str, session: &str, key: &str) -> Value {
+    let raw = limit_text(sanitize(raw, key).trim(), 2000);
+    payload("failed", &format!("{LOGIN_EXPIRED}\n\n（Claude Code のエラー: {raw}）"), session, Some(LOGIN_EXPIRED))
+}
+/// A hidden-console (remote control) run that never started. Remote control needs the full `claude auth login`
+/// (a long-lived token is not enough), so with no such login saved (Windows: `.credentials.json`, see
+/// `sessions::full_login`) the login is the likely reason and the line says what to do.
+pub fn remote_start_error(no_login: bool) -> String {
+    const NOT_STARTED: &str = "Claude did not start in the hidden console.";
+    if no_login {
+        format!("{LOGIN_EXPIRED}（{NOT_STARTED}）")
+    } else {
+        NOT_STARTED.to_owned()
+    }
+}
+/// When Claude printed no JSON: a failed run whose output says the login does not work gets the login line;
+/// anything else stays the usual "could not run" failure (None).
+pub fn not_json_login(stdout: &str, stderr: &str, exit_ok: bool, request: &Record, key: &str) -> Option<Value> {
+    let text = [stderr.trim(), stdout.trim()].into_iter().find(|t| login_failure(t))?;
+    (!exit_ok).then(|| login_payload(text, s(request, "claude_session_id"), key))
+}
 pub fn parse_output(raw: &str, exit_ok: bool, request: &Record, key: &str) -> Result<Value> {
     let v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|_| ())?;
     let result = sanitize(v.get("result").and_then(Value::as_str).ok_or(())?, key);
@@ -90,6 +138,9 @@ pub fn parse_output(raw: &str, exit_ok: bool, request: &Record, key: &str) -> Re
         .and_then(Value::as_str)
         .filter(|s| token(s, 200))
         .unwrap_or(s(request, "claude_session_id"));
+    if (!exit_ok || is_error) && login_failure(&result) {
+        return Ok(login_payload(&result, session, key));
+    }
     let error = if !exit_ok || is_error {
         Some("Claude reported an execution error.")
     } else if session.is_empty() {
@@ -127,7 +178,12 @@ pub fn invoke(config: &Record, request: &Record, key: &str) -> Value {
             let mut bytes = Vec::new();
             stdout.read_to_end(&mut bytes).map(|_| bytes).map_err(|_| ())
         });
-        let err = thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()).map(|_| ()).map_err(|_| ()));
+        // The start of the error output is kept only to tell a login failure printed instead of JSON.
+        let err = thread::spawn(move || {
+            let mut head = Vec::new();
+            (&mut stderr).take(16384).read_to_end(&mut head).map_err(|_| ())?;
+            std::io::copy(&mut stderr, &mut std::io::sink()).map(|_| head).map_err(|_| ())
+        });
         let start = Instant::now();
         let status = loop {
             match child.try_wait() {
@@ -140,8 +196,11 @@ pub fn invoke(config: &Record, request: &Record, key: &str) -> Value {
         match status {
             Ok(code) => {
                 let raw = out.join().map_err(|_| ())??;
-                err.join().map_err(|_| ())??;
-                parse_output(&String::from_utf8_lossy(&raw), code.success(), request, key)
+                let head = err.join().map_err(|_| ())??;
+                let raw = String::from_utf8_lossy(&raw);
+                parse_output(&raw, code.success(), request, key).or_else(|()| {
+                    not_json_login(&raw, &String::from_utf8_lossy(&head), code.success(), request, key).ok_or(())
+                })
             }
             Err(timeout) => {
                 winapi::kill_tree(child.id());

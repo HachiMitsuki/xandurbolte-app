@@ -13,9 +13,10 @@ use crate::{
 use serde_json::{json, Value};
 use std::{
     env,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -69,6 +70,18 @@ impl Default for UninstallArgs {
     }
 }
 
+/// What the login check of the terminal Claude Code found.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Login {
+    /// A short real call went through.
+    Ok,
+    /// Not logged in, or the saved login has run out and cannot be refreshed: `--setup` stops.
+    No,
+    /// The short call failed for another reason (no answer in time, a usage limit, the network): `--setup` goes on
+    /// with a note (a request that fails later still says what to do, see `claude::login_failure`).
+    Unsure,
+}
+
 /// Everything OS-specific. Tests use a fake.
 pub trait Platform {
     fn computer_name(&self) -> String;
@@ -77,8 +90,8 @@ pub trait Platform {
     /// claude.exe on PATH, then the claude.ps1 next to a claude.cmd on PATH, then ~/.local/bin/claude.exe.
     fn find_claude(&self) -> Option<PathBuf>;
     fn pwsh_available(&self) -> bool;
-    /// `claude auth status` exits with 0.
-    fn claude_logged_in(&self, claude: &Path) -> bool;
+    /// The login of the terminal Claude Code, checked the way the resident will use it (see `check_login`).
+    fn claude_login(&self, claude: &Path) -> Login;
     /// `claude mcp get xandurbolte` exits with 0.
     fn mcp_exists(&self, claude: &Path) -> bool;
     fn mcp_add(&self, claude: &Path, url: &str, key: &str) -> bool;
@@ -102,6 +115,13 @@ pub trait Platform {
 const TASK_FAILED: &str = "常駐の予定（ログオン時に受け取り役を起動する設定）を作れませんでした。入れかけた物は元に戻しました。指示文をもう一度コピーして貼ってください。";
 #[cfg(target_os = "macos")]
 const TASK_FAILED: &str = "常駐の設定（ログインしたときに受け取り役を自動で起動する launchd の設定）を作れませんでした。入れかけた物は元に戻しました。指示文をもう一度コピーして貼ってください。";
+/// The receiver runs the terminal Claude Code (`claude`), whose login is not the one of the Claude desktop app
+/// (2026-12-17: logged in to the app on a MacBook, the terminal login had run out, every request failed).
+#[cfg(windows)]
+const NOT_LOGGED_IN: &str = "このパソコンのターミナル版 Claude Code（claude コマンド）のログインが切れているか、ログインしていません（Claude のアプリのログインとは別です）。PowerShell などのターミナルで claude auth login をしてログインしてから、指示文をもう一度貼ってください（30 分を過ぎたら、サンダーボルトでコピーし直してください）。";
+#[cfg(target_os = "macos")]
+const NOT_LOGGED_IN: &str = "このパソコンのターミナル版 Claude Code（claude コマンド）のログインが切れているか、ログインしていません（Claude のアプリのログインとは別です）。Mac の「ターミナル」アプリで claude auth login をしてログインしてから、指示文をもう一度貼ってください（30 分を過ぎたら、サンダーボルトでコピーし直してください）。";
+const LOGIN_UNSURE: &str = "注意: ターミナル版 Claude Code を短く動かしてログインを確かめましたが、ログイン以外の理由（時間切れ・使用量の上限・ネットなど）で確かめきれませんでした。このまま続けます。テストの依頼が失敗したら、ターミナルで claude auth login をしてください。";
 pub const REASONS: &[(&str, &str)] = &[
     ("bad-server", "サーバーの住所が正しくありません（https で始まる住所だけ使えます）。サンダーボルトの画面で指示文をもう一度コピーして貼ってください。"),
     ("bad-code", "指示文のつなぐ鍵の形が正しくありません。サンダーボルトの画面で指示文をもう一度コピーして貼ってください。"),
@@ -110,7 +130,7 @@ pub const REASONS: &[(&str, &str)] = &[
     ("no-claude", "Claude Code が見つかりません。公式の入れ方（https://code.claude.com/docs/en/setup ）で入れてログインしてから、サンダーボルトで指示文をもう一度コピーして貼ってください。"),
     // Never given on macOS (PowerShell is not used there).
     ("no-pwsh", "Claude Code の起動に PowerShell 7（pwsh）が要りますが見つかりません。PowerShell 7 を入れるか、Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れ直してから、指示文をもう一度コピーして貼ってください。"),
-    ("claude-not-logged-in", "Claude Code にログインしていません。Claude Code を開いてログインしてから、指示文をもう一度コピーして貼ってください。"),
+    ("claude-not-logged-in", NOT_LOGGED_IN),
     ("workdir-failed", "作業フォルダを使えません（作れない・フォルダではない）。--workdir で別のフォルダを指定するか、フォルダの場所を確かめてから、指示文をもう一度コピーして貼ってください。"),
     ("copy-failed", "受け取り役の実行ファイルを設定フォルダへ写せませんでした。フォルダの場所・空き容量・他のプログラムが使っていないかを確かめて、指示文をもう一度コピーして貼ってください。"),
     ("name-taken", "同じ名前のパソコンがすでに登録されています。--name で別の名前を指定し、サンダーボルトで指示文をもう一度コピーして貼ってください。"),
@@ -433,9 +453,12 @@ fn run_setup(
     if claude::extension(&claude.to_string_lossy()) == "ps1" && !p.pwsh_available() {
         return Err(("no-pwsh", false));
     }
-    // 4. logged in
-    if !p.claude_logged_in(&claude) {
-        return Err(("claude-not-logged-in", false));
+    // 4. logged in (the terminal Claude Code; the desktop app's login is separate). Before the connect code is
+    // spent, so the same instruction text still works after `claude auth login`.
+    match p.claude_login(&claude) {
+        Login::Ok => {}
+        Login::No => return Err(("claude-not-logged-in", false)),
+        Login::Unsure => say(out, LOGIN_UNSURE),
     }
     // 4b. Is the AI door (MCP) already set? Ask the server for an AI key only when it is missing: a key that is
     // never used would otherwise stay in the user's key list on the server.
@@ -614,6 +637,128 @@ fn claude_run(claude: &Path, args: &[&str]) -> Option<i32> {
     cmd.args(args);
     run_quiet(cmd, 60)
 }
+/// Like `run_quiet`, but keeps what the program printed: (ended with 0, standard output, standard error).
+/// None when it cannot start or runs out of time.
+fn run_capture(mut cmd: Command, seconds: u64) -> Option<(bool, String, String)> {
+    util::no_window(&mut cmd);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().ok()?;
+    let (tx, rx) = mpsc::channel::<(bool, Vec<u8>)>();
+    for (is_out, mut pipe) in [
+        (true, child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>)),
+        (false, child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>)),
+    ]
+    .into_iter()
+    .filter_map(|(is_out, pipe)| pipe.map(|p| (is_out, p)))
+    {
+        let tx = tx.clone();
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.read_to_end(&mut bytes);
+            let _ = tx.send((is_out, bytes));
+        });
+    }
+    drop(tx);
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < Duration::from_secs(seconds) => thread::sleep(Duration::from_millis(100)),
+            _ => {
+                winapi::kill_tree(child.id());
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    // A program started by Claude Code (a hook) may keep the pipes open after it ends: wait a little, not forever.
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let until = Instant::now() + Duration::from_secs(10);
+    for _ in 0..2 {
+        match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok((true, bytes)) => out = bytes,
+            Ok((false, bytes)) => err = bytes,
+            Err(_) => break,
+        }
+    }
+    Some((status.success(), String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned()))
+}
+
+/// Login variables the resident may not get. launchd gives a LaunchAgent none of the shell's variables (only the
+/// PATH written in the plist); a Windows scheduled task gets only the variables saved for the user or the machine.
+/// A login that works here only through such a variable (set in a shell profile, or handed down by the program that
+/// runs the AI) would not work for the resident, so the check leaves them out.
+const LOGIN_ENV: &[&str] = &["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+/// Is the variable saved for the user or the machine (so the scheduled task gets it too)? Only `reg query`'s exit
+/// code is read: the value never comes into this program.
+#[cfg(windows)]
+fn saved_variable(name: &str) -> bool {
+    let reg = env_path("SystemRoot").join("System32").join("reg.exe");
+    ["HKCU\\Environment", "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"].iter().any(|key| {
+        let mut cmd = Command::new(&reg);
+        cmd.args(["query", key, "/v", name]);
+        run_quiet(cmd, 30) == Some(0)
+    })
+}
+#[cfg(target_os = "macos")]
+fn saved_variable(_: &str) -> bool {
+    false
+}
+fn as_resident(cmd: &mut Command) {
+    for name in LOGIN_ENV {
+        if env::var_os(name).is_some() && !saved_variable(name) {
+            cmd.env_remove(name);
+        }
+    }
+}
+/// The prompt of the short real call. Plain ASCII words: it goes through PowerShell when Claude Code is claude.ps1.
+const PROBE: &str = "Reply with only the word OK.";
+/// The login of the terminal Claude Code, the way the resident will use it.
+/// `claude auth status` comes first (quick, catches "never logged in"), but it only reads what is saved: a login that
+/// has run out and can no longer be refreshed still passes it (exit 0, loggedIn true; seen on a MacBook on
+/// 2026-12-17 and made again on Windows with a made-up expired login). So one short real call follows (Haiku, not
+/// kept as a session, in the temp folder), which needs a login that still works. Measured: 1 second when the login
+/// is gone, 8 seconds when it works (with the user's hooks).
+fn check_login(claude: &Path) -> Login {
+    let command = |args: &[&str]| -> Option<Command> {
+        let mut cmd = claude::command(&Record::new(), &claude.to_string_lossy(), false).ok()?;
+        cmd.args(args);
+        as_resident(&mut cmd);
+        Some(cmd)
+    };
+    let Some(status) = command(&["auth", "status"]) else {
+        return Login::No;
+    };
+    if run_quiet(status, 60) != Some(0) {
+        return Login::No;
+    }
+    let Some(mut call) =
+        command(&["-p", "--output-format", "json", "--model", "haiku", "--no-session-persistence", "--", PROBE])
+    else {
+        return Login::Unsure;
+    };
+    call.current_dir(env::temp_dir());
+    match run_capture(call, 60) {
+        Some((ended_ok, out, err)) => login_from_probe(ended_ok, &out, &err),
+        None => Login::Unsure,
+    }
+}
+/// Reads the short real call: a reply without an error is Ok; a login error (in the JSON result, or printed
+/// instead of JSON) is No; anything else is Unsure.
+pub fn login_from_probe(ended_ok: bool, stdout: &str, stderr: &str) -> Login {
+    let reply: Option<Value> = serde_json::from_str(stdout.trim_start_matches('\u{feff}').trim()).ok();
+    let field = |name: &str| reply.as_ref().and_then(|v| v.get(name));
+    if ended_ok && field("is_error").and_then(Value::as_bool) == Some(false) {
+        return Login::Ok;
+    }
+    let result = field("result").and_then(Value::as_str).unwrap_or("");
+    if claude::login_failure(result) || claude::login_failure(stderr) || (reply.is_none() && claude::login_failure(stdout)) {
+        Login::No
+    } else {
+        Login::Unsure
+    }
+}
 #[cfg(windows)]
 fn schtasks(args: &[&str]) -> Option<i32> {
     let mut cmd = Command::new(env_path("SystemRoot").join("System32").join("schtasks.exe"));
@@ -647,8 +792,8 @@ impl Platform for Windows {
     fn pwsh_available(&self) -> bool {
         claude::pwsh(&Record::new()).is_some()
     }
-    fn claude_logged_in(&self, claude: &Path) -> bool {
-        claude_run(claude, &["auth", "status"]) == Some(0)
+    fn claude_login(&self, claude: &Path) -> Login {
+        check_login(claude)
     }
     fn mcp_exists(&self, claude: &Path) -> bool {
         claude_run(claude, &["mcp", "get", MCP_NAME]) == Some(0)
@@ -800,8 +945,8 @@ impl Platform for Mac {
     fn pwsh_available(&self) -> bool {
         true
     }
-    fn claude_logged_in(&self, claude: &Path) -> bool {
-        claude_run(claude, &["auth", "status"]) == Some(0)
+    fn claude_login(&self, claude: &Path) -> Login {
+        check_login(claude)
     }
     fn mcp_exists(&self, claude: &Path) -> bool {
         claude_run(claude, &["mcp", "get", MCP_NAME]) == Some(0)
@@ -1007,7 +1152,7 @@ mod tests {
         root: PathBuf,
         claude: Option<PathBuf>,
         pwsh: bool,
-        logged_in: bool,
+        login: Login,
         mcp_exists: bool,
         mcp_add_ok: bool,
         task_create_ok: bool,
@@ -1022,7 +1167,7 @@ mod tests {
                 root: root.to_path_buf(),
                 claude: Some(PathBuf::from("C:\\fake\\claude.exe")),
                 pwsh: true,
-                logged_in: true,
+                login: Login::Ok,
                 mcp_exists: false,
                 mcp_add_ok: true,
                 task_create_ok: true,
@@ -1054,9 +1199,9 @@ mod tests {
         fn pwsh_available(&self) -> bool {
             self.pwsh
         }
-        fn claude_logged_in(&self, _: &Path) -> bool {
+        fn claude_login(&self, _: &Path) -> Login {
             self.log("auth");
-            self.logged_in
+            self.login
         }
         fn mcp_exists(&self, _: &Path) -> bool {
             self.log("mcp_get");
@@ -1267,10 +1412,78 @@ mod tests {
         p.pwsh = false;
         assert_eq!(last(&run(&p, &dir, args(&fake)).1), "RESULT=NG no-pwsh");
         let mut p = FakePlatform::new(&t.0);
-        p.logged_in = false;
+        p.login = Login::No;
         let (code, text) = run(&p, &dir, args(&fake));
         assert_eq!((code, last(&text)), (1, "RESULT=NG claude-not-logged-in"));
-        assert!(fake.paths().is_empty() && !dir.exists());
+        // One Japanese line that says which login (the terminal one, not the app's) and what to type.
+        let line = text.trim_end().lines().rev().nth(1).unwrap();
+        assert!(line.contains("ターミナル版 Claude Code") && line.contains("claude auth login"), "{line}");
+        assert!(line.contains("アプリのログインとは別") && line.contains("指示文をもう一度貼って"), "{line}");
+        assert!(fake.paths().is_empty() && !dir.exists(), "the connect code is not spent");
+        assert_eq!(p.events(), ["auth"]);
+    }
+
+    #[test]
+    fn an_unsure_login_check_goes_on_with_a_note() {
+        let t = Temp::new();
+        let fake = good_server();
+        let mut p = FakePlatform::new(&t.0);
+        p.login = Login::Unsure;
+        let (code, text) = run(&p, &t.0.join("cfg"), args(&fake));
+        assert_eq!((code, last(&text)), (0, "RESULT=OK"), "{text}");
+        assert!(text.starts_with("注意: ターミナル版 Claude Code を短く動かして"), "{text}");
+        assert!(text.contains("claude auth login"));
+        assert_eq!(p.events(), ["auth", "mcp_get", "write_key", "mcp_add", "task_create", "task_run"]);
+    }
+
+    /// The short real call, with what Claude Code 2.1.351 printed on 2026-12-17 (Windows, a scratch config folder;
+    /// the MacBook's failed requests carried the same `result`).
+    #[test]
+    fn the_short_call_tells_a_dead_login_from_other_failures() {
+        let reply = |is_error: bool, result: &str| {
+            json!({"type": "result", "subtype": "success", "is_error": is_error, "result": result, "session_id": "s"}).to_string()
+        };
+        // works
+        assert_eq!(login_from_probe(true, &reply(false, "OK"), ""), Login::Ok);
+        assert_eq!(login_from_probe(true, &format!("\u{feff}{}\r\n", reply(false, "OK")), ""), Login::Ok);
+        // a saved login that ran out (`auth status` still said loggedIn: true, exit 0)
+        let expired = reply(true, "Failed to authenticate: OAuth session expired and could not be refreshed");
+        assert_eq!(login_from_probe(false, &expired, ""), Login::No);
+        // never logged in
+        assert_eq!(login_from_probe(false, &reply(true, "Not logged in · Please run /login"), ""), Login::No);
+        assert_eq!(login_from_probe(false, &reply(true, "Invalid API key · Please run /login"), ""), Login::No);
+        assert_eq!(
+            login_from_probe(false, &reply(true, r#"Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error"}}"#), ""),
+            Login::No
+        );
+        // printed instead of JSON
+        assert_eq!(login_from_probe(false, "", "Error: OAuth token has expired. Please run /login"), Login::No);
+        assert_eq!(login_from_probe(false, "Not logged in · Please run /login\n", ""), Login::No);
+        // other failures do not stop the setup
+        assert_eq!(login_from_probe(false, &reply(true, "Claude AI usage limit reached|1797530000"), ""), Login::Unsure);
+        assert_eq!(login_from_probe(false, &reply(true, "API Error: 529 Overloaded"), ""), Login::Unsure);
+        assert_eq!(login_from_probe(false, "", "error: unknown option '--no-session-persistence'"), Login::Unsure);
+        assert_eq!(login_from_probe(true, "not json", ""), Login::Unsure);
+        assert_eq!(login_from_probe(false, "", ""), Login::Unsure);
+        // ended with 0 but said it failed
+        assert_eq!(login_from_probe(true, &expired, ""), Login::No);
+    }
+
+    /// Runs the real check against the Claude Code of this computer. Not run by default (it calls Claude once).
+    /// `XB_LOGIN_EXPECT=ok|no cargo test real_login_check -- --ignored`; a scratch `CLAUDE_CONFIG_DIR` (empty, or with
+    /// a made-up expired `.credentials.json`) makes the `no` cases without touching the real login.
+    #[test]
+    #[ignore]
+    fn real_login_check() {
+        let claude = native().find_claude().expect("Claude Code is not on this computer");
+        let expect = match env::var("XB_LOGIN_EXPECT").as_deref() {
+            Ok("ok") => Login::Ok,
+            Ok("no") => Login::No,
+            _ => panic!("set XB_LOGIN_EXPECT to ok or no"),
+        };
+        let start = Instant::now();
+        assert_eq!(check_login(&claude), expect);
+        eprintln!("check_login took {} ms", start.elapsed().as_millis());
     }
 
     #[test]
@@ -1374,7 +1587,7 @@ mod tests {
             fn default_workdir(&self) -> PathBuf { self.0.default_workdir() }
             fn find_claude(&self) -> Option<PathBuf> { self.0.find_claude() }
             fn pwsh_available(&self) -> bool { self.0.pwsh_available() }
-            fn claude_logged_in(&self, c: &Path) -> bool { self.0.claude_logged_in(c) }
+            fn claude_login(&self, c: &Path) -> Login { self.0.claude_login(c) }
             fn mcp_exists(&self, c: &Path) -> bool { self.0.mcp_exists(c) }
             fn mcp_add(&self, c: &Path, u: &str, k: &str) -> bool { self.0.mcp_add(c, u, k) }
             fn mcp_remove(&self, c: &Path) -> bool { self.0.mcp_remove(c) }

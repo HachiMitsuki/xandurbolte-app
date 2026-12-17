@@ -111,7 +111,7 @@ export function ConnectPanel({ onDone }: { onDone?: () => void }) {
     {view === 'done' && <p className="connect-ok" role="status">完了。ゴールの画面から Claude に頼めます。</p>}
     {view === 'failed' && <>
       <p role="alert">テストの依頼が終わりませんでした。{status.test?.error ? `エラー: ${status.test.error}` : ''}</p>
-      <p className="muted">Claude Code にログインしているか、受け取り役のパソコンが起きているかを見てください。</p>
+      <p className="muted">受け取り役のパソコンが起きているかと、そのパソコンのターミナル版 Claude Code にログインしているか（ターミナルで claude auth login。Claude のアプリのログインとは別です）を見てください。</p>
       <div className="goal-actions"><button className="goal-button lime" disabled={busy} onClick={() => { void retest(); }}>テストをやり直す</button></div></>}
     {note && ['idle', 'code', 'expired'].includes(view) && <p role="status" className="muted">{note}</p>}
     {manual && ['idle', 'code', 'expired'].includes(view) && <textarea className="connect-manual" readOnly rows={8} value={manual} aria-label="指示文" onFocus={(event) => event.currentTarget.select()} />}
