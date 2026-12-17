@@ -4,6 +4,10 @@
     "windows-x64": {
       "file": "xandurbolte-receiver-x64.exe",
       "sha256": "5c4e434f648f9fcf7737c29289d3fe467ebe52df099ce271a1f243bcdf7be415"
+    },
+    "macos-universal": {
+      "file": "xandurbolte-receiver-macos",
+      "sha256": "c4589de21352a8e1631b588594d7dccc4aa61c2c49f7f7e8c320a0c53f95546d"
     }
   }
 }
