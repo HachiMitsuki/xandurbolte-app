@@ -50,6 +50,13 @@ export const anyMachineLabel = 'どれでも（空いたパソコン）';
 export const requestLeaseMinutes = 15;
 /** 「どれでも」の依頼を譲る相手として数える、最後に見に来てからの時間（分）。 */
 export const freeMachineWindowMinutes = 3;
+/**
+ * アカウント全体で同時に動かす依頼の上限（段 3）。Claude の使用量の枠は全部のパソコンで共有なので、並べすぎると枠が速く減る。
+ * 数えるのは「動いている」依頼のうち、期限が生きている物（落ちたパソコンの件が残っても詰まらない）。
+ * 期限の無い依頼（古い受け取り役が取った物）は、取ってから legacyRunningMinutes 分のあいだだけ数える。
+ */
+export const accountRunningCap = 3;
+export const legacyRunningMinutes = 60;
 export interface ClaudeRequest {
   id: string;
   user_id: string;

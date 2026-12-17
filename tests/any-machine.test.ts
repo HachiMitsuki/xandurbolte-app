@@ -34,6 +34,10 @@ describe.each(['memory', 'D1 SQL'] as const)('空いたパソコンが拾う (%s
     if (response.status === 204) return null;
     expect(response.status).toBe(200); return response.json();
   }
+  async function done(pc: CreatedMachine, id: string) {
+    const response = await machine(`requests/${id}/finish`, { status: 'done', result: '終わり', claude_session_id: 's-1', error: null }, pc.secret);
+    expect(response.status).toBe(204);
+  }
   async function stored(id: string) { return (await stores.claudeRequests.findVisible('owner', id))!; }
   async function listed() { return (await (await api(`goals/${goal.id}/claude-requests`)).json()).requests as (ClaudeRequest & { machine_name: string })[]; }
   async function machines() { return (await (await api('machines')).json()).machines as { id: string; running_count: number; capacity: number; last_seen_at: string | null }[]; }
@@ -117,17 +121,22 @@ describe.each(['memory', 'D1 SQL'] as const)('空いたパソコンが拾う (%s
     // 事務所を止めていれば空いているとは見ない。事務所が動かし中でも譲らない。
     const second = await create();
     expect(await claim(office, { running: 0, capacity: 2 })).toMatchObject({ id: second.id });
+    // アカウント全体の上限（3 件・段 3）に当たらないよう、終わった物から返していく。
+    await done(home, named.id);
     const third = await create();
     expect((await machines()).find((m) => m.id === office.machine.id)).toMatchObject({ running_count: 1, capacity: 2 });
     expect((await claim(home, { running: 2, capacity: 2 }))!.id).toBe(third.id);
+    await done(home, any.id);
     const fourth = await create();
     expect(await claim(office, { running: 0, capacity: 2 })).toMatchObject({ id: fourth.id });
+    await done(office, second.id);
     const fifth = await create();
     expect((await api(`machines/${office.machine.id}`, 'PATCH', { paused: true })).status).toBe(204);
     expect((await claim(home, { running: 1, capacity: 2 }))!.id).toBe(fifth.id);
     // 自分が何も動かしていなければ、ほかが空いていても取る。
     expect((await api(`machines/${office.machine.id}`, 'PATCH', { paused: false })).status).toBe(204);
     expect(await claim(office)).toBeNull();
+    await done(home, third.id);
     const sixth = await create();
     expect((await claim(home, { running: 0, capacity: 2 }))!.id).toBe(sixth.id);
   });

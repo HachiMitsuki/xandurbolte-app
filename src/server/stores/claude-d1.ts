@@ -1,5 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types';
-import { anyMachineLabel, freeMachineWindowMinutes, requestLeaseMinutes, type Machine, type ClaudeRequest, type ClaudeRequestView, type RequestEvent } from '../../shared/claude-requests';
+import { accountRunningCap, anyMachineLabel, freeMachineWindowMinutes, legacyRunningMinutes, requestLeaseMinutes, type Machine, type ClaudeRequest, type ClaudeRequestView, type RequestEvent } from '../../shared/claude-requests';
 import type { GoalComment } from '../../shared/goals';
 import type { MachineRecord, Stores } from './types';
 import { visibilityFromSeeds } from './goals-d1';
@@ -109,6 +109,7 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
       // グループのゴールの依頼は、頼んだ人が今も書ける人以上のときだけ受け取る。
       // 名指しの依頼を先に、次に「どれでも」の依頼。「どれでも」は、自分が動かしていて、ほかに空いているパソコンがあれば譲る。
       // 条件付きの 1 文（status = 'queued'）なので、2 台が同じ依頼を取ることはない（負けた側は 0 行）。
+      // アカウント全体で動いている依頼が上限（accountRunningCap）に届いていたら取らない（段 3）。
       async claim(machine, now, load = null) {
         const me = machine.id, user = machine.user_id;
         const lease = load ? addMinutes(now, requestLeaseMinutes) : null;
@@ -123,8 +124,11 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
                     AND o.running_count = 0 AND o.last_seen_at > ?))))
               ORDER BY target = 'machine' DESC, created_at, id LIMIT 1)
             AND status = 'queued' AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND paused = 0 AND revoked_at IS NULL)
+            AND (SELECT COUNT(*) FROM claude_requests c WHERE c.user_id = ? AND c.status = 'running'
+              AND (c.lease_until > ? OR (c.lease_until IS NULL AND c.started_at > ?))) < ?
             RETURNING *`).bind(user, me, user, user, user, me, now, now, lease, user, me, load?.running ?? 0, user, me,
-            addMinutes(now, -freeMachineWindowMinutes), me).first<ClaudeRequest>();
+            addMinutes(now, -freeMachineWindowMinutes), me, user, now, addMinutes(now, -legacyRunningMinutes), accountRunningCap)
+          .first<ClaudeRequest>();
         // 取れたら件数を 1 足す（次の知らせまでの間、ほかのパソコンから「空いている」と見えないように）。古い受け取り役は件数を書かない。
         // 件数は譲り合いの目安なので、取り出しと別の書き込みでよい（次の知らせで受け取り役の本当の件数に戻る）。
         if (claimed && load) await db.prepare('UPDATE machines SET running_count = MIN(running_count + 1, 99) WHERE id = ?').bind(me).run();
