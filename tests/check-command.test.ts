@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/server/app';
+import { checkPromptLine } from '../src/server/claude-service';
 import { createSession } from '../src/server/session';
 import { createMemoryStores } from '../src/server/stores/memory';
 import type { Stores } from '../src/server/stores/types';
@@ -78,7 +79,10 @@ describe.each(['memory', 'D1 SQL'] as const)('完成の確かめコマンド (%s
     expect(request).toMatchObject({ check_command: 'npm test', check_status: null, check_output: null, check_attempts: 0 });
     expect((await stored(request.id)).check_command).toBe('npm test');
     expect((await comments()).some((c) => c.text.includes('・確かめ: npm test）: 直して'))).toBe(true);
-    expect(await claim()).toMatchObject({ id: request.id, check_command: 'npm test' });
+    const claimed = await claim();
+    expect(claimed).toMatchObject({ id: request.id, check_command: 'npm test' });
+    // 段 5: 依頼文にも確かめの 1 行が「頼まれたこと」の前に出る（Claude が終える前に通るようにできる）。
+    expect(claimed.prompt).toContain(`ゴール ID: ${goal.id}\n${checkPromptLine('npm test')}頼まれたこと: 直して`);
   });
 
   it('確かめコマンドが無い・空なら今までどおり（null）。決まりに合わない物と文字でない物は依頼を入れない', async () => {

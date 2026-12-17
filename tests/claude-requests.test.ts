@@ -7,7 +7,7 @@ import type { Stores } from '../src/server/stores/types';
 import type { CreatedMachine, ClaudeRequest, ClaimedRequest, FinishRequest } from '../src/shared/claude-requests';
 import type { CreatedApiKey } from '../src/shared/keys';
 import type { Goal } from '../src/shared/goals';
-import { buildRequestPrompt, defaultRequestText, goalCondition, requestEffortInvalidMessage, requestInstructions, requestModelMissingMessage, requestModelRequiredMessage } from '../src/server/claude-service';
+import { buildRequestPrompt, defaultRequestText, goalCondition, requestEffortInvalidMessage, requestInstructions, requestModelMissingMessage, requestModelRequiredMessage, stopLine } from '../src/server/claude-service';
 import { requestEffortGuide, requestModelGuide } from '../src/shared/claude-requests';
 import { sqliteStores } from './today-sqlite';
 
@@ -182,6 +182,22 @@ describe.each(['memory', 'D1 SQL'] as const)('Claude requests (%s)', (kind) => {
     const truncated = build(text + '字');
     expect(truncated.slice('/goal '.length)).toHaveLength(4000);
     expect(truncated).toBe(`/goal ${prefix}${text.slice(0, text.length - marker.length)}${marker}${suffix}`);
+  });
+
+  it('stage 5: the instructions stop only before irreversible operations and ask for the chosen items', () => {
+    // 止まる線（はちみつきさんの 12-17 の決め）。文を変えるときは、この決めと README の「依頼文の止まる線」もそろえる。
+    for (const word of ['メールなどの送信', '購入', '削除', '本番への公開', '権限の変更', 'お金']) {
+      expect(stopLine).toContain(word);
+    }
+    expect(requestInstructions).toContain(`止まって聞くのは、${stopLine}の前だけです`);
+    expect(requestInstructions).toContain('ビルド・プログラムの実行・上書きコピーなど）は『はい』を取らずに進めてください');
+    expect(requestInstructions).toContain('本番への反映が書いてあれば、それも止まらずに進めてください');
+    expect(requestInstructions).toContain('「選んだこと」に 1 行ずつ');
+    expect(requestInstructions).toContain('作業用コピー（git worktree）');
+    expect(requestInstructions).toContain('やったこと・確かめたこと・選んだこと・残り');
+    expect(goalCondition).toContain('選んだこと（無ければ「なし」）');
+    expect(goalCondition).toContain(`${stopLine}の手前など`);
+    expect(goalCondition).toContain('最後の行に【返事待ち】とだけ書いた');
   });
 
   it('rejects fixed fields that cannot fit rather than returning an oversized goal condition', async () => {

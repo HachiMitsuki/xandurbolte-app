@@ -20,8 +20,13 @@ export async function registerMachine(stores: Stores, userId: string, name: stri
 }
 const missing = () => new RequestFailure('ゴール・パソコン・依頼が見つかりません。', 404);
 export const defaultRequestText = 'このゴールの理想と現状の差から、次の 1 手を進めてください。';
-export const requestInstructions = 'Xandurbolte の道具（mcp__xandurbolte__*）でこのゴールを読み、決まりの文（CLAUDE.md）のとおりに進めてください。この会話は、Claude デスクトップアプリの中で動くことも、画面なしで動いてあとでアプリに取り込まれることもあります。本人の判断や『はい』が要るところでは、聞くたびに、今の会話に判断シートの道具（アプリの内蔵ブラウザ mcp__Claude_Browser__* と質問カード AskUserQuestion）があるかを確かめてください。道具があるときは、判断シート（/sheet）で聞いてください。前の返事に文で書いた質問の答えがまだ無いまま続きが来たときも、判断シートで出し直してください。道具が本当に無いときだけ、その手前で止まり、最後の返事に質問と選択肢を書いて、最後の行に【返事待ち】とだけ書いてください。返事はこの依頼への返事として届きます。終わったら、やったこと・確かめたこと・残りを最後の返事に日本語で短く書いてください。';
-export const goalCondition = '完了の条件: 頼まれたこと（返事が届いたときはその続き）をやり終えて、最後の返事にやったこと・確かめたこと・残りを日本語で短く書いた。または、本人の判断や『はい』が要るところで止まり（判断シートの道具がある会話では判断シートで聞き、道具が無い会話では最後の返事に質問と選択肢を書いて）、最後の行に【返事待ち】とだけ書いた。どちらかになったら、この条件は満たされています。';
+// 段 5（2026-12-17 はちみつきさんの決め）: 並べて・人が見ていなくても回るよう、止まって聞くのは取り消せない操作の前だけにする。
+export const stopLine = '取り消せない操作（メールなどの送信・購入・削除・本番への公開・権限の変更・お金）';
+export const requestInstructions = `Xandurbolte の道具（mcp__xandurbolte__*）でこのゴールを読み、決まりの文（CLAUDE.md）のとおりに進めてください。ただし、この依頼の会話で止まって聞くのは、${stopLine}の前だけです。それ以外（ビルド・プログラムの実行・上書きコピーなど）は『はい』を取らずに進めてください。頼まれたことに本番への反映が書いてあれば、それも止まらずに進めてください。細かい選択は妥当な方を選び、最後の返事の「選んだこと」に 1 行ずつ書いてください。同じパソコンでほかの依頼が同時に動いていることがあります。ファイルは書き換える直前に読み直し、ほかのリポジトリを触るときは、そのリポジトリの作業用コピー（git worktree）を切って作業してください。この会話は、`
+  + 'Claude デスクトップアプリの中で動くことも、画面なしで動いてあとでアプリに取り込まれることもあります。本人の判断や『はい』が要るところでは、聞くたびに、今の会話に判断シートの道具（アプリの内蔵ブラウザ mcp__Claude_Browser__* と質問カード AskUserQuestion）があるかを確かめてください。道具があるときは、判断シート（/sheet）で聞いてください。前の返事に文で書いた質問の答えがまだ無いまま続きが来たときも、判断シートで出し直してください。道具が本当に無いときだけ、その手前で止まり、最後の返事に質問と選択肢を書いて、最後の行に【返事待ち】とだけ書いてください。返事はこの依頼への返事として届きます。終わったら、やったこと・確かめたこと・選んだこと・残りを最後の返事に日本語で短く書いてください。';
+export const goalCondition = `完了の条件: 頼まれたこと（返事が届いたときはその続き）をやり終えて、最後の返事にやったこと・確かめたこと・選んだこと（無ければ「なし」）・残りを日本語で短く書いた。または、${stopLine}の手前など本人の判断や『はい』が要るところで止まり（判断シートの道具がある会話では判断シートで聞き、道具が無い会話では最後の返事に質問と選択肢を書いて）、最後の行に【返事待ち】とだけ書いた。どちらかになったら、この条件は満たされています。`;
+/** 段 4・5: 確かめコマンドがある依頼は、終わる前に Claude 自身が通るようにできるよう、依頼文にも 1 行出す。 */
+export const checkPromptLine = (command: string) => `完成の確かめ: ${command}（終わったあと受け取り役がこのパソコンの作業フォルダで動かし、通らなければ 1 回だけ直してもらいます。通るのを確かめてから終えてください）\n`;
 // AI が model を入れずに依頼しようとしたときに返す文。依頼は入れず、決めてもう一度入れてもらう。
 export const requestModelMissingMessage = `依頼は入れていません。頼む内容から、進める Claude のモデルを model に ${requestModels.join('・')} のどれかで決めて、もう一度入れてください。目安: ${requestModelGuide}。`;
 // 画面から model なしで送られたとき（古い画面のままのときなど）の文。
@@ -36,7 +41,7 @@ export function buildRequestPrompt(request: ClaudeRequest, machineName: string, 
   // アプリの中で動かすときは受付役がモデルも effort も選べないので、送信を押す人がこの行を見てアプリで合わせる。
   const modelLine = request.model ? `使うモデル: ${requestModelLabels[request.model]}${request.effort ? `（effort: ${request.effort}）` : ''}\n` : '';
   const prefix = isReply ? '[Xandurbolte からの返事] '
-    : `頼んだ人: ${request.requested_by}\nパソコン名: ${machineName}\n${modelLine}ゴール名: ${goalTitle}\nゴール ID: ${request.goal_id}\n${team ? teamPromptLine(team) : ''}頼まれたこと: `;
+    : `頼んだ人: ${request.requested_by}\nパソコン名: ${machineName}\n${modelLine}ゴール名: ${goalTitle}\nゴール ID: ${request.goal_id}\n${team ? teamPromptLine(team) : ''}${request.check_command ? checkPromptLine(request.check_command) : ''}頼まれたこと: `;
   const suffix = isReply ? `\n\n${goalCondition}` : `\n\n${requestInstructions}\n\n${goalCondition}`;
   let text = request.pending_text ?? (request.text || defaultRequestText);
   const textLimit = goalConditionLimit - prefix.length - suffix.length;
