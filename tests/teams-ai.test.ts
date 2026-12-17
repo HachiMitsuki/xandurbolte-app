@@ -316,7 +316,7 @@ describe.each(['memory', 'D1 SQL'] as const)('グループのゴールと AI の
     }
 
     const claimed = await (await machine('editor', 'claim')).json();
-    expect(claimed).toEqual({ id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: 'editorのPC', model: 'opus', effort: 'high', claude_session_id: null,
+    expect(claimed).toEqual({ id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: 'editorのPC', model: 'opus', effort: 'high', claude_session_id: null, check_command: null,
       prompt: `/goal 頼んだ人: 本人\nパソコン名: editorのPC\n使うモデル: Opus（effort: high）\nゴール名: ${goal.title}\nゴール ID: ${goal.id}\nグループ『家族』のゴール（グループ ID: ${teamId}）\n頼まれたこと: 調べて\n\n${requestInstructions}\n\n${goalCondition}` });
     expect((await machine('admin', 'claim')).status).toBe(204);
     tick();

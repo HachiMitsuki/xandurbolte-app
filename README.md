@@ -256,7 +256,7 @@ JSON-RPC 2.0を1件ずつ送ります。`initialize` は `2025-06-18`・`2025-03
 | `remove_today_todo` | `{goal_id}` → `{removed:true}`。ゴールは残す。未登録はisError |
 | `list_machines` | `{}` → `{machines}`。外していない自分のパソコンの名前・停止状態・最後の受付時刻・今動かしている件数（`running_count`）・同時に動かす上限（`capacity`）。件数と上限は新しい受付役（Rust 版・2026-12-17 以降）が送る値で、古い受付役は 0 と 1 のまま |
 | `register_machine` | `{name}` → `{machine,secret}`。パソコンを足す。名前は前後の空白を除いて1〜64文字、同じ名前（外した物も含む）はisError。鍵は1回だけ返る |
-| `create_claude_request` | `{goal_id,machine?,text,model,effort?}` → `{request}`。machineは自分のパソコンの名前かID。省くと「どのパソコンでもよい」（`target:"any"`）になり、空いているパソコンが先に取る（下の「空いたパソコンが拾う」）。textは0〜4000文字、modelは `haiku`・`sonnet`・`opus`・`fable`（無いと依頼を入れず、目安つきで決め直しを返す）、effortは任意で `low`・`medium`・`high`・`xhigh`（決めないと Claude Code の今の設定のまま・ほかの値は入力の誤り）。頼んだ人は鍵の名前。グループのゴールは書ける人以上 |
+| `create_claude_request` | `{goal_id,machine?,text,model,effort?,check?}` → `{request}`。check は任意の完成の確かめコマンド（下の「完成の確かめコマンド」）。machineは自分のパソコンの名前かID。省くと「どのパソコンでもよい」（`target:"any"`）になり、空いているパソコンが先に取る（下の「空いたパソコンが拾う」）。textは0〜4000文字、modelは `haiku`・`sonnet`・`opus`・`fable`（無いと依頼を入れず、目安つきで決め直しを返す）、effortは任意で `low`・`medium`・`high`・`xhigh`（決めないと Claude Code の今の設定のまま・ほかの値は入力の誤り）。頼んだ人は鍵の名前。グループのゴールは書ける人以上 |
 | `list_claude_requests` | `{goal_id?}` → `{requests}`。自分が頼んだ依頼だけ。省略すると最近20件、指定するとそのゴールの全件 |
 | `list_team_messages` | `{team_id,after_seq?,limit?}` → `{messages,last_seq,read_seq,has_more}`。グループのチャット。after_seq を省くと最新の分、渡すとそれより新しい分（新しい分が無ければ発言の表を読まない）。limit は既定50、1〜50。読んだ所は進めない |
 | `post_team_message` | `{team_id,text}` → `{message:{id,seq,text_length,created_at}}`。前後の空白を除いて1〜2000文字。書いた人は鍵の名前（AI）。見るだけの人も書ける |
@@ -475,12 +475,12 @@ pwsh -NoProfile -File .\receiver\uninstall.ps1 -RemoveConfig
 | PATCH /api/machines/:id | `{paused:boolean}` → 204 |
 | DELETE /api/machines/:id | 204。revoked_atを設定 |
 | GET /api/goals/:id/claude-requests | 200 `{requests}`。新しい順、パソコン名付き |
-| POST /api/goals/:id/claude-requests | `{machine_id,text,model,effort?}` → 201 `{request}`。machine_id に `"any"` を渡すと「どのパソコンでもよい」、textは0〜4000文字、modelは `haiku`・`sonnet`・`opus`・`fable`（無い・違うと400）、effortは任意で `low`・`medium`・`high`・`xhigh`（無い・null は指定なし・違うと400）、頼んだ人は「本人」 |
+| POST /api/goals/:id/claude-requests | `{machine_id,text,model,effort?,check_command?}` → 201 `{request}`。machine_id に `"any"` を渡すと「どのパソコンでもよい」、check_command は任意の完成の確かめコマンド（下の「完成の確かめコマンド」・決まりに合わなければ400）、textは0〜4000文字、modelは `haiku`・`sonnet`・`opus`・`fable`（無い・違うと400）、effortは任意で `low`・`medium`・`high`・`xhigh`（無い・null は指定なし・違うと400）、頼んだ人は「本人」 |
 | POST /api/claude-requests/:id/reply | `{text}` → 200 `{request}`。waiting/doneだけqueuedへ戻す |
 | POST /api/claude-requests/:id/cancel | `{}` → 204。queuedだけcanceledへ |
-| POST /api/machine/claim | `{}` か `{running,capacity}` → 200 `{id,goal:{id,title},machine_name,model,effort,prompt,claude_session_id}`（modelは前からの依頼だけ `null`、effortは決めなかった・前からの依頼で `null`）、対象なし・停止中は204。`running`（今動かしている件数・0〜99）を送ると、取った依頼に 15 分の期限が付き、「どれでも」の依頼を空いているパソコンに譲る（下の「空いたパソコンが拾う」）。`capacity` は 1〜3（外れたら 1） |
+| POST /api/machine/claim | `{}` か `{running,capacity}` → 200 `{id,goal:{id,title},machine_name,model,effort,prompt,claude_session_id,check_command}`（check_command は無い依頼で `null`、modelは前からの依頼だけ `null`、effortは決めなかった・前からの依頼で `null`）、対象なし・停止中は204。`running`（今動かしている件数・0〜99）を送ると、取った依頼に 15 分の期限が付き、「どれでも」の依頼を空いているパソコンに譲る（下の「空いたパソコンが拾う」）。`capacity` は 1〜3（外れたら 1） |
 | POST /api/machine/heartbeat | `{ids,running,capacity?}` → 200 `{extended}`。生きている知らせ。ids（依頼の ID・20 件まで）のうち、このパソコンで動いている依頼の期限を 15 分先へ延ばし、件数と上限を書く。形が違えば400 |
-| POST /api/machine/requests/:id/finish | `{status,result,claude_session_id,error?}` → 204。自分宛てのrunningだけ |
+| POST /api/machine/requests/:id/finish | `{status,result,claude_session_id,error?,check?}` → 204。自分宛てのrunningだけ。check は確かめの結果 `{status:"passed"|"failed",output（4000字まで）,attempts（1〜9）}`（failed は status も failed のときだけ・形が違えば400） |
 
 claim と finish の窓口の形は、グループのゴールでも同じです。
 
@@ -497,7 +497,7 @@ finishのstatusはdone/waiting/failed、resultは0〜20000文字、errorはnull�
 - **読んだ印**: `up_to_seq` までの番号に付けます。読んでいる間に届いた知らせは番号が大きいので、`list_request_events` の `last_seq` を渡せば残ります。印は鍵ではなく人ごとに1つなので、パソコンで依頼を進めている Claude は使いません（道具の説明にも書いてあります）
 - **見え方**: 頼んだ本人だけ。依頼と同じく、消したゴール・抜けたグループのゴールの知らせは返しません（番号はたどるので、既読にすれば次から出ません）
 - **古い知らせは消しません**（1件300字ほど）。消す仕組みを足すかは、たまってから決めます
-- 種類の決まり（列の CHECK）は、あとの段の `check_failed`（確かめの不合格）・`merge_conflict`（取り込みのぶつかり）・`limit`（枠切れ）も先に受け付けます（あとから表を作り直さないため）。今入るのは done・waiting・failed と、段 2 の `stale`（下の「空いたパソコンが拾う」）です
+- 種類の決まり（列の CHECK）は、あとの段の `check_failed`（確かめの不合格）・`merge_conflict`（取り込みのぶつかり）・`limit`（枠切れ）も先に受け付けます（あとから表を作り直さないため）。今入るのは done・waiting・failed と、段 2 の `stale`（下の「空いたパソコンが拾う」）、段 4 の `check_failed`（下の「完成の確かめコマンド」）です
 
 人と話す AI への一文の例（Claude Duet の指示やメモリーに入れる）: 「話しかけられたら、返事の前にサンダーボルトの list_request_events を読み、知らせがあれば最初に 1 件ずつ短く伝えてから、last_seq を mark_request_events_read に渡す」。
 
@@ -520,6 +520,17 @@ finishのstatusはdone/waiting/failed、resultは0〜20000文字、errorはnull�
 - **アカウント全体**: サーバーは、同じ人の動いている依頼が 3 件（`accountRunningCap`）あれば、名指しでも新しく渡しません（取り出しは 204）。Claude の使用量の枠は全部のパソコンで共有なので、並べすぎると枠が速く減るためです。数えるのは、期限（生きている知らせで延びる 15 分）が生きている依頼と、期限の無い依頼（古い受付役が取った物）のうち取ってから 60 分以内の物です。落ちたパソコンの依頼が `running` のまま残っても、期限が切れれば数えないので詰まりません
 - **作業フォルダは分けません**: 同じパソコンで並んだ依頼は、同じ作業フォルダで動きます。設計（PR #74 の 3-2）は依頼ごとに作業用コピー（git worktree）を切る案でしたが、作業場には記録しないフォルダ（経理のデータ・出力、中に別のリポジトリを持つフォルダなど）があり、作業用コピーには入らないため、それを使う依頼が壊れます。同じファイルを同時に書き換えたときは、Claude Code の編集の道具が「読んだ後に変わった」と止めて読み直します。日誌（`days/*.md`）は PC 間の取り込みで両方の行を残す決まりが前からあります
 - **ブラウザ・GPU・画面操作など 1 台に 1 つしか無い物を使う依頼**は、パソコンを名指しにし、そのパソコンの `max_parallel` を 1 にしてください（印 `solo` はまだ作っていません）
+
+### 完成の確かめコマンド（段 4・版 1.6.0）
+
+依頼に「完成の確かめコマンド」を 1 行書けます（API の `check_command`・MCP の `create_claude_request` の `check`。画面の欄はまだありません）。Claude の自己申告でなく、受付役が実際に動かして合否を決めます。
+
+- **流れ**: Claude の会話が結果で終わったら（返事待ち・失敗のときは確かめない）、受付役がそのパソコンの作業フォルダで PowerShell 7 から 10 分まで動かし、終わりの番号が 0 なら合格。落ちたら、出力の最後（2,000 字・鍵は伏せる）を付けて**同じ会話に 1 回だけ**「この確かめが通るように直して」と送り（返事の続きと同じ道）、もう一度動かします。また落ちたら依頼を失敗にし、知らせ箱に `check_failed`（コマンドと出力の最後 2 行）を入れます
+- **残る物**: 結果のコメントの先頭に「確かめ（コマンド）: 合格」（2 回目なら「落ちたので直させて 2 回目で合格」）か「2 回とも不合格。出力の最後: …」。依頼の欄 `check_status`（passed・failed）・`check_output`（4000 字まで）・`check_attempts`（動かした回数）。依頼のコメントにはコマンドの全文が出ます（あとで何が動いたか見えるように）
+- **使える物だけ**: コマンドは Claude の安全の決まり（フック）を通らずにパソコンで動くので、確かめに使う道具だけを許します。1 行・500 字まで。先頭は `npm`（`test`・`run`。入れる・消す・送る物は不可）・`node`（`.js` などのファイルか `--test`。`-e` などの式は不可）・`cargo`（`test`・`check`・`build`・`clippy`・`fmt`。`run`・`install` は不可）・`pytest`・`python`（`.py` のファイルか `-m pytest`・`-m unittest`）・`Test-Path`（あれば合格）・`git`（`diff`・`status`・`log`・`show`）。`; | & \` $ ( ) < >` と改行は使えません。サーバーが依頼を受けるときに確かめ、受付役も動かす前にもう一度確かめます（同じ決まり: `checkCommandProblem` と `receiver-rs/src/check.rs`）
+- **例**: `npm test`・`cargo test --offline --manifest-path D:\Repos\app\Cargo.toml`・`Test-Path projects\成果物.xlsx`・`git -C D:\Repos\app diff --exit-code`
+- **受付役**: 新しい Rust 版（1.6.0 から）だけが確かめます。見えない窓の形と画面なしの形の両方で動きます（アプリの中で動かす形は確かめません）。古い受付役は確かめず、今までどおり Claude の返事で終わります
+- 表の更新: `0017_check_command`（依頼に `check_command`・`check_status`・`check_output`・`check_attempts` を足すだけ。今ある依頼は確かめなし）
 ### 通しの確認
 
 `npx vitest run` → `npm run build` → `npm run db:migrate:local` → `npm run preview:pages` の順で準備します。画面からパソコンを追加し、受付役を設置したら常駐を停止して、依頼作成→`-Once`→結果コメント→返事→`-Once`で同じ会話の続き、を確認します。PC幅と375px幅でパソコン追加・依頼・長い結果・返事欄を確認してください。自動テストはmemoryとSQLiteの両方でAPIとMCP、同時claim/finish/reply、制約とbatchの巻き戻しを検証します。

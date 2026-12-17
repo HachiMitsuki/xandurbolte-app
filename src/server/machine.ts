@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { AppEnv } from './app';
 import type { MachineLoad, MachineRecord } from './stores/types';
 import { hashApiKey } from './keys';
-import { buildRequestPrompt, readFinish, requestComment, requestEventSummary } from './claude-service';
+import { buildRequestPrompt, checkCommentText, readFinish, requestComment, requestEventSummary } from './claude-service';
 import { findGoalAccess } from './goal-access';
 import { isObject } from './goal-validation';
 import { heartbeatIdsMax } from './stores/claude-d1';
@@ -40,7 +40,7 @@ export function createMachineRoutes(now: () => Date) {
     const team = access.kind === 'team' ? { id: access.membership.team_id, name: access.membership.team_name } : null;
     return c.json({ id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: machine.name, model: request.model ?? null, effort: request.effort ?? null,
       prompt: buildRequestPrompt(request, machine.name, goal.title, team),
-      claude_session_id: request.pending_text === null ? null : request.claude_session_id });
+      claude_session_id: request.pending_text === null ? null : request.claude_session_id, check_command: request.check_command ?? null });
   });
   // 「生きている」知らせ（段 2）。受け取り役が 60 秒ごとの周で、今見張っている依頼の ID と件数・上限を送る。
   // 先取りの期限を 15 分先へ延ばし、最後に見に来た時刻と件数を書く。返事は延ばした件数。
@@ -59,15 +59,16 @@ export function createMachineRoutes(now: () => Date) {
     const request = await stores.claudeRequests.findVisible(machine.user_id, id);
     if (!request || request.machine_id !== machine.id) return c.json({ error: '依頼が見つかりません。' }, 404);
     const data = readFinish(await c.req.json().catch(() => null));
-    if (!data) return c.json({ error: '状態・20000文字以内の結果・会話のID・4000文字以内のエラーを確認してください。' }, 400);
+    if (!data) return c.json({ error: '状態・20000文字以内の結果・会話のID・4000文字以内のエラー・確かめの結果を確認してください。' }, 400);
     const user = await stores.users.findById(machine.user_id);
     if (!user) return c.json({ error: '依頼が見つかりません。' }, 404);
     // Preserve the session on failed continuations when the process produced no ID.
     data.claude_session_id ??= request.claude_session_id;
-    const comment = requestComment(user, request.goal_id, data.result.trim() || data.error?.trim()
-      || (data.status === 'failed' ? '実行に失敗しました。' : '実行が終わりました。'), now().toISOString(), `Claude（${machine.name}）`);
+    // 確かめの結果（段 4）はコメントの先頭に 1 行（落ちたときは出力の最後も）。結果は 20000 字あり、コメントは 4000 字で切るため。
+    const comment = requestComment(user, request.goal_id, checkCommentText(data.check ?? null, request.check_command) + (data.result.trim() || data.error?.trim()
+      || (data.status === 'failed' ? '実行に失敗しました。' : '実行が終わりました。')), now().toISOString(), `Claude（${machine.name}）`);
     // 知らせ箱にも同じ書き込みで 1 件入る（受け取り役は今までどおり結果を返すだけ）。
-    return await stores.claudeRequests.finish(machine, id, data, comment, requestEventSummary(data)) ? c.body(null, 204)
+    return await stores.claudeRequests.finish(machine, id, data, comment, requestEventSummary(data, request.check_command)) ? c.body(null, 204)
       : c.json({ error: '動いている依頼だけ結果を返せます。' }, 400);
   });
   return app;

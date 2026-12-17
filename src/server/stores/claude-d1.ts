@@ -1,5 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types';
-import { accountRunningCap, anyMachineLabel, freeMachineWindowMinutes, legacyRunningMinutes, requestLeaseMinutes, type Machine, type ClaudeRequest, type ClaudeRequestView, type RequestEvent } from '../../shared/claude-requests';
+import { accountRunningCap, anyMachineLabel, freeMachineWindowMinutes, legacyRunningMinutes, requestLeaseMinutes, type Machine, type ClaudeRequest, type ClaudeRequestView, type FinishRequest, type RequestEvent, type RequestEventKind } from '../../shared/claude-requests';
 import type { GoalComment } from '../../shared/goals';
 import type { MachineRecord, Stores } from './types';
 import { visibilityFromSeeds } from './goals-d1';
@@ -9,6 +9,8 @@ import { requestEventPage } from './request-events';
 export const addMinutes = (iso: string, minutes: number) => new Date(Date.parse(iso) + minutes * 60000).toISOString();
 /** 「生きている」知らせで一度に延ばせる依頼の数（受け取り役の上限 3 件より十分大きい）。 */
 export const heartbeatIdsMax = 20;
+/** 結果を返したときの知らせの種類。確かめが 2 回とも通らなかったときは failed の代わりに check_failed（段 4）。 */
+export const finishEventKind = (data: FinishRequest): RequestEventKind => data.check?.status === 'failed' ? 'check_failed' : data.status;
 
 // 個人の見え方（visibilityFromSeeds の visible）はそのままにして、メンバーのグループのゴールを UNION で足した allowed を作る。
 // グループの部分は、種のゴールから所属・グループを主キーで1行ずつ確かめ、同じグループの親だけを主キーでたどる。
@@ -81,11 +83,11 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
         WHERE r.user_id = ? AND r.id = ?`).bind(id, userId, userId, userId, userId, userId, id).first<ClaudeRequest>(),
       async create(request, comment) {
         const results = await db.batch([
-          db.prepare(`${requestVisibility('SELECT ?', true)} INSERT INTO claude_requests (id, user_id, goal_id, machine_id, target, text, model, effort, requested_by, status, created_at, updated_at)
-            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ? WHERE EXISTS (SELECT 1 FROM allowed WHERE id = ?)
+          db.prepare(`${requestVisibility('SELECT ?', true)} INSERT INTO claude_requests (id, user_id, goal_id, machine_id, target, text, model, effort, requested_by, status, created_at, updated_at, check_command)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ? WHERE EXISTS (SELECT 1 FROM allowed WHERE id = ?)
             AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND user_id = ? AND paused = 0 AND revoked_at IS NULL)`)
             .bind(request.goal_id, request.user_id, request.user_id, request.user_id, request.id, request.user_id, request.goal_id, request.machine_id, request.target, request.text,
-              request.model, request.effort, request.requested_by, request.created_at, request.updated_at, request.goal_id, request.machine_id, request.user_id),
+              request.model, request.effort, request.requested_by, request.created_at, request.updated_at, request.check_command, request.goal_id, request.machine_id, request.user_id),
           ...commentStatements(comment),
         ]);
         return results[0]!.meta.changes === 1;
@@ -146,18 +148,23 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
       // 結果はメンバーなら（見るだけの人になっていても）返せる。抜けた・外された・グループを消したあとは返せない。
       async finish(machine, id, data, comment, summary) {
         const results = await db.batch([
+          // 確かめの結果（段 4）は送られたときだけ書き換える（返事待ちなど、確かめていない回で前の結果を消さない）。
           db.prepare(`${requestVisibility(requestSeed, false)} UPDATE claude_requests SET status = ?, result = ?, claude_session_id = ?, error = ?,
-            pending_text = NULL, updated_at = ?, finished_at = ? WHERE id = ? AND machine_id = ? AND user_id = ?
+            pending_text = NULL, updated_at = ?, finished_at = ?,
+            check_status = CASE WHEN ? THEN ? ELSE check_status END, check_output = CASE WHEN ? THEN ? ELSE check_output END,
+            check_attempts = CASE WHEN ? THEN ? ELSE check_attempts END
+            WHERE id = ? AND machine_id = ? AND user_id = ?
             AND status = 'running' AND goal_id IN (SELECT id FROM allowed)
             AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND revoked_at IS NULL)`)
             .bind(id, machine.user_id, machine.user_id, machine.user_id, machine.user_id, data.status, data.result, data.claude_session_id, data.error,
-              comment.created_at, comment.created_at, id, machine.id, machine.user_id, machine.id),
+              comment.created_at, comment.created_at, data.check ? 1 : 0, data.check?.status ?? null, data.check ? 1 : 0, data.check?.output ?? null,
+              data.check ? 1 : 0, data.check?.attempts ?? 0, id, machine.id, machine.user_id, machine.id),
           ...commentStatements(comment),
           // 知らせ箱に 1 件。結果のコメントが保存できたとき（＝上の条件付きの書き込みが通ったとき）だけ入る。
           // 同じ batch なので、ここで失敗すると結果もコメントも戻る（結果だけ入って知らせが無い、が起きない）。
           db.prepare(`INSERT INTO request_events (user_id, request_id, goal_id, machine_id, kind, summary, created_at)
             SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM goal_comments WHERE id = ?)`)
-            .bind(machine.user_id, id, comment.goal_id, machine.id, data.status, summary, comment.created_at, comment.id),
+            .bind(machine.user_id, id, comment.goal_id, machine.id, finishEventKind(data), summary, comment.created_at, comment.id),
         ]);
         return results[0]!.meta.changes === 1;
       },

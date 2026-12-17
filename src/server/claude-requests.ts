@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { AppEnv } from './app';
 import { isObject, validText } from './goal-validation';
 import { createClaudeRequest, findRequest, registerMachine, replyClaudeRequest, RequestFailure, requestEffortInvalidMessage, requestModelRequiredMessage } from './claude-service';
-import { anyMachineValue, isRequestEffort, isRequestModel } from '../shared/claude-requests';
+import { anyMachineValue, checkCommandGuide, isRequestEffort, isRequestModel } from '../shared/claude-requests';
 import { dailyLimitMessage, logUnexpectedError } from './database-errors';
 
 export function createClaudeRoutes(now: () => Date) {
@@ -38,14 +38,17 @@ export function createClaudeRoutes(now: () => Date) {
   });
   app.post('/goals/:id/claude-requests', async (c) => {
     const data: unknown = await c.req.json().catch(() => null);
-    if (!isObject(data) || Object.keys(data).some((k) => !['machine_id', 'text', 'model', 'effort'].includes(k))
+    if (!isObject(data) || Object.keys(data).some((k) => !['machine_id', 'text', 'model', 'effort', 'check_command'].includes(k))
       || !validText(data.machine_id, 1, 200) || !validText(data.text, 0, 4000)) return c.json({ error: 'パソコンと4000文字以内の本文を指定してください。' }, 400);
+    // 完成の確かめコマンド（段 4）は決めなくてよい（無い・null・空は確かめなし）。中身の決まりは createClaudeRequest が確かめる。
+    if (data.check_command !== undefined && data.check_command !== null && typeof data.check_command !== 'string') return c.json({ error: checkCommandGuide }, 400);
     if (!isRequestModel(data.model)) return c.json({ error: requestModelRequiredMessage }, 400);
     // effort は決めなくてよい（無い・null は指定なし）。入っていて決まった値でないときは依頼を入れない。
     if (data.effort !== undefined && data.effort !== null && !isRequestEffort(data.effort)) return c.json({ error: requestEffortInvalidMessage }, 400);
     // 個人の窓口なので、グループのゴールは自分が作った物でも見つからない扱い（グループは /api/teams/:id/goals/:goalId/claude-requests）。
     // machine_id が 'any' なら「どのパソコンでもよい」（パソコンの ID は UUID なので重ならない）。
-    const request = await createClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('id'), data.machine_id === anyMachineValue ? null : data.machine_id, data.text, data.model, '本人', now().toISOString(), null, null, isRequestEffort(data.effort) ? data.effort : null);
+    const request = await createClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('id'), data.machine_id === anyMachineValue ? null : data.machine_id, data.text, data.model, '本人', now().toISOString(), null, null, isRequestEffort(data.effort) ? data.effort : null,
+      typeof data.check_command === 'string' && data.check_command.trim() !== '' ? data.check_command : null);
     return c.json({ request }, 201);
   });
   app.post('/claude-requests/:id/reply', async (c) => {

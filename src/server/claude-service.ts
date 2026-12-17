@@ -1,5 +1,5 @@
 import type { PublicUser } from '../shared/auth';
-import { anyMachineLabel, requestEffortGuide, requestEfforts, requestEventSummaryLines, requestEventSummaryMax, requestLeaseMinutes, requestModelGuide, requestModelLabels, requestModels, type ClaudeRequest, type FinishRequest, type Machine, type RequestEffort, type RequestModel } from '../shared/claude-requests';
+import { anyMachineLabel, checkCommandProblem, checkOutputMax, requestEffortGuide, requestEfforts, requestEventSummaryLines, requestEventSummaryMax, requestLeaseMinutes, requestModelGuide, requestModelLabels, requestModels, type CheckResult, type ClaudeRequest, type FinishRequest, type Machine, type RequestEffort, type RequestModel } from '../shared/claude-requests';
 import type { GoalComment } from '../shared/goals';
 import type { Stores } from './stores/types';
 import { isObject, validText } from './goal-validation';
@@ -89,7 +89,11 @@ export const staleEventText = {
 // 依頼と結果は頼んだ本人にだけ見える（依頼のコメントはゴールのコメントなので、グループならメンバー全員に見える）。
 // scope は窓口の範囲。null は個人のゴールだけ（/api/goals/:id/…）、文字列はそのグループのゴールだけ、省略は両方（MCP）。
 // machineId が null なら「どのパソコンでもよい」（空いたパソコンが取る）。行き先の欄には、今使えるパソコンの 1 つを仮に入れる。
-export async function createClaudeRequest(stores: Stores, user: PublicUser, goalId: string, machineId: string | null, text: string, model: RequestModel, requestedBy: string, now: string, source: string | null, scope?: string | null, effort: RequestEffort | null = null) {
+// checkCommand は完成の確かめコマンド（段 4・無ければ null）。決まりに合わなければ依頼を入れない。
+export async function createClaudeRequest(stores: Stores, user: PublicUser, goalId: string, machineId: string | null, text: string, model: RequestModel, requestedBy: string, now: string, source: string | null, scope?: string | null, effort: RequestEffort | null = null, checkCommand: string | null = null) {
+  const check = checkCommand === null ? null : checkCommand.trim();
+  const problem = check === null ? null : checkCommandProblem(check);
+  if (problem) throw new RequestFailure(problem, 400);
   const access = await findGoalAccess(stores, user.id, goalId);
   if (!access || (scope === null && access.kind !== 'personal')
     || (typeof scope === 'string' && (access.kind !== 'team' || access.membership.team_id !== scope))) throw missing();
@@ -98,8 +102,9 @@ export async function createClaudeRequest(stores: Stores, user: PublicUser, goal
   const target = machineId === null ? 'any' : 'machine';
   const request: ClaudeRequest = { id: crypto.randomUUID(), user_id: user.id, goal_id: goalId, machine_id: machine.id, target, lease_until: null, stale_notified_at: null,
     text, model, effort, requested_by: requestedBy, status: 'queued', pending_text: null, claude_session_id: null, result: null, error: null,
-    created_at: now, updated_at: now, started_at: null, finished_at: null };
-  const comment = requestComment(user, goalId, `依頼（${requestedBy} → ${target === 'any' ? anyMachineLabel : machine.name}・${requestModelLabels[model]}${effort ? `・effort ${effort}` : ''}）: ${text || defaultRequestText}`, now, source);
+    created_at: now, updated_at: now, started_at: null, finished_at: null, check_command: check, check_status: null, check_output: null, check_attempts: 0 };
+  // 確かめコマンドは Claude の安全の決まりを通らずにパソコンで動くので、依頼のコメントに全文を出す（あとで見える）。
+  const comment = requestComment(user, goalId, `依頼（${requestedBy} → ${target === 'any' ? anyMachineLabel : machine.name}・${requestModelLabels[model]}${effort ? `・effort ${effort}` : ''}${check ? `・確かめ: ${check}` : ''}）: ${text || defaultRequestText}`, now, source);
   if (!await stores.claudeRequests.create(request, comment)) throw new RequestFailure('依頼を作れませんでした。ゴールとパソコンを確認してください。', 400);
   return request;
 }
@@ -119,16 +124,34 @@ export async function replyClaudeRequest(stores: Stores, user: PublicUser, id: s
  * 知らせ箱に入れる「結果の最初の数行」。空の行を飛ばした最初の 3 行を、合わせて 300 字（絵文字も 1 字）までにする。
  * 失敗のときは失敗の文を先に使う（結果は途中までの出力のことがあるため）。どちらも空なら、結果のコメントと同じ決まった文。
  */
-export function requestEventSummary(data: FinishRequest): string {
+export function requestEventSummary(data: FinishRequest, checkCommand: string | null = null): string {
   const result = data.result.trim(), error = data.error?.trim() ?? '';
-  const source = (data.status === 'failed' ? error || result : result || error)
+  // 確かめが通らなかったときは、コマンドと出力の最後を先に出す（何が落ちたかが知らせだけで分かるように）。
+  const checkFailed = data.check?.status === 'failed'
+    ? `確かめ（${checkCommand ?? '確かめコマンド'}）が ${data.check.attempts} 回とも通りませんでした。出力の最後: ${data.check.output.trim().split(/\r?\n/).filter((line) => line.trim() !== '').slice(-2).join(' / ') || '（なし）'}`
+    : '';
+  const source = checkFailed || (data.status === 'failed' ? error || result : result || error)
     || (data.status === 'failed' ? '実行に失敗しました。' : '実行が終わりました。');
   const lines = source.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '').slice(0, requestEventSummaryLines);
   const chars = [...lines.join('\n')];
   return chars.length > requestEventSummaryMax ? chars.slice(0, requestEventSummaryMax - 1).join('') + '…' : chars.join('');
 }
+/** 結果のコメントの先頭に付ける確かめの 1 行（落ちたときは出力の最後も付ける）。確かめが無ければ空。 */
+export function checkCommentText(check: CheckResult | null, command: string | null): string {
+  if (!check) return '';
+  const name = command ? `確かめ（${command}）` : '確かめ';
+  if (check.status === 'passed') return `${name}: 合格${check.attempts > 1 ? `（落ちたので直させて ${check.attempts} 回目で合格）` : ''}\n\n`;
+  return `${name}: ${check.attempts} 回とも不合格。出力の最後:\n${check.output.trim() || '（なし）'}\n\n`;
+}
+function readCheck(value: unknown): CheckResult | null | undefined {
+  if (value === undefined || value === null) return null;
+  if (!isObject(value) || Object.keys(value).some((k) => !['status', 'output', 'attempts'].includes(k))
+    || !['passed', 'failed'].includes(value.status as string) || !validText(value.output, 0, checkOutputMax)
+    || !Number.isSafeInteger(value.attempts) || (value.attempts as number) < 1 || (value.attempts as number) > 9) return undefined;
+  return { status: value.status as CheckResult['status'], output: value.output as string, attempts: value.attempts as number };
+}
 export function readFinish(value: unknown): FinishRequest | null {
-  if (!isObject(value) || Object.keys(value).some((k) => !['status', 'result', 'claude_session_id', 'error'].includes(k))
+  if (!isObject(value) || Object.keys(value).some((k) => !['status', 'result', 'claude_session_id', 'error', 'check'].includes(k))
     || !['done', 'waiting', 'failed'].includes(value.status as string) || !validText(value.result, 0, 20000)
     || (value.error !== undefined && value.error !== null && !validText(value.error, 0, 4000))
     || (value.claude_session_id !== undefined && value.claude_session_id !== null
@@ -136,7 +159,10 @@ export function readFinish(value: unknown): FinishRequest | null {
   const status = value.status as FinishRequest['status'];
   const session = value.claude_session_id as string | null | undefined ?? null;
   if (status !== 'failed' && !session) return null;
+  // 確かめが落ちたのに「終わった」は受け取らない（受け取り役は落ちたら failed で返す）。
+  const check = readCheck(value.check);
+  if (check === undefined || (check?.status === 'failed' && status !== 'failed')) return null;
   const waiting = value.result.trimEnd().split(/\r?\n/).at(-1)?.trim() === '【返事待ち】';
   return { status: status === 'done' && waiting ? 'waiting' : status, result: value.result,
-    claude_session_id: session, error: value.error as string | null | undefined ?? null };
+    claude_session_id: session, error: value.error as string | null | undefined ?? null, check };
 }

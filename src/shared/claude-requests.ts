@@ -57,6 +57,62 @@ export const freeMachineWindowMinutes = 3;
  */
 export const accountRunningCap = 3;
 export const legacyRunningMinutes = 60;
+/**
+ * 完成の確かめコマンド（段 4）。依頼に 1 行で書くと、Claude の会話が終わったあとに受け取り役がそのパソコンの作業フォルダで
+ * PowerShell 7 から 10 分まで動かし、終わりの番号が 0 なら合格。落ちたら同じ会話に 1 回だけ直させ、また落ちたら失敗にして
+ * 知らせ箱に check_failed を入れる。Claude の安全の決まり（フック）を通らずに動くので、確かめに使う道具だけを許す。
+ * 受け取り役（receiver-rs/src/check.rs）も同じ決まりで確かめてから動かす。
+ */
+export const checkCommandMax = 500;
+export const checkOutputMax = 4000;
+export const checkCommandGuide = '1 行・500 字まで。先頭は npm（test・run）・node（.js などのファイルか --test）・cargo（test・check・build・clippy・fmt）・pytest・python（.py のファイルか -m pytest・-m unittest）・Test-Path・git（diff・status・log・show）のどれか。; | & ` $ ( ) < > と改行は使えない。入れる・消す・送る物は書かない。例: npm test、cargo test --offline、Test-Path projects\\成果物.xlsx、git diff --exit-code';
+const checkForbidden = /[;|&`$()<>\u0000-\u001f\u007f]/;
+/** 確かめコマンドが決まりに合わないとき、その理由（日本語）を返す。合えば null。 */
+export function checkCommandProblem(command: string): string | null {
+  const text = command.trim();
+  const bad = (why: string) => `確かめコマンドは使えません（${why}）。${checkCommandGuide}`;
+  if (text.length < 1 || text.length > checkCommandMax) return bad('長さ');
+  if (checkForbidden.test(text)) return bad('使えない記号か改行');
+  if ((text.split("'").length - 1) % 2 !== 0 || (text.split('"').length - 1) % 2 !== 0) return bad('引用符が閉じていない');
+  const words = text.split(/\s+/).map((word) => word.replace(/^['"]|['"]$/g, '').toLowerCase());
+  const [first, ...rest] = words;
+  const has = (...names: string[]) => rest.some((word) => names.includes(word));
+  switch (first) {
+    case 'test-path': case 'pytest': return null;
+    case 'node':
+      if (has('-e', '--eval', '-p', '--print', '-r', '--require', '--import', '-i', '--interactive')) return bad('node で書いた式は動かせない');
+      return rest[0] !== undefined && (rest[0] === '--test' || /\.(c|m)?js$/.test(rest[0])) ? null : bad('node はファイルか --test');
+    case 'python': case 'py': {
+      if (has('-c')) return bad('python -c は動かせない');
+      const module = rest.indexOf('-m');
+      if (module >= 0) return ['pytest', 'unittest'].includes(rest[module + 1] ?? '') ? null : bad('python -m は pytest か unittest だけ');
+      return rest[0] !== undefined && /\.py$/.test(rest[0]) ? null : bad('python は .py のファイル');
+    }
+    case 'npm':
+      if (has('install', 'i', 'add', 'ci', 'uninstall', 'remove', 'rm', 'un', 'update', 'up', 'publish', 'unpublish', 'exec', 'x', 'link', 'login', 'logout', 'adduser', 'token', 'config', 'set', 'pkg', 'deprecate', 'owner', 'access')) return bad('npm で入れる・消す・送る物');
+      return has('test', 't', 'run', 'run-script') ? null : bad('npm は test か run');
+    case 'cargo':
+      if (has('install', 'uninstall', 'publish', 'login', 'logout', 'owner', 'yank', 'add', 'remove', 'run', 'update')) return bad('cargo で入れる・送る・動かす物');
+      return has('test', 'check', 'build', 'clippy', 'fmt') ? null : bad('cargo は test・check・build・clippy・fmt');
+    case 'git': {
+      let sub: string | undefined;
+      for (let i = 0; i < rest.length; i++) {
+        const word = rest[i]!;
+        if (word === '-c' || word === '-C') { i++; continue; }
+        if (word.startsWith('-')) continue;
+        sub = word; break;
+      }
+      return sub !== undefined && ['diff', 'status', 'log', 'show'].includes(sub) ? null : bad('git は diff・status・log・show');
+    }
+    default: return bad('先頭の語');
+  }
+}
+/** 受け取り役が返す確かめの結果（finish の check）。attempts は確かめを動かした回数（1 か 2）。 */
+export interface CheckResult {
+  status: 'passed' | 'failed';
+  output: string;
+  attempts: number;
+}
 export interface ClaudeRequest {
   id: string;
   user_id: string;
@@ -82,6 +138,14 @@ export interface ClaudeRequest {
   updated_at: string;
   started_at: string | null;
   finished_at: string | null;
+  /** 完成の確かめコマンド（段 4）。無い依頼は null（今までどおり Claude の返事で終わる）。 */
+  check_command: string | null;
+  /** 確かめの結果。まだ・確かめの無い依頼・古い受け取り役は null。 */
+  check_status: 'passed' | 'failed' | null;
+  /** 確かめの出力の最後（伏せ字を通した後・4000 字まで）。 */
+  check_output: string | null;
+  /** 確かめを動かした回数（0〜2。落ちて直させたら 2）。 */
+  check_attempts: number;
 }
 export interface ClaudeRequestView extends ClaudeRequest { machine_name: string }
 export interface ClaimedRequest {
@@ -92,21 +156,26 @@ export interface ClaimedRequest {
   prompt: string;
   claude_session_id: string | null;
   machine_name: string;
+  /** 完成の確かめコマンド（段 4）。古い受け取り役は読まない（確かめずに今までどおり終わる）。 */
+  check_command: string | null;
 }
 export interface FinishRequest {
   status: 'done' | 'waiting' | 'failed';
   result: string;
   claude_session_id: string | null;
   error: string | null;
+  /** 確かめの結果（段 4）。確かめコマンドのある依頼で、新しい受け取り役だけが送る（無い・null は確かめていない）。 */
+  check?: CheckResult | null;
 }
 export const requestStatusLabels: Record<RequestStatus, string> = {
   queued: '待ち', running: '動いている', waiting: '返事待ち', done: '終わった', failed: '失敗', canceled: '取り消し',
 };
 // 知らせ箱（段 1）。依頼が終わった・返事待ちになった・失敗したときに、パソコンが結果を返したのと同じ書き込みで 1 件入る。
 // stale（段 2）は、動いている依頼の先取りの期限（15 分）が過ぎたとき（パソコンから知らせが無い）に 1 回だけ入る。
-// 表の kind はあとの段の種類も受け付けるが、今入れるのはこの 4 つだけ。
-export type RequestEventKind = 'done' | 'waiting' | 'failed' | 'stale';
-export const requestEventKindLabels: Record<RequestEventKind, string> = { done: '終わった', waiting: '返事待ち', failed: '失敗', stale: 'パソコンから知らせが無い' };
+// check_failed（段 4）は、完成の確かめコマンドが 2 回とも通らなかったとき（failed の代わりに入る）。
+// 表の kind はあとの段の種類も受け付けるが、今入れるのはこの 5 つだけ。
+export type RequestEventKind = 'done' | 'waiting' | 'failed' | 'stale' | 'check_failed';
+export const requestEventKindLabels: Record<RequestEventKind, string> = { done: '終わった', waiting: '返事待ち', failed: '失敗', stale: 'パソコンから知らせが無い', check_failed: '確かめが通らない' };
 /** 知らせに入れる「結果の最初の数行」の上限（行と文字。文字は絵文字も 1 字）。 */
 export const requestEventSummaryLines = 3;
 export const requestEventSummaryMax = 300;

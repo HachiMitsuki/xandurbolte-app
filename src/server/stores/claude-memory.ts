@@ -3,7 +3,7 @@ import type { GoalComment } from '../../shared/goals';
 import type { MachineRecord, Stores } from './types';
 import { memoryGoalAccessible, type MemoryGoalState } from './goals-memory';
 import { requestEventPage } from './request-events';
-import { addMinutes, heartbeatIdsMax } from './claude-d1';
+import { addMinutes, finishEventKind, heartbeatIdsMax } from './claude-d1';
 
 type MemoryRequestEvent = Omit<RequestEvent, 'goal_title' | 'machine_name'> & { user_id: string; machine_id: string };
 
@@ -119,12 +119,16 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         const r = visible(machine.user_id, id);
         if (!r || r.machine_id !== machine.id || r.status !== 'running' || machines.get(machine.id)?.revoked_at !== null) return false;
         if ([...summary].length < 1 || [...summary].length > 300) throw new Error('CHECK constraint failed: summary');
+        if (data.check && [...data.check.output].length > 4000) throw new Error('CHECK constraint failed: check_output');
         const before = { ...r };
-        Object.assign(r, data, { pending_text: null, updated_at: comment.created_at, finished_at: comment.created_at });
+        const { check, ...result } = data;
+        // 確かめの結果は送られたときだけ書き換える（D1 版と同じ）。
+        Object.assign(r, result, check ? { check_status: check.status, check_output: check.output, check_attempts: check.attempts } : {},
+          { pending_text: null, updated_at: comment.created_at, finished_at: comment.created_at });
         try { await saveComment(comment); } catch (cause) { Object.assign(r, before); throw cause; }
         // 結果を保存できたときだけ知らせ箱に 1 件（D1 版と同じ）。
         events.push({ seq: ++lastEventSeq, user_id: machine.user_id, request_id: id, goal_id: r.goal_id, machine_id: machine.id,
-          kind: data.status, summary, created_at: comment.created_at, read_at: null });
+          kind: finishEventKind(data), summary, created_at: comment.created_at, read_at: null });
         return true;
       },
     },
