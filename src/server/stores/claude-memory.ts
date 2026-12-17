@@ -1,14 +1,19 @@
-import type { ClaudeRequest } from '../../shared/claude-requests';
+import type { ClaudeRequest, RequestEvent } from '../../shared/claude-requests';
 import type { GoalComment } from '../../shared/goals';
 import type { MachineRecord, Stores } from './types';
 import { memoryGoalAccessible, type MemoryGoalState } from './goals-memory';
+import { requestEventPage } from './request-events';
+
+type MemoryRequestEvent = Omit<RequestEvent, 'goal_title' | 'machine_name'> & { user_id: string; machine_id: string };
 
 export function publicMachine({ user_id: _user, key_hash: _hash, ...machine }: MachineRecord) { return machine; }
 
 /** 依頼の対象は、頼んだ本人の個人のゴールか、本人がメンバーのグループのゴール（D1版と同じ決まり）。 */
-export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, state: MemoryGoalState): Pick<Stores, 'machines' | 'claudeRequests'> {
+export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, state: MemoryGoalState): Pick<Stores, 'machines' | 'claudeRequests' | 'requestEvents'> {
   const machines = new Map<string, MachineRecord>();
   const requests = new Map<string, ClaudeRequest>();
+  const events: MemoryRequestEvent[] = [];
+  let lastEventSeq = 0;
   const copy = <T>(value: T | undefined): T | null => value ? { ...value } : null;
   const available = (userId: string, id: string) => {
     const machine = machines.get(id);
@@ -82,13 +87,32 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         Object.assign(r, { status: 'running', started_at: now, updated_at: now, finished_at: null });
         return { ...r };
       },
-      async finish(machine, id, data, comment) {
+      async finish(machine, id, data, comment, summary) {
         const r = visible(machine.user_id, id);
         if (!r || r.machine_id !== machine.id || r.status !== 'running' || machines.get(machine.id)?.revoked_at !== null) return false;
+        if ([...summary].length < 1 || [...summary].length > 300) throw new Error('CHECK constraint failed: summary');
         const before = { ...r };
         Object.assign(r, data, { pending_text: null, updated_at: comment.created_at, finished_at: comment.created_at });
         try { await saveComment(comment); } catch (cause) { Object.assign(r, before); throw cause; }
+        // 結果を保存できたときだけ知らせ箱に 1 件（D1 版と同じ）。
+        events.push({ seq: ++lastEventSeq, user_id: machine.user_id, request_id: id, goal_id: r.goal_id, machine_id: machine.id,
+          kind: data.status, summary, created_at: comment.created_at, read_at: null });
         return true;
+      },
+    },
+    requestEvents: {
+      async list(userId, { afterSeq, unreadOnly, limit }) {
+        const newest = afterSeq === null && !unreadOnly;
+        const walked = events.filter((e) => e.user_id === userId && e.seq > (afterSeq ?? 0) && (!unreadOnly || e.read_at === null))
+          .sort((a, b) => newest ? b.seq - a.seq : a.seq - b.seq).slice(0, limit + 1);
+        return requestEventPage(walked.map(({ user_id: _user, machine_id: machineId, ...e }) => ({ ...e,
+          goal_title: state.goals.get(e.goal_id)?.title ?? '', machine_name: machines.get(machineId)?.name ?? '',
+          visible: memoryGoalAccessible(state, userId, e.goal_id) })), newest, limit);
+      },
+      async markRead(userId, upToSeq, now) {
+        const unread = events.filter((e) => e.user_id === userId && e.read_at === null && e.seq <= upToSeq);
+        for (const e of unread) e.read_at = now;
+        return unread.length;
       },
     },
   };

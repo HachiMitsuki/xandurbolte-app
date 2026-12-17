@@ -1,5 +1,5 @@
 import type { PublicUser } from '../shared/auth';
-import { requestEffortGuide, requestEfforts, requestModelGuide, requestModelLabels, requestModels, type ClaudeRequest, type FinishRequest, type Machine, type RequestEffort, type RequestModel } from '../shared/claude-requests';
+import { requestEffortGuide, requestEfforts, requestEventSummaryLines, requestEventSummaryMax, requestModelGuide, requestModelLabels, requestModels, type ClaudeRequest, type FinishRequest, type Machine, type RequestEffort, type RequestModel } from '../shared/claude-requests';
 import type { GoalComment } from '../shared/goals';
 import type { Stores } from './stores/types';
 import { isObject, validText } from './goal-validation';
@@ -99,6 +99,18 @@ export async function replyClaudeRequest(stores: Stores, user: PublicUser, id: s
     throw new RequestFailure('返事待ちか、終わった依頼に返事を送ってください。', 400);
   }
   return findRequest(stores, user.id, id);
+}
+/**
+ * 知らせ箱に入れる「結果の最初の数行」。空の行を飛ばした最初の 3 行を、合わせて 300 字（絵文字も 1 字）までにする。
+ * 失敗のときは失敗の文を先に使う（結果は途中までの出力のことがあるため）。どちらも空なら、結果のコメントと同じ決まった文。
+ */
+export function requestEventSummary(data: FinishRequest): string {
+  const result = data.result.trim(), error = data.error?.trim() ?? '';
+  const source = (data.status === 'failed' ? error || result : result || error)
+    || (data.status === 'failed' ? '実行に失敗しました。' : '実行が終わりました。');
+  const lines = source.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '').slice(0, requestEventSummaryLines);
+  const chars = [...lines.join('\n')];
+  return chars.length > requestEventSummaryMax ? chars.slice(0, requestEventSummaryMax - 1).join('') + '…' : chars.join('');
 }
 export function readFinish(value: unknown): FinishRequest | null {
   if (!isObject(value) || Object.keys(value).some((k) => !['status', 'result', 'claude_session_id', 'error'].includes(k))

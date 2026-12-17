@@ -1,7 +1,7 @@
 import type { PublicUser } from '../../shared/auth';
 import type { GrokQuestion } from '../../shared/grok';
 import type { ApiKey } from '../../shared/keys';
-import type { Machine, ClaudeRequest, ClaudeRequestView, FinishRequest } from '../../shared/claude-requests';
+import type { Machine, ClaudeRequest, ClaudeRequestView, FinishRequest, RequestEventPage } from '../../shared/claude-requests';
 import type { TodayTodo } from '../../shared/today';
 import type { Goal, GoalSummary, GoalUpdate, GoalComment, GoalBodyVersion } from '../../shared/goals';
 import type { InvitationRole, TeamComment, TeamGoal, TeamGoalUpdate, TeamInvitation, TeamListItem, TeamMember, TeamRole } from '../../shared/teams';
@@ -65,6 +65,7 @@ export interface Stores {
   lineNotifications: LineNotificationStore;
   machines: MachineStore;
   claudeRequests: ClaudeRequestStore;
+  requestEvents: RequestEventStore;
   apiKeys: ApiKeyStore;
   users: UserStore;
   sessions: SessionStore;
@@ -127,7 +128,25 @@ export interface ClaudeRequestStore {
   reply(userId: string, id: string, text: string, comment: GoalComment): Promise<boolean>;
   cancel(userId: string, id: string, now: string): Promise<boolean>;
   claim(machine: MachineRecord, now: string): Promise<ClaudeRequest | null>;
-  finish(machine: MachineRecord, id: string, data: FinishRequest, comment: GoalComment): Promise<boolean>;
+  /** 結果と同じ書き込みで、知らせ箱にも 1 件（kind は data.status、本文は summary）入れる。結果を保存できたときだけ入る。 */
+  finish(machine: MachineRecord, id: string, data: FinishRequest, comment: GoalComment, summary: string): Promise<boolean>;
+}
+export interface RequestEventQuery {
+  /** この番号より新しい物だけを古い順に。null は指定なし。 */
+  afterSeq: number | null;
+  /** まだ読んでいない物だけ。 */
+  unreadOnly: boolean;
+  limit: number;
+}
+/**
+ * 知らせ箱。頼んだ本人（user_id）にだけ見える。読むときは依頼と同じ見え方（自分の個人のゴールか、
+ * メンバーで消していないグループのゴール）で絞る。見えなくなった知らせも番号はたどるので、既読にすれば次から出ない。
+ * 古い順（after_seq か unread_only のとき）に読む。どちらも無いときは新しい側から limit 件を古い順に並べて返す。
+ */
+export interface RequestEventStore {
+  list(userId: string, query: RequestEventQuery): Promise<RequestEventPage>;
+  /** up_to_seq 以下の、まだ読んでいない自分の知らせに読んだ印を付け、付けた件数を返す。 */
+  markRead(userId: string, upToSeq: number, now: string): Promise<number>;
 }
 
 export interface ApiKeyRecord extends ApiKey {

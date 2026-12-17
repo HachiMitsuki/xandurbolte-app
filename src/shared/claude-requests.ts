@@ -74,3 +74,30 @@ export interface FinishRequest {
 export const requestStatusLabels: Record<RequestStatus, string> = {
   queued: '待ち', running: '動いている', waiting: '返事待ち', done: '終わった', failed: '失敗', canceled: '取り消し',
 };
+// 知らせ箱（段 1）。依頼が終わった・返事待ちになった・失敗したときに、パソコンが結果を返したのと同じ書き込みで 1 件入る。
+// 表の kind はあとの段の種類も受け付けるが、今入れるのはこの 3 つだけ。
+export type RequestEventKind = 'done' | 'waiting' | 'failed';
+export const requestEventKindLabels: Record<RequestEventKind, string> = { done: '終わった', waiting: '返事待ち', failed: '失敗' };
+/** 知らせに入れる「結果の最初の数行」の上限（行と文字。文字は絵文字も 1 字）。 */
+export const requestEventSummaryLines = 3;
+export const requestEventSummaryMax = 300;
+export interface RequestEvent {
+  /** 知らせの通し番号。読んだ印は、この番号まで、で付ける。 */
+  seq: number;
+  request_id: string;
+  goal_id: string;
+  goal_title: string;
+  machine_name: string;
+  kind: RequestEventKind;
+  /** 結果の最初の数行（空の行を飛ばして 3 行・300 字まで）。全文は依頼の欄にある。 */
+  summary: string;
+  created_at: string;
+  read_at: string | null;
+}
+export interface RequestEventPage {
+  events: RequestEvent[];
+  /** 今回たどった中でいちばん大きい番号（無ければ null）。mark_request_events_read の up_to_seq に渡す。 */
+  last_seq: number | null;
+  /** 同じ条件で、まだ先（古い順なら新しい側・新しい順なら古い側）に知らせがある。 */
+  has_more: boolean;
+}

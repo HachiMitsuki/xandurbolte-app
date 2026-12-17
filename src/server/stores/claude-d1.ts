@@ -1,8 +1,9 @@
 import type { D1Database } from '@cloudflare/workers-types';
-import type { Machine, ClaudeRequest, ClaudeRequestView } from '../../shared/claude-requests';
+import type { Machine, ClaudeRequest, ClaudeRequestView, RequestEvent } from '../../shared/claude-requests';
 import type { GoalComment } from '../../shared/goals';
 import type { MachineRecord, Stores } from './types';
 import { visibilityFromSeeds } from './goals-d1';
+import { requestEventPage } from './request-events';
 
 // 個人の見え方（visibilityFromSeeds の visible）はそのままにして、メンバーのグループのゴールを UNION で足した allowed を作る。
 // グループの部分は、種のゴールから所属・グループを主キーで1行ずつ確かめ、同じグループの親だけを主キーでたどる。
@@ -20,7 +21,7 @@ function requestVisibility(seedSql: string, write: boolean): string {
 }
 const requestSeed = 'SELECT goal_id FROM claude_requests WHERE id = ? AND user_id = ?';
 
-export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 'claudeRequests'> {
+export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 'claudeRequests' | 'requestEvents'> {
   // These statements immediately follow a conditional write in the same D1 batch.
   // A losing concurrent writer cannot add a comment or change the AI stamp.
   const commentStatements = (comment: GoalComment) => [
@@ -106,7 +107,7 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
         AND status = 'queued' AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND paused = 0 AND revoked_at IS NULL)
         RETURNING *`).bind(machine.id, machine.user_id, machine.user_id, machine.user_id, machine.user_id, now, now, machine.id, machine.user_id, machine.id).first<ClaudeRequest>(),
       // 結果はメンバーなら（見るだけの人になっていても）返せる。抜けた・外された・グループを消したあとは返せない。
-      async finish(machine, id, data, comment) {
+      async finish(machine, id, data, comment, summary) {
         const results = await db.batch([
           db.prepare(`${requestVisibility(requestSeed, false)} UPDATE claude_requests SET status = ?, result = ?, claude_session_id = ?, error = ?,
             pending_text = NULL, updated_at = ?, finished_at = ? WHERE id = ? AND machine_id = ? AND user_id = ?
@@ -115,8 +116,34 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
             .bind(id, machine.user_id, machine.user_id, machine.user_id, machine.user_id, data.status, data.result, data.claude_session_id, data.error,
               comment.created_at, comment.created_at, id, machine.id, machine.user_id, machine.id),
           ...commentStatements(comment),
+          // 知らせ箱に 1 件。結果のコメントが保存できたとき（＝上の条件付きの書き込みが通ったとき）だけ入る。
+          // 同じ batch なので、ここで失敗すると結果もコメントも戻る（結果だけ入って知らせが無い、が起きない）。
+          db.prepare(`INSERT INTO request_events (user_id, request_id, goal_id, machine_id, kind, summary, created_at)
+            SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM goal_comments WHERE id = ?)`)
+            .bind(machine.user_id, id, comment.goal_id, machine.id, data.status, summary, comment.created_at, comment.id),
         ]);
         return results[0]!.meta.changes === 1;
+      },
+    },
+    requestEvents: {
+      // 条件に合う知らせを limit + 1 件だけ番号の順にたどり（索引の範囲を読むだけ）、そのゴールだけを種に見え方を確かめる。
+      // 見えなくなった知らせ（グループを抜けたなど）は返さないが、番号はたどった分として last_seq に入れる。
+      async list(userId, { afterSeq, unreadOnly, limit }) {
+        const newest = afterSeq === null && !unreadOnly;
+        // 「読んでいない物だけ」は文に直接書く（? の切り替えにすると (user_id, read_at, seq) の索引を使えず、読んだ行までたどるため）。
+        const pick = `SELECT * FROM request_events WHERE user_id = ?${unreadOnly ? ' AND read_at IS NULL' : ''} AND seq > ?
+          ORDER BY seq ${newest ? 'DESC' : 'ASC'} LIMIT ?`;
+        const pickValues = [userId, afterSeq ?? 0, limit + 1];
+        const rows = (await db.prepare(`${requestVisibility(`SELECT DISTINCT goal_id FROM (${pick})`, false)}
+          SELECT e.seq, e.request_id, e.goal_id, g.title AS goal_title, m.name AS machine_name, e.kind, e.summary, e.created_at, e.read_at,
+            EXISTS (SELECT 1 FROM allowed a WHERE a.id = e.goal_id) AS visible
+          FROM (${pick}) e LEFT JOIN goals g ON g.id = e.goal_id LEFT JOIN machines m ON m.id = e.machine_id`)
+          .bind(...pickValues, userId, userId, userId, ...pickValues).all<RequestEvent & { visible: number }>()).results;
+        return requestEventPage(rows.map((row) => ({ ...row, visible: row.visible === 1 })), newest, limit);
+      },
+      async markRead(userId, upToSeq, now) {
+        return (await db.prepare('UPDATE request_events SET read_at = ? WHERE user_id = ? AND read_at IS NULL AND seq <= ?')
+          .bind(now, userId, upToSeq).run()).meta.changes;
       },
     },
   };

@@ -214,13 +214,13 @@ describe.each(['memory', 'D1 SQL'] as const)('AI の口 (%s)', (kind) => {
     }
   });
 
-  it('tools/listに26道具のJSON Schemaと日本語説明があり、消す道具はない', async () => {
+  it('tools/listに28道具のJSON Schemaと日本語説明があり、消す道具はない', async () => {
     const data = await (await rpc('tools/list')).json();
     expect(data.jsonrpc).toBe('2.0');
     expect(data.id).toBe(1);
     const names: string[] = data.result.tools.map((tool: { name: string }) => tool.name);
-    expect(names).toHaveLength(26);
-    expect(names).toEqual(['list_today_todos', 'list_teams', 'get_goal', 'get_goal_tree', 'search_goals', 'list_comments', 'create_goal', 'update_goal', 'write_goal_body', 'complete_goal', 'add_comment', 'add_today_todo', 'remove_today_todo', 'list_machines', 'register_machine', 'create_claude_request', 'list_claude_requests', 'list_team_messages', 'post_team_message', 'list_team_minutes', 'get_team_minutes', 'write_team_minutes', 'reply_claude_request', 'ask_grok', 'get_grok_reply', 'answer_grok_question']);
+    expect(names).toHaveLength(28);
+    expect(names).toEqual(['list_today_todos', 'list_teams', 'get_goal', 'get_goal_tree', 'search_goals', 'list_comments', 'create_goal', 'update_goal', 'write_goal_body', 'complete_goal', 'add_comment', 'add_today_todo', 'remove_today_todo', 'list_machines', 'register_machine', 'create_claude_request', 'list_claude_requests', 'list_team_messages', 'post_team_message', 'list_team_minutes', 'get_team_minutes', 'write_team_minutes', 'reply_claude_request', 'list_request_events', 'mark_request_events_read', 'ask_grok', 'get_grok_reply', 'answer_grok_question']);
     expect(data.result.tools.find((tool: { name: string }) => tool.name === 'register_machine')).toMatchObject({
       description: expect.stringContaining('鍵は 1 回だけ返る。会話・記録・コメントに書かない'),
       inputSchema: { properties: { name: { type: 'string', minLength: 1, maxLength: 64 } }, required: ['name'] },

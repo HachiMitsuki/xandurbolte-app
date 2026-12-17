@@ -78,7 +78,7 @@ describe('Claude依頼の可視性とD1の読み取り範囲', () => {
         const saved = operation === 'create' ? await store.create(request(userId, goalId, `new-${id}`), c)
           : operation === 'reply' ? await store.reply(userId, id, '返事', c)
           : operation === 'cancel' ? await store.cancel(userId, id, later)
-          : await store.finish(machine(userId), id, { status: 'done', result: '結果', claude_session_id: 'session', error: null }, c);
+          : await store.finish(machine(userId), id, { status: 'done', result: '結果', claude_session_id: 'session', error: null }, c, '結果');
         expect(saved, `${operation}: ${userId}: ${goalId}`).toBe(allowed.has(goalId)); plans();
         if (!allowed.has(goalId)) {
           expect(read(id)).toEqual(before);
@@ -92,6 +92,9 @@ describe('Claude依頼の可視性とD1の読み取り範囲', () => {
         }
         const added = fixture.sqlite.prepare('SELECT * FROM goal_comments WHERE id = ?').get(c.id);
         expect(added !== undefined).toBe(allowed.has(goalId) && operation !== 'cancel');
+        // 知らせ箱は結果を返せた依頼にだけ 1 件入る（隠れた依頼・ほかの操作では入らない）。
+        expect(fixture.sqlite.prepare('SELECT count(*) AS n FROM request_events WHERE request_id = ?').get(id)?.n)
+          .toBe(operation === 'finish' && allowed.has(goalId) ? 1 : 0);
       }
     }
   });

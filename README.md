@@ -264,11 +264,13 @@ JSON-RPC 2.0を1件ずつ送ります。`initialize` は `2025-06-18`・`2025-03
 | `get_team_minutes` | `{team_id,minutes_id}` → `{minutes}`。題・開いた日・出た人・本文・つないだゴール・版 |
 | `write_team_minutes` | `{team_id,minutes_id?,title?,held_on?,attendees?,body?,body_mode?,goal_id?}` → `{minutes}`（本文と出た人を除き `body_length` を付けた短い結果）。minutes_id が無ければ作る（title・held_on が要る）、あれば直す。body_mode は `replace`（既定）か `append`（空行を挟んで後ろに足す。ほかの人と重なったら1回だけ読み直して足し直す）。書ける人以上 |
 | `reply_claude_request` | `{request_id,text}` → `{request}`。返事待ち・終わった依頼に0〜4000文字の返事を送り、待ちへ戻す。`request` は依頼の文（`text`）・返事（`pending_text`）・前の結果（`result`）・失敗の文（`error`）を除いた短い結果で、代わりに `text_length`・`pending_text_length`・`result_length`・`error_length`（無ければ0）を返す。全文は `list_claude_requests` で読む。グループのゴールは書ける人以上 |
+| `list_request_events` | `{unread_only?,after_seq?,limit?}` → `{events,last_seq,has_more}`。知らせ箱（下の「知らせ箱」）を読む。既定はまだ読んでいない物を古い順に20件（limit は1〜50）。after_seq を渡すとそれより新しい物を古い順に、unread_only:false で読んだ物も含める（after_seq も無ければ新しい側から limit 件）。各知らせは `seq`・`request_id`・`goal_id`・`goal_title`・`machine_name`・`kind`（`done`・`waiting`・`failed`）・`summary`（結果の最初の3行・300字まで）・`created_at`・`read_at`。自分が頼んだ依頼の知らせだけで、見えなくなったゴールの物は返さない |
+| `mark_request_events_read` | `{up_to_seq}` → `{marked}`。up_to_seq（1以上）以下のまだ読んでいない自分の知らせに読んだ印を付け、付けた件数を返す。知らせは消さない |
 | `ask_grok` | `{question,x_handles?,from_date?,to_date?}` → `{question,next?}`。Grok に X の投稿・トレンドを調べてもらう。`question.id` を次の `question_id` に渡す。質問と答えは鍵の持ち主にだけ見える |
 | `get_grok_reply` | `{question_id?}` → `{question}`。省略すると `{questions}`（最近10件、答えは先頭300文字と `answer_length`）。xAI の API は5分、Grok Bot は30分を超えた調査中の質問を時間切れにする |
 | `answer_grok_question` | `{question_id,answer}` → `{question}`。Grok Bot が本人の調査中の質問に答えを書き戻す。答えは前後の空白を除いて1〜20000文字。本文の https の URL を出典として保存する |
 
-`tools/list` は合計26道具です。パソコンを外す・依頼を取り消す道具はありません。
+`tools/list` は合計28道具です。パソコンを外す・依頼を取り消す・知らせを消す道具はありません。
 
 `include_completed` は既定falseです。AIが書くと `goals.last_ai_at/last_ai_name` を更新し、コメントに `ai_name`、本文の前の版に `source`（鍵の名前、人の編集ならNULL）を残します。ゴール画面は「最後に AI が書いた: 時刻（鍵の名前）」を表示し、今日以外は日付も表示します。コメントの書いた人は「鍵の名前（AI）」です。
 
@@ -483,7 +485,20 @@ claim と finish の窓口の形は、グループのゴールでも同じです
 
 `/api/machine/*` は `Authorization: Bearer <パソコンの鍵>` と `Content-Type: application/json` が必要です。ログインcookieやMCPの鍵は使えません。間違い・外した鍵は401です。鍵は `xbm_` ＋乱数32バイトのbase64url（43字）で、サーバーはSHA-256だけを保存します。
 
-finishのstatusはdone/waiting/failed、resultは0〜20000文字、errorはnullか0〜4000文字です。done/waitingでは会話IDが必要です（英数字・`_`・`-`、1〜200字）。failedでは会話IDなしも受け付けます。doneの結果の最後の空でない行が `【返事待ち】` ならwaitingに直します。claimは条件付きUPDATEで重複取得を防ぎます。作成・返事・完了と各コメント・AIの記録は同じD1 batchで保存します。
+finishのstatusはdone/waiting/failed、resultは0〜20000文字、errorはnullか0〜4000文字です。done/waitingでは会話IDが必要です（英数字・`_`・`-`、1〜200字）。failedでは会話IDなしも受け付けます。doneの結果の最後の空でない行が `【返事待ち】` ならwaitingに直します。claimは条件付きUPDATEで重複取得を防ぎます。作成・返事・完了と各コメント・AIの記録は同じD1 batchで保存します。完了（finish）のbatchには知らせ箱への1行も入ります（下の「知らせ箱」）。
+
+### 知らせ箱（終わった・返事待ち・失敗を AI に届ける）
+
+依頼が終わった（done）・返事待ちになった（waiting）・失敗した（failed）ときに、知らせが1件ずつ入る箱です（表 `request_events`・表の更新 `0015_request_events`）。「進捗は？」と聞かなくても、人と話している AI（Claude Duet など）が、話しかけられた最初に `list_request_events` で読んで伝え、`mark_request_events_read` で読んだ印を付けます。設計は `docs/2026-12-17_タスクを速く回す仕組みの設計.md`（PR #74）の 5 章・段 1 です。
+
+- **入れるのはサーバー**: 受付役が結果を返す `POST /api/machine/requests/:id/finish` の、結果・コメント・AIの印と同じ D1 batch で1行入れます。結果を保存できたとき（動いている依頼に返せたとき。同時・2回目の返しは断られるので二重に入らない。返事で続けた依頼は、続きが終わるたびに1件）だけ入り、知らせを入れられなければ結果も戻ります。受付役（PowerShell 版・Rust 版とも）は変えていないので、入れ替えなしで効きます
+- **中身**: 通し番号（`seq`）・依頼ID・ゴールID・ゴール名・パソコン名・種類・結果の最初の数行（空の行を飛ばした最初の3行・300字まで。失敗は失敗の文を先に使う）・時刻・読んだ時刻。結果の全文は `list_claude_requests` で読みます
+- **読んだ印**: `up_to_seq` までの番号に付けます。読んでいる間に届いた知らせは番号が大きいので、`list_request_events` の `last_seq` を渡せば残ります。印は鍵ではなく人ごとに1つなので、パソコンで依頼を進めている Claude は使いません（道具の説明にも書いてあります）
+- **見え方**: 頼んだ本人だけ。依頼と同じく、消したゴール・抜けたグループのゴールの知らせは返しません（番号はたどるので、既読にすれば次から出ません）
+- **古い知らせは消しません**（1件300字ほど）。消す仕組みを足すかは、たまってから決めます
+- 種類の決まり（列の CHECK）は、あとの段の `check_failed`（確かめの不合格）・`stale`（PC から知らせが無い）・`merge_conflict`（取り込みのぶつかり）・`limit`（枠切れ）も先に受け付けます（あとから表を作り直さないため）。今入るのは done・waiting・failed だけです
+
+人と話す AI への一文の例（Claude Duet の指示やメモリーに入れる）: 「話しかけられたら、返事の前にサンダーボルトの list_request_events を読み、知らせがあれば最初に 1 件ずつ短く伝えてから、last_seq を mark_request_events_read に渡す」。
 
 ### 通しの確認
 

@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { AppEnv } from './app';
 import type { MachineRecord } from './stores/types';
 import { hashApiKey } from './keys';
-import { buildRequestPrompt, readFinish, requestComment } from './claude-service';
+import { buildRequestPrompt, readFinish, requestComment, requestEventSummary } from './claude-service';
 import { findGoalAccess } from './goal-access';
 
 type MachineEnv = AppEnv & { Variables: AppEnv['Variables'] & { machine: MachineRecord } };
@@ -41,7 +41,8 @@ export function createMachineRoutes(now: () => Date) {
     data.claude_session_id ??= request.claude_session_id;
     const comment = requestComment(user, request.goal_id, data.result.trim() || data.error?.trim()
       || (data.status === 'failed' ? '実行に失敗しました。' : '実行が終わりました。'), now().toISOString(), `Claude（${machine.name}）`);
-    return await stores.claudeRequests.finish(machine, id, data, comment) ? c.body(null, 204)
+    // 知らせ箱にも同じ書き込みで 1 件入る（受け取り役は今までどおり結果を返すだけ）。
+    return await stores.claudeRequests.finish(machine, id, data, comment, requestEventSummary(data)) ? c.body(null, 204)
       : c.json({ error: '動いている依頼だけ結果を返せます。' }, 400);
   });
   return app;
