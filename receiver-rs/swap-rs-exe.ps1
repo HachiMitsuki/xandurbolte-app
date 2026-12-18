@@ -21,6 +21,11 @@
 # -AfterLabel <label> (2026-12-17): before step 2, waits until the swap waiter <label> has ended (its log has a
 # final line, or its process is gone), so two waiters never swap at the same time. The backup is then taken
 # from the exe that waiter left in place.
+# -AfterFinish (2026-12-18): in step 3 a fresh "Finish sent." last line also counts as idle (with no other
+# request running, as always). For a PC with requests queued for it: when a request ends, the receiver sends
+# its result from the 1-second loop of wait() and then idles in that loop until 60 s after the last log line
+# before it claims the next one, so a "No request." line never comes while the queue lasts. That 60 s idle is
+# the same state as after "No request." (receiver.rs: wait()).
 param(
     [Parameter(Mandatory = $true)][string]$NewExe,
     [Parameter(Mandatory = $true)][string]$Sha256,
@@ -28,6 +33,7 @@ param(
     [string[]]$KeepId = @(),
     [int]$MaxMinutes = 240,
     [string]$AfterLabel = '',
+    [switch]$AfterFinish,
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Continue'
@@ -109,7 +115,7 @@ function Stop-Main {
     return $gone
 }
 
-Write-SwapLog ('swap waiter started pid=' + $PID + ' label=' + $Label + ' keep=' + ($KeepId -join ','))
+Write-SwapLog ('swap waiter started pid=' + $PID + ' label=' + $Label + ' keep=' + ($KeepId -join ',') + ' afterFinish=' + [bool]$AfterFinish)
 if (-not (Test-Path -LiteralPath $NewExe)) { Write-SwapLog 'ABORT: new exe not found; nothing changed'; exit 1 }
 if ((Get-Hash $NewExe) -ne $Sha256.ToLowerInvariant()) { Write-SwapLog 'ABORT: new exe hash differs; nothing changed'; exit 1 }
 $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
@@ -164,7 +170,8 @@ while ((Get-Date) -lt $deadline) {
     $age = if ($t) { ([DateTime]::UtcNow - $t).TotalSeconds } else { 9999 }
     $note = 'other runs=' + $others.Count + ' last=' + (($last -split ' ', 2)[1])
     if ($note -ne $lastNote) { Write-SwapLog ('waiting: ' + $note); $lastNote = $note }
-    if ($others.Count -eq 0 -and $last -like '*No request.' -and $age -lt 20) { $ready = $true; break }
+    $idle = ($last -like '*No request.') -or ($AfterFinish -and $last -like '*Finish sent.')
+    if ($others.Count -eq 0 -and $idle -and $age -lt 20) { $ready = $true; break }
     Start-Sleep -Seconds 3
 }
 if (-not $ready) { Write-SwapLog ('ABORT: other requests still running after ' + $MaxMinutes + ' min; nothing changed'); exit 1 }

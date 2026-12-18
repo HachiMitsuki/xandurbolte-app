@@ -80,6 +80,44 @@ PC に常駐して 60 秒ごとに Xandurbolte の「Claude への依頼」を�
 
 確かめていないこと: 見えない窓（`remote_control`）の形での実物の 1 件（引数は画面なしと同じ関数で作り、テストで確かめた）。
 
+## 権限のモード: 自動モード（0.2.3・2026-12-18）
+
+- 依頼の Claude Code は、画面なし・見えない窓・返事の続き（`--resume`）のどれも
+  `--permission-mode auto --settings <設定フォルダ>\claude-settings.json` で動かす（0.2.2 までは
+  `--permission-mode bypassPermissions`＝確認を全部省く形）。はちみつきさんの指示（2026-12-18）「今って依頼が全て
+  権限バイパスだけどやめて自動に変更して」。
+- 自動モード: 操作のたびに Claude Code の判定役（分類器）が危なくないかを見て、止めた操作は実行せず Claude に
+  「止められた」と返す（公式 https://code.claude.com/docs/en/permission-modes ）。
+- `claude-settings.json` の中身は `{"permissions":{"denyInsteadOfPrompting":true}}`（人に聞く画面を出す代わりに拒否する設定）。
+  受け取り役が動かす前に、無ければ作り、違う中身なら書き直す（`claude::settings_file`）。書けないときは動かさない。
+- この設定を付ける理由（2026-12-18・事務所PC・Claude Code 2.1.352・Haiku で、BLOCKME という名前のファイルを作る
+  コマンドを止める試しの規則を足して試した）:
+  - 自動モードは、3 回続けて（または合計 20 回）止められると、人に聞く形に戻る（公式・回数は変えられない）。
+    見えない窓は人が見ていないので、設定が無いと聞く画面で待ち続けた（状態 `waiting` のまま 200 秒で打ち切った。
+    受け取り役は `waiting` を作業時間に数えないので、上限があっても終わらない）。設定ありでは聞く代わりに拒否され、
+    33 秒で「止められた」と返事を書いて休み（`idle`）に戻った。
+  - 画面なし（`-p`）は設定が無くても待たずに終わった（23 秒）。設定ありだと「誰も承認できない・やり直さない」と Claude に
+    伝わる（29 秒で終了）。同じファイルを渡して両方の動きをそろえる。公式は画面なしに `--permission-prompts none` も
+    挙げている（https://code.claude.com/docs/en/headless 「Turn off permission prompts in unattended runs」）が、
+    同じ働きを設定ファイル 1 つで渡し、古い Claude Code が知らない引数で止まる心配を避けた。
+  - 文字（JSON）でなくファイルで渡す。Windows のコマンド・`pwsh -File`・`claude.ps1` を通る間に `"` が変わる心配が無いため。
+    この設定は利用者の設定・管理の設定・`--settings` からだけ読まれ、プロジェクトの `.claude` には書けない（公式）。
+    本人のふだんの会話（デスクトップアプリなど）には効かない（`~/.claude/settings.json` には書かない）。
+- 変わること:
+  - 判定役が止めた操作と、人の確認が要る操作（フックが「確認」を返す操作など）は実行されず、Claude が結果に書いて終わる。
+    0.2.2 までは全部通っていた。
+  - 自動モードでサンダーボルトの道具に書く（`add_comment`）ことは止められなかった（同じ日の試し）。
+  - 自動モードが使えないとき（プラン・モデル・管理の設定）は、Claude Code が確認ありのモードで始める（公式）。そのときは
+    確認の要る操作が全部拒否される（待ちはしない）。対応モデルは Opus 4.6 以降・Sonnet 4.6 以降・Haiku 5.5・Fable（公式）。
+  - 操作ごとに判定役が動くので、少し時間と利用枠を使う（量は未確認）。
+- 見え方: 見えない窓の会話は、画面の下が `⏵⏵ auto mode on` になる（窓の中身を読み取って確かめた）。会話の記録（jsonl）の
+  `"type":"permission-mode"` の行は `default` と出る（編集許可モード `acceptEdits` でも同じだったので記録の書き方のくせ。
+  全部許可のときだけ `bypassPermissions` と出る）。自動モードかどうかは、起動の引数か、記録に `"type":"auto_mode"` の
+  添付があるかで見る。画面なしは記録に `"permissionMode":"auto"` が出る。
+- 入れ替える PC の前提: Claude Code 2.1.352 で確かめた（`denyInsteadOfPrompting` が入った版は公式の説明では 2.1.319・未確認）。
+  古ければ先に `claude update`。
+- Codex で動かす形（`"runner": "codex"`）は変えていない（下の「Codex で動かす」）。
+
 ## 件数と生きている知らせ（段 2・2026-12-17）
 
 - 取りに行くとき（`/api/machine/claim`）に、今見張っている依頼の件数と上限を `{"running":N,"capacity":K}` で送る
@@ -89,6 +127,7 @@ PC に常駐して 60 秒ごとに Xandurbolte の「Claude への依頼」を�
   成功は `receiver.log` に書かない（書くと次の取り出しが遅れる作りのため）。失敗だけ `Heartbeat failed.` を残す。
   古いサーバー（窓口が無い・404）は失敗に数えない。
 - 設定 `max_parallel`（1〜3 の整数・既定 2）を足した。段 3（下）から、同時に動かす数もこれで絞る。
+  0.3.0 から既定は上限なし（書いたときだけ効く・1 以上の整数）。送る `capacity` は `max_parallel` を 3 で頭打ちにした値、無ければ 3。
 
 確かめたこと（2026-12-17・事務所PC）: 本番にはつながず、手元だけの偽のサーバー（127.0.0.1）・別の設定フォルダ・偽の鍵で、
 組み立てた exe を `--once` で 3 通り動かした。①見張りなし → 取り出しの体が `{"capacity":3,"running":0}` ②見張りが 1 件
@@ -222,7 +261,7 @@ Claude Code を持たず Codex だけを持つ人も、ゴールから依頼を�
 - **Codex の探し方**: Windows は PATH の `codex.exe`、無ければ `codex.cmd`（npm で入れた形）。Mac は PATH の `codex`・`~/.local/bin`・`/opt/homebrew/bin`・`/usr/local/bin`。
 - **ログインの確かめ**: `codex login status`（0 でなければ `codex-not-logged-in`）のあと、短い本物の呼び出し（`codex exec --json --skip-git-repo-check --ephemeral`）を 1 回。`turn.completed` が出れば OK。モデルが使えない文は `codex-model-unavailable`、ログインの文は `codex-not-logged-in`、ほかは注意の 1 行を出して続ける。どれもつなぐ鍵を使う前。
 - **依頼の動かし方**: `codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -C <作業フォルダ> [-m <codex_model>] [-c model_reasoning_effort="<effort>"] [-c mcp_servers.xandurbolte.url=… -c mcp_servers.xandurbolte.bearer_token_env_var="XANDURBOLTE_AI_KEY"] [resume <thread_id>] -`。依頼文は標準入力で渡す（引数に入れない）。出力は 1 行 1 つの JSON で、`thread_id`・最後の `agent_message`・`turn.completed`／`turn.failed`／`error` を読む（`item.type == "error"` は警告なので失敗にしない）。
-- **確認なしで動く理由**: Claude Code の受け取り役も `bypassPermissions` で動かしていて、同じ扱いにするため。Windows では Codex のサンドボックスの中で PowerShell・Python・鍵の暗号化が動かない記録があり、サンドボックスありでは多くの依頼が失敗するため。
+- **確認なしで動く理由**: 決めたとき（0.2.0）は Claude Code の受け取り役も `bypassPermissions` で動かしていて、同じ扱いにしたため。Windows では Codex のサンドボックスの中で PowerShell・Python・鍵の暗号化が動かない記録があり、サンドボックスありでは多くの依頼が失敗するため。Claude Code の側は 0.2.3 で自動モードに変えた（上の「権限のモード」）が、Codex の側は変えていない（変えるかは別に決める）。
 - **モデル**: 依頼のモデル名（haiku・sonnet・opus・fable は Claude の名前）は Codex に渡さず、Codex の設定のモデルで動く。設定のモデルがそのアカウントで使えないときの逃げ道として、config.json に手で `"codex_model": "<名前>"`（英数字と `.` `_` `-` の 64 字まで）を足すと `-m` で渡す（`--setup` は書かない）。
 - **AI の口（xandurbolte）**: Codex に無いときだけ AI の鍵を頼み、設定フォルダの `ai-key.dpapi`（`key.dpapi` と同じ暗号化）に保存する。Codex を動かすときにだけ、`-c` で口の住所と鍵の入れ物の名前を渡し、鍵の値は環境変数 `XANDURBOLTE_AI_KEY` で子にだけ渡す。Codex の設定ファイルは書き換えない（持ち主の設定を壊さない・鍵を平文で置かないため）。`--uninstall --remove-config` で `ai-key.dpapi` も消す。
 - **返事待ちと続き**: 会話の id は Codex の `thread_id`（今の `claude_session_id` の欄にそのまま入る）。続きは `codex exec resume <thread_id>`。
@@ -386,14 +425,47 @@ xandurbolte-receiver-rs.exe --check [--config-dir <フォルダ>]     読むだ�
   -File "%LOCALAPPDATA%\xandurbolte-receiver\xandurbolte-receiver.ps1"` に戻し、アプリの定期タスクの命令も PowerShell 版に戻す。
   設定・鍵・状態のファイルは両方の版で同じ形なので、そのまま続きから動きます（見張り中の依頼も引き継がれます）。
 
-## 同時に動かす数の上限（段 3・2026-12-17）
+## 同時に動かす数（段 3・2026-12-17 → 0.3.0 で上限を外した・2026-12-18）
 
-- 見張っている依頼（`desktop-runs.json` の件数）が `max_parallel` 件（既定 2）に届いている間は取りに行かず、
-  `receiver.log` に `At capacity.` を書く（1 分の周を保つため。書かないと周が 1 秒ごとに回る）。
-  前は見えない窓の形で上限なく取っていた。画面なしの形は前から 1 件ずつ。
-- アカウント全体の上限（3 件）はサーバーが見る（本体の README の「並べて動かす上限」）。
-- 依頼ごとの作業用コピー（git worktree）は作らない。作業場の記録しないフォルダ（データ・出力・中の別リポジトリ）が
-  作業用コピーに入らず、それを使う依頼が壊れるため（本体の README に理由）。
+- 0.3.0 から上限なし（はちみつきさんの決定・ゴール faf31a28-231f-4a28-ab19-f122cf821ae2）。設定に `max_parallel`
+  を書いたときだけ、見張っている依頼（`desktop-runs.json` の件数）がその数に届いている間は取りに行かず、
+  `receiver.log` に `At capacity.` を書く（1 分の周を保つため）。画面なしの形は前から 1 件ずつ。
+- サーバーのアカウント全体の上限（3 件）も外した（本体の README の「並べて動かす」）。
+
+## 依頼ごとの作業用フォルダ（`src/worktree.rs`・0.3.0・2026-12-18）
+
+12-17 は「作業場の記録しないフォルダが作業用コピーに入らない」ため作業用フォルダをやめた。0.3.0 でその手当てを入れて戻した。
+
+- **使う形**: 見えない窓の形（`remote_control`）の依頼だけ。作業フォルダが git のリポジトリの一番上で、枝を取り出しているとき。
+  画面なし・アプリの中・Codex・前からある会話への返事（`--resume` は会話を始めたフォルダで探すため。会話の記録の `cwd` で見る）は、
+  今までどおり作業フォルダ。設定 `"worktrees": false` で切れる。途中で何か失敗したら、作りかけを戻して作業フォルダで動かす。
+- **置き場所と枝**: `<作業フォルダ>\.claude\worktrees\xb-<依頼 ID の先頭 8 字>`・枝 `xb/<同じ 8 字>`。本体の今の枝の最後の記録から作る。
+  `.claude/worktrees` は Claude Code と同じ置き場で、親の作業フォルダを信頼していれば信頼の確認も出ない
+  （Claude Code 本体の文言で確かめた）。本体の git が `.claude/worktrees` を無視していなければ `.git/info/exclude` に 1 行足す
+  （記録されない・この PC だけ）。状態は受付役のフォルダの `worktrees.json`（場所・枝・リンクの一覧・状態だけ。秘密は無い）。
+- **git に入っていないデータ**: `git ls-files --others --ignored --exclude-standard --directory` の物を、フォルダはジャンクション
+  （Mac はシンボリックリンク）、ファイルはハードリンクで本体へつなぐ。`.claude/worktrees` と `*.lock` はつながない。
+  無視されていない新しいファイル（まだ記録していない物）はつながない（つなぐと依頼が記録して、取り込みで本体の物とぶつかる）。
+  依頼文の先頭に「【受け取り役から】」で、場所・本体の新しいファイルは本体を読むこと・リンクの先は本体のデータそのものであること・
+  自分で取り込んだり消したりしないことを書く。
+- **終わったとき**: done → 作業用フォルダの変更を記録（リンクは除く）→ 本体の枝が作ったときと同じで、ほかの取り込みが途中でないことを
+  確かめ → 依頼の変更と本体のまだ記録していない変更が重なるファイルだけ先に本体で記録（`commit --only`）→ `git merge --no-edit`
+  （`index.lock` は 5 秒あけて 6 回まで）。取り込めたら結果の最後に「【取り込み】…」。ぶつかったら `merge --abort` し、結果の**先頭**
+  （知らせ箱の要約に入る所）に「【取り込みでぶつかりました】…」と枝の名前を書いて残す。返事待ち → そのまま残す（文は足さない。
+  最後の行の【返事待ち】を守るため）。失敗 → 記録だけして、本体に無い変更が枝にあればそう書いて残す。
+- **片付け（毎周の見回り）**: 見張りが終わり、その作業用フォルダを `cwd` にした生きている会話が無い（アプリから続きを話せるよう残した窓も
+  含む）ときだけ。あとからの変更（残した窓での続き）も同じ形で記録して取り込む → リンクを外す（ハードリンクは中身が本体と同じか古いときだけ）
+  → リンクが 1 つも残っていないかたどって確かめる → 作り直せる物（node_modules など）以外に git に入らない物が残っていないか、
+  変更が残っていないか確かめる → 鍵を外して `git worktree remove`（`--force` なし）→ 取り込み済みの枝を `branch -d`。
+  どこかで止まったら `left` にして、以後は触らない（`Worktree left in place; check it by hand.`）。ぶつかって残した物は、
+  まとめ役が本体に取り込んだあとで片付ける。
+- **鍵の理由**: 2026-12-18 の試しで、ジャンクションを残したまま `git worktree remove` すると、**ジャンクションの先の本体のデータまで消えた**。
+  鍵（`git worktree lock`）を掛けると `remove` も `remove --force` も断られる。だから受付役は、リンクを外して確かめてからでないと鍵を外さない。
+- `receiver.log` の文: `Worktree ready.`・`Worktree merged.`・`Worktree merge conflict; branch kept.`・`Worktree kept with unmerged work.`・
+  `Worktree cleaned.`・`Worktree left in place; check it by hand.`
+- 試験（`cargo test`）: 試しの git リポジトリで、2 件を同時に作る・リンクの先が読み書きできる・両方取り込む（本体のまだ記録していない
+  変更と重なる場合も）・ぶつかったら本体を触らず枝を残す・片付けのあともリンクの先のデータが残る・鍵の効き目・会話が残っている間は消さない・
+  git に入らない物が残っていたら消さない・返事待ちと返事の続き・前からある会話と git でない作業フォルダ。
 
 ## exe の入れ替え（`swap-rs-exe.ps1`・2026-12-17）
 
@@ -417,6 +489,10 @@ Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ Comma
   → `-KeepId` 以外の依頼が動いていない・最後の行が新しい `No request.` になるまで待つ（既定 240 分まで）→ 本体だけ止める
   → 今の exe を `.old-<名前>-<日時>` に名前を変えて残し、新しい exe を写す → タスクを始める →
   2 回取りに行った（`No request.` か `Request started.`）・`Cycle failed.` などが無いのを確かめる。だめなら元の exe に戻す。
+- `-AfterFinish`（2026-12-18）: 待つとき、最後の行が新しい `Finish sent.` でも「休んでいる」と見る（ほかの依頼が動いていない
+  決まりは同じ）。そのパソコンあての依頼が待ち行列にあると、1 件終わるたびに受付役がすぐ次を取るので `No request.` が出ず、
+  何時間も入れ替えられないため。受付役は結果を送ったあと、最後の行から 60 秒たつまで 1 秒ごとの待ち（`wait()`）にいて、
+  `No request.` のあとと同じ状態（`receiver.rs` の `wait`）。その 60 秒のうちに本体だけ止める。
 - 記録は `swap-<名前>.log`。文字は ASCII だけ（Windows PowerShell 5.1 で読むため）。
 - 2026-12-17 15:28 の 1 回目は、5.1 で「1 件だけのときに件数が空になる」書き方のせいで「本体が無い」と誤って判断し、
   自分で元の exe に戻した（見えない窓 6 つは残った）。`@()` で数えるように直し、15:33 の 2 回目で入れ替えた。

@@ -119,6 +119,12 @@ describe.each(['memory', 'D1 SQL'] as const)('見回り get_request_overview (%s
       { name: '事務所PC', paused: false, online: true, last_seen_minutes: 0, running_count: 1, capacity: 1 },
       { name: '自宅PC', paused: true, online: false, last_seen_minutes: null, running_count: 0, capacity: 1 },
     ]);
+    // 上限を書いていない受け取り役（capacity 3＝3 件以上・上限なし。0.3.0 から）は、何件動かしていても「いっぱい」と言わない（2026-12-18）。
+    await machine('heartbeat', { ids: [busy.id], running: 5, capacity: 3 }, office.secret);
+    const unlimited = await overview();
+    expect(unlimited.attention).toContain('「見回りのゴール」の依頼（事務所PC）が 20 分取られていません');
+    expect(unlimited.attention.join('\n')).not.toContain('いっぱい');
+    await machine('heartbeat', { ids: [busy.id], running: 1, capacity: 1 }, office.secret);
     // パソコンが見に来なくなったら、その理由になる。
     at('2026-12-17T09:00:00.000Z');
     // 動いている依頼の期限（08:40 の知らせから 15 分）も切れるので、知らせ箱に stale が入り、先頭はその知らせになる。

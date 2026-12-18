@@ -1,5 +1,5 @@
 import {
-  anyMachineLabel, freeMachineWindowMinutes, overviewQueuedMinutes, requestEventKindLabels,
+  anyMachineLabel, freeMachineWindowMinutes, overviewQueuedMinutes, requestEventKindLabels, unlimitedCapacity,
   type Machine, type OpenRequest, type RequestEventKind, type RequestEventPage, type RequestOverview,
 } from '../shared/claude-requests';
 import type { Stores } from './stores/types';
@@ -13,12 +13,14 @@ const minutesBetween = (from: string, to: string) => Math.max(0, Math.floor((Dat
 /** 知らせの種類を伝える順（急ぐ物から）。 */
 const kindOrder: RequestEventKind[] = ['waiting', 'check_failed', 'failed', 'stale', 'done'];
 
+/** 上限を書いたパソコンが、その数まで動かしているか。上限なし（capacity が unlimitedCapacity）はいっぱいにならない。 */
+const full = (m: Machine) => m.capacity < unlimitedCapacity && m.running_count >= m.capacity;
 /** 待ちの依頼が取られていない理由（行き先のパソコンの様子から）。分からなければ空。 */
 function queuedReason(request: OpenRequest, machines: Machine[], now: string): string {
   if (request.target === 'any') {
     const usable = machines.filter((m) => m.paused === 0 && m.last_seen_at !== null && minutesBetween(m.last_seen_at, now) <= freeMachineWindowMinutes);
     if (usable.length === 0) return '動いているパソコンがありません';
-    return usable.every((m) => m.running_count >= m.capacity) ? 'どのパソコンも動かせる数がいっぱいです' : '';
+    return usable.every(full) ? 'どのパソコンも動かせる数がいっぱいです' : '';
   }
   const machine = machines.find((m) => m.id === request.machine_id);
   if (!machine) return '';
@@ -26,7 +28,7 @@ function queuedReason(request: OpenRequest, machines: Machine[], now: string): s
   if (machine.last_seen_at === null) return `${machine.name}はまだ一度も見に来ていません`;
   const seen = minutesBetween(machine.last_seen_at, now);
   if (seen > freeMachineWindowMinutes) return `${machine.name}が ${seen} 分見に来ていません（電源・受け取り役を確かめる）`;
-  return machine.running_count >= machine.capacity ? `${machine.name}は動かせる数がいっぱいです` : '';
+  return full(machine) ? `${machine.name}は動かせる数がいっぱいです` : '';
 }
 
 /** 材料（まだ読んでいない知らせ・終わっていない依頼・パソコン）から見回りの結果を作る。読み書きはしない。 */

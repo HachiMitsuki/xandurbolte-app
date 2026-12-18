@@ -12,6 +12,7 @@ mod setup;
 #[cfg(all(test, windows))]
 mod tests;
 mod util;
+mod worktree;
 // The OS layer keeps the name `winapi` on every OS so that the callers (receiver.rs, inapp.rs ...) stay unchanged;
 // only the file behind the name differs (macos.rs has the same functions built on libc, ps, curl and launchd).
 #[cfg(windows)]

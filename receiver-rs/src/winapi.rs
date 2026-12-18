@@ -339,6 +339,75 @@ pub fn open_session(session: &str) -> Result<()> {
         }
     }
 }
+/// Makes `link` (a folder that must not exist yet) a directory junction to the folder `target`, so that whatever
+/// runs in a per-request worktree sees and changes the real folder (data git does not hold). A junction needs no
+/// special rights, unlike a symbolic link. Removed with `remove_link`, never by deleting a tree: some tools follow
+/// a junction when they delete (`git worktree remove` deleted the target's files in a test on 2026-12-18).
+pub fn junction(link: &Path, target: &Path) -> Result<()> {
+    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    let target = std::path::absolute(target).map_err(|_| ())?;
+    let print: Vec<u16> = target.as_os_str().encode_wide().collect();
+    if print.is_empty() || !target.is_dir() {
+        return Err(());
+    }
+    let mut subst: Vec<u16> = r"\??\".encode_utf16().collect();
+    subst.extend(&print);
+    // REPARSE_DATA_BUFFER (MountPointReparseBuffer): the two names, each ending in a NUL.
+    let names = (subst.len() + 1 + print.len() + 1) * 2;
+    let data = 8 + names;
+    if data > 16 * 1024 - 8 {
+        return Err(());
+    }
+    let mut buf: Vec<u8> = Vec::with_capacity(8 + data);
+    buf.extend(IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+    buf.extend((data as u16).to_le_bytes());
+    buf.extend(0u16.to_le_bytes());
+    buf.extend(0u16.to_le_bytes());
+    buf.extend(((subst.len() * 2) as u16).to_le_bytes());
+    buf.extend(((subst.len() * 2 + 2) as u16).to_le_bytes());
+    buf.extend(((print.len() * 2) as u16).to_le_bytes());
+    for unit in subst.iter().chain(&[0]).chain(&print).chain(&[0]) {
+        buf.extend(unit.to_le_bytes());
+    }
+    fs::create_dir(link).map_err(|_| ())?;
+    let set = unsafe {
+        let h = Handle(CreateFileW(
+            wide(link).as_ptr(),
+            GENERIC_WRITE,
+            0,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+            null_mut(),
+        ));
+        let mut returned = 0u32;
+        h.0 != INVALID_HANDLE_VALUE
+            && windows_sys::Win32::System::IO::DeviceIoControl(
+                h.0,
+                FSCTL_SET_REPARSE_POINT,
+                buf.as_ptr().cast(),
+                buf.len() as u32,
+                null_mut(),
+                0,
+                &mut returned,
+                null_mut(),
+            ) != 0
+    };
+    if !set {
+        let _ = fs::remove_dir(link);
+        return Err(());
+    }
+    Ok(())
+}
+/// Removes a junction or a symbolic link to a folder without touching what it points to (RemoveDirectoryW deletes
+/// the link itself). Anything that is not a link is left alone and reported as an error.
+pub fn remove_link(link: &Path) -> Result<()> {
+    if !fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(());
+    }
+    fs::remove_dir(link).or_else(|_| fs::remove_file(link)).map_err(|_| ())
+}
 
 #[cfg(test)]
 mod tests {

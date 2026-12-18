@@ -32,7 +32,8 @@ async function announceFirstVisit(stores: Stores, machine: MachineRecord, timest
 }
 /**
  * 受け取り役が送る件数と上限。running（0〜99 の整数）が無ければ古い受け取り役として null。
- * capacity（1〜3 の整数）が無いか範囲の外なら 1。
+ * capacity（1〜3 の整数）が無いか範囲の外なら 1。3 は「3 件以上・上限なし」（unlimitedCapacity。0.3.0 からの受け取り役は、
+ * 上限を書いていなければ 3 を送り、4 件以上の上限も 3 として送る）。
  */
 export function readLoad(data: unknown): MachineLoad {
   if (!isObject(data) || !Number.isSafeInteger(data.running) || (data.running as number) < 0 || (data.running as number) > 99) return null;

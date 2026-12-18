@@ -602,7 +602,8 @@ fn run_setup(
     p.task_create(&args.task_name, &xml).map_err(|_| ("task-failed", true))?;
     undo.task_created = true;
     // 11. first contact
-    match http::post(&origin, "/api/machine/heartbeat", &machine_key.0, &json!({"ids": [], "running": 0, "capacity": 2})) {
+    // capacity 3 = no limit of its own (a new config has no max_parallel; receiver::capacity).
+    match http::post(&origin, "/api/machine/heartbeat", &machine_key.0, &json!({"ids": [], "running": 0, "capacity": 3})) {
         Ok((200, _)) => {}
         _ => return Err(("first-contact-failed", true)),
     }
@@ -1448,7 +1449,7 @@ mod tests {
         let sent: Value = serde_json::from_str(&seen[0].body).unwrap();
         assert_eq!((sent["name"].as_str(), sent["ai_key"].as_bool()), (Some("試しのPC"), Some(true)));
         let beat: Value = serde_json::from_str(&seen[1].body).unwrap();
-        assert_eq!(beat, json!({"ids": [], "running": 0, "capacity": 2}));
+        assert_eq!(beat, json!({"ids": [], "running": 0, "capacity": 3}));
     }
 
     #[test]

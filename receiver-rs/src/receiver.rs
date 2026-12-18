@@ -3,7 +3,7 @@ use crate::{
     http::{self, Origin},
     inapp, runs, sessions,
     util::*,
-    winapi,
+    winapi, worktree,
 };
 use serde_json::{json, Value};
 use std::{
@@ -58,6 +58,12 @@ impl Log {
                 | "Check passed."
                 | "Check failed; asking for a fix."
                 | "Check failed."
+                | worktree::LOG_READY
+                | worktree::LOG_MERGED
+                | worktree::LOG_CONFLICT
+                | worktree::LOG_KEPT
+                | worktree::LOG_CLEANED
+                | worktree::LOG_LEFT
         ) {
             return;
         }
@@ -72,15 +78,22 @@ impl Log {
         })();
     }
 }
-/// How many requests this PC runs at once (config `max_parallel`, 1 to 3, default 2). Sent to the server with
-/// every claim and heartbeat so another PC can tell whether this one is free.
-pub fn capacity(config: &Record) -> u64 {
-    config.get("max_parallel").and_then(Value::as_u64).filter(|n| (1..=3).contains(n)).unwrap_or(2)
+/// How many requests this PC runs at once. No limit since 2026-12-18 (はちみつき decided that usage and the load of
+/// the PC do not matter; stage 3 of 2026-12-17 had 2 by default): each request in a hidden console runs in its own
+/// worktree (worktree.rs), so requests of the same repository no longer change the same files. A PC whose requests
+/// share something there is only one of (a browser, the GPU, the screen) can still set `max_parallel` (1 or more).
+pub fn limit(config: &Record) -> Option<u64> {
+    config.get("max_parallel").and_then(Value::as_u64).filter(|n| *n >= 1)
 }
-/// True when this PC already watches as many requests as it may run at once; it then does not claim another.
-/// (Stage 3: before this, a PC in the hidden-console mode claimed without limit; three ran at once on 2026-12-14.)
-pub fn at_capacity(running: usize, capacity: u64) -> bool {
-    running as u64 >= capacity
+/// The capacity sent to the server with every claim and heartbeat. The server takes 1 to 3 and tells "full" only
+/// below 3, so a PC without a limit sends 3 (= 3 or more) and a limit above 3 is sent as 3 too.
+pub fn capacity(config: &Record) -> u64 {
+    limit(config).map_or(3, |n| n.min(3))
+}
+/// True when this PC already watches as many requests as its `max_parallel`; it then does not claim another.
+/// Without a limit it never is.
+pub fn at_capacity(running: usize, limit: Option<u64>) -> bool {
+    limit.is_some_and(|n| running as u64 >= n)
 }
 /// The claim body: how many requests this PC is running now and its capacity. The server yields a request
 /// meant for any PC to a free PC when this one is already running something.
@@ -147,7 +160,7 @@ impl Receiver {
         if codex::is_codex(&self.config) {
             codex::invoke(&self.config, &self.dir, request, &self.key.0)
         } else {
-            claude::invoke(&self.config, request, &self.key.0)
+            claude::invoke(&self.config, &self.dir, request, &self.key.0)
         }
     }
     /// Runs `work` while a side thread keeps the heartbeat for `ids` going every `beat_every` (60 seconds). Used
@@ -182,7 +195,9 @@ impl Receiver {
     fn after_check(&mut self, run: &Record, payload: Value, ids: &[String]) -> Outcome {
         let command = s(run, "check").to_owned();
         let attempt = l(run, "check_attempts").clamp(0, 8) + 1;
-        let result = self.beat_while(ids, || check::run(&self.config, &command, &self.key.0));
+        // The check runs where the run worked: its worktree (before the merge) or the working folder.
+        let config = self.config_for(run);
+        let result = self.beat_while(ids, || check::run(&config, &command, &self.key.0));
         if result.passed {
             self.log.write("Check passed.");
             return Outcome::Finish(with_check(&payload, true, &result.tail, attempt, ""));
@@ -211,6 +226,24 @@ impl Receiver {
     }
     fn app(&self) -> PathBuf {
         self.path("in-app")
+    }
+    /// The configuration with the folder a run works in (its worktree, or the working folder) as working_directory.
+    fn config_for(&self, run: &Record) -> Record {
+        let mut config = self.config.clone();
+        put(&mut config, "working_directory", worktree::cwd_of(run, &self.config));
+        config
+    }
+    /// A finished run of a request that ran in its worktree: commit and merge into the working folder (worktree.rs).
+    /// The result gets a note when it was merged, and the note first when it was not (for the coordinator).
+    fn settle(&mut self, run: &Record, payload: Value) -> Value {
+        if !yes(run, "worktree") {
+            return payload;
+        }
+        let (payload, log) = worktree::finish(&self.dir, &self.config, s(run, "id"), &payload, s(run, "goal_title"));
+        if let Some(log) = log {
+            self.log.write(log);
+        }
+        payload
     }
     pub fn read_runs(&mut self) -> Result<Vec<Record>> {
         let (runs, bad) = runs::read(&self.path("desktop-runs.json"))?;
@@ -337,6 +370,17 @@ impl Receiver {
         if !resume.is_empty() {
             let _ = self.close_kept(resume);
         }
+        // Each request runs in its own worktree (worktree.rs), so requests of the same repository run side by side;
+        // without one (switched off, not a git repository, a reply to an older conversation) in the working folder.
+        let place = worktree::prepare(&self.dir, &self.home, &self.config, request);
+        let cwd = place.as_ref().map_or_else(|| s(&self.config, "working_directory").to_owned(), |p| s(&p.entry, "path").to_owned());
+        let mut told = request.clone();
+        if let Some(ready) = place.as_ref().filter(|p| p.fresh) {
+            put(&mut told, "prompt", format!("{}{}", worktree::prompt_note(&ready.entry), s(request, "prompt")));
+        }
+        if place.is_some() {
+            self.log.write(worktree::LOG_READY);
+        }
         let mut job_path = None;
         let mut launcher = None;
         let result = (|| -> Result<Record> {
@@ -348,9 +392,10 @@ impl Receiver {
                 .iter()
                 .map(|e| e.get("pid").map(scalar_string).unwrap_or_default())
                 .collect();
+            let settings = claude::settings_file(&self.dir)?;
             let path = self.path(&format!("remote-job-{}.dpapi", winapi::unique()?));
             job_path = Some(path.clone());
-            winapi::write_protected(&path,&json!({"claude":claude_path,"cwd":s(&self.config,"working_directory"),"args":claude::args(request,true)}).to_string())?;
+            winapi::write_protected(&path,&json!({"claude":claude_path,"cwd":cwd,"args":claude::args(&told,true,&settings)}).to_string())?;
             let now = now_ms();
             let exe = std::env::current_exe().map_err(|_| ())?;
             let pid = winapi::hidden_console(
@@ -361,12 +406,16 @@ impl Receiver {
                     "--remote-job".into(),
                     path.to_string_lossy().into_owned(),
                 ],
-                Path::new(s(&self.config, "working_directory")),
+                Path::new(&cwd),
             )?;
             launcher = Some(pid);
             let mut run = runs::base(request, "remote", now, known);
             put(&mut run, "launcher_pid", pid);
             put(&mut run, "launcher_start", winapi::process_stamp(pid).unwrap_or_default());
+            // Where the run works (its conversation is told apart by this folder) and whether it is a worktree.
+            put(&mut run, "cwd", cwd.as_str());
+            put(&mut run, "worktree", place.is_some());
+            put(&mut run, "goal_title", title(request));
             // Stage 4: what a fix of a failed check needs to resume the same conversation the same way.
             let command = request.get("check_command").and_then(Value::as_str).unwrap_or("").trim();
             if !command.is_empty() {
@@ -395,20 +444,18 @@ impl Receiver {
                 if let Some(path) = job_path {
                     let _ = fs::remove_file(path);
                 }
+                // The headless fallback runs in the working folder: the unused worktree is removed later.
+                if place.is_some() {
+                    worktree::abandon(&self.dir, s(request, "id"));
+                }
                 self.log.write("Remote run unavailable; running headless.");
                 None
             }
         }
     }
     fn update_desktop(&self, run: &mut Record, entries: &[Record], taken: &[String]) -> Result<Option<Value>> {
-        let poll = runs::update(
-            run,
-            entries,
-            taken,
-            s(&self.config, "working_directory"),
-            runs::busy_limit(&self.config),
-            now_ms(),
-        );
+        let cwd = worktree::cwd_of(run, &self.config);
+        let poll = runs::update(run, entries, taken, &cwd, runs::busy_limit(&self.config), now_ms());
         runs::resolve(poll, run, &self.home, &self.key.0)
     }
     fn update_remote(&self, run: &mut Record, entries: &[Record], taken: &[String]) -> Result<Option<Value>> {
@@ -418,7 +465,8 @@ impl Receiver {
             let alive = runs::launcher_alive(run);
             if alive {
                 let tree = winapi::process_tree(l(run, "launcher_pid") as u32);
-                let found = runs::candidates(run, entries, s(&self.config, "working_directory"))
+                let cwd = worktree::cwd_of(run, &self.config);
+                let found = runs::candidates(run, entries, &cwd)
                     .into_iter()
                     .find(|e| tree.contains(&(l(e, "pid") as u32)));
                 if let Some(entry) = found {
@@ -669,6 +717,8 @@ impl Receiver {
                     index += 1;
                 }
                 Outcome::Finish(payload) => {
+                    // A run in its own worktree is committed and merged into the working folder first (worktree.rs).
+                    let payload = self.settle(run, payload);
                     self.save_outbox(s(run, "id"), &payload)?;
                     self.log.write("Desktop run finished.");
                     all.remove(index);
@@ -719,8 +769,12 @@ impl Receiver {
         let watched: Vec<String> = running.iter().map(|r| s(r, "id").to_owned()).collect();
         drop(running);
         let _ = self.update_kept();
+        // Worktrees nothing runs in any more are merged (what changed later) and removed (worktree.rs).
+        for log in worktree::sweep(&self.dir, &self.home, &self.config, &watched) {
+            self.log.write(log);
+        }
         // The log line keeps the one-minute rhythm of wait() (it waits 60 s after the last log line).
-        if at_capacity(count, capacity(&self.config)) {
+        if at_capacity(count, limit(&self.config)) {
             self.log.write("At capacity.");
             return true;
         }

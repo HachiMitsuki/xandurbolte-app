@@ -3,12 +3,41 @@ use serde_json::Value;
 #[cfg(windows)]
 use std::env;
 use std::{
+    fs,
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
+
+/// Every run is started in auto mode (`--permission-mode auto`, 2026-12-18; bypassPermissions before): a classifier
+/// checks each action instead of letting everything through. These settings go with it (`--settings`), so that
+/// nobody is ever waited for: an action that would show a permission prompt is denied instead, Claude is told that
+/// nobody can approve it, and the run goes on to its answer. Without them a hidden console (remote run) showed the
+/// prompt and waited for good (seen 2026-12-18 with Claude Code 2.1.352: after three blocks in a row auto mode falls
+/// back to prompting, and the session stayed "waiting" for 200 s until it was stopped). A headless run (-p) did not
+/// wait even without them; the same file is passed there too so that both kinds behave the same.
+/// The setting is read only from user, managed and `--settings` files (not from a project's .claude folder).
+pub const SETTINGS: &str = "{\"permissions\":{\"denyInsteadOfPrompting\":true}}";
+pub const SETTINGS_FILE: &str = "claude-settings.json";
+
+/// The `--settings` file in the receiver's folder: written when it is missing or holds anything else, then reused.
+/// A file rather than the JSON text itself, so that no quoting (Windows command line, pwsh -File, claude.ps1) can
+/// change it on the way.
+pub fn settings_file(dir: &Path) -> Result<PathBuf> {
+    let path = dir.join(SETTINGS_FILE);
+    if fs::read_to_string(&path).ok().as_deref() != Some(SETTINGS) {
+        // Written beside and renamed over, so a run starting at the same moment never reads a half-written file.
+        let tmp = dir.join(format!("{SETTINGS_FILE}.{}.tmp", std::process::id()));
+        let written = fs::write(&tmp, SETTINGS).and_then(|_| fs::rename(&tmp, &path));
+        if written.is_err() {
+            let _ = fs::remove_file(&tmp);
+            return Err(());
+        }
+    }
+    Ok(path)
+}
 
 /// PowerShell 7 is only used on Windows (to run claude.ps1 and the check commands); macOS never needs it.
 #[cfg(target_os = "macos")]
@@ -55,10 +84,16 @@ pub fn command(config: &Record, path: &str, interactive: bool) -> Result<Command
         _ => Err(()),
     }
 }
-pub fn args(request: &Record, remote: bool) -> Vec<String> {
+/// `settings` is the path from `settings_file`.
+pub fn args(request: &Record, remote: bool, settings: &Path) -> Vec<String> {
     let mut args: Vec<String> =
         if remote { vec![] } else { vec!["-p".into(), "--output-format".into(), "json".into()] };
-    args.extend(["--permission-mode".into(), "bypassPermissions".into()]);
+    args.extend([
+        "--permission-mode".into(),
+        "auto".into(),
+        "--settings".into(),
+        settings.to_string_lossy().into_owned(),
+    ]);
     if cli_model(s(request, "model")) {
         args.extend(["--model".into(), s(request, "model").into()]);
     }
@@ -161,12 +196,13 @@ pub fn parse_output(raw: &str, exit_ok: bool, request: &Record, key: &str) -> Re
         error,
     ))
 }
-pub fn invoke(config: &Record, request: &Record, key: &str) -> Value {
+pub fn invoke(config: &Record, dir: &Path, request: &Record, key: &str) -> Value {
     let fallback = || failed(s(request, "claude_session_id"), "Claude could not run or returned invalid JSON.");
     let run = || -> Result<Value> {
+        let settings = settings_file(dir)?;
         let mut cmd = command(config, s(config, "claude_path"), false)?;
         no_window(&mut cmd);
-        cmd.args(args(request, false))
+        cmd.args(args(request, false, &settings))
             .current_dir(s(config, "working_directory"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

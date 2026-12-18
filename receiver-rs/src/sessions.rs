@@ -137,6 +137,32 @@ pub fn read_reply(home: &Path, session: &str, since: i64) -> Result<Option<Strin
     }
     Ok(reply)
 }
+/// The folder a conversation was started in, read from its transcript (each line carries `cwd`). A reply resumes the
+/// conversation (`--resume`), which Claude Code looks up by the folder it runs in, so a reply must run there again:
+/// the per-request worktree for a request that ran in one, the working folder for one that ran before worktrees.
+/// None when the transcript is not on this PC or names no folder.
+pub fn session_cwd(home: &Path, session: &str) -> Option<String> {
+    if !uuid(session) {
+        return None;
+    }
+    let path = files(&home.join("projects"))
+        .ok()?
+        .into_iter()
+        .filter(|f| f.is_dir())
+        .map(|f| f.join(format!("{session}.jsonl")))
+        .find(|p| p.is_file())?;
+    let reader = BufReader::new(fs::File::open(path).ok()?);
+    for line in reader.split(b'\n').take(400) {
+        let line = line.ok()?;
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if let Some(cwd) = v["cwd"].as_str().filter(|c| !c.is_empty()) {
+            return Some(cwd.to_owned());
+        }
+    }
+    None
+}
 /// The Claude desktop app is only supported on Windows; on macOS there is no app store to look in.
 #[cfg(target_os = "macos")]
 pub fn app_stores() -> Vec<PathBuf> {

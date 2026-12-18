@@ -94,7 +94,7 @@ export const mcpTools = [
   tool('add_comment', 'ゴールに鍵の名前を付けてコメントを書く。グループのゴールは見るだけの人も書ける。', { goal_id: goalId, text: string('コメント（前後の空白を除いて1〜4000文字）', 1, 4000) }, ['goal_id', 'text']),
   tool('add_today_todo', 'ゴールを自分の今日のToDoの最後に入れる。グループのゴールもメンバーなら入れられる。登録済みなら並びを変えない。', { goal_id: goalId }, ['goal_id']),
   tool('remove_today_todo', '自分の今日のToDoから外す。ゴールは残る。', { goal_id: goalId }, ['goal_id']),
-  tool('list_machines', 'パソコンの名前・止めているか・最後に見に来た時刻・今動かしている件数（running_count）・同時に動かす上限（capacity）を読む。件数と上限は新しい受け取り役が送る値（古い受け取り役は 0 と 1 のまま）。', {}),
+  tool('list_machines', 'パソコンの名前・止めているか・最後に見に来た時刻・今動かしている件数（running_count）・同時に動かす上限（capacity）を読む。件数と上限は新しい受け取り役が送る値（古い受け取り役は 0 と 1 のまま）。capacity の 3 は「3 件以上・上限なし」（受け取り役 0.3.0 から、上限を書いていないパソコンは 3）。', {}),
   tool('register_machine', 'パソコンを足す。鍵は 1 回だけ返る。会話・記録・コメントに書かない。', {
     name: string('パソコンの名前（前後の空白を除いて1〜64文字）', 1, 64),
   }, ['name']),

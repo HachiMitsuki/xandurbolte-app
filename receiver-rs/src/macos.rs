@@ -255,6 +255,22 @@ pub fn open_session(session: &str) -> Result<()> {
         Err(())
     }
 }
+/// macOS has no junctions: a symbolic link to the folder does the same job for a per-request worktree (git treats
+/// it as a link and never deletes through it, but it is still removed with `remove_link` first, as on Windows).
+pub fn junction(link: &Path, target: &Path) -> Result<()> {
+    let target = std::path::absolute(target).map_err(|_| ())?;
+    if !target.is_dir() {
+        return Err(());
+    }
+    std::os::unix::fs::symlink(&target, link).map_err(|_| ())
+}
+/// Removes a symbolic link without touching what it points to. Anything that is not a link is left alone.
+pub fn remove_link(link: &Path) -> Result<()> {
+    if !fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(());
+    }
+    fs::remove_file(link).map_err(|_| ())
+}
 
 #[cfg(test)]
 mod tests {

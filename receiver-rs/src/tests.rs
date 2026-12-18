@@ -512,9 +512,25 @@ fn cli_dispatch_validation_and_command_arguments() {
     assert!(matches!(parse(&["--check", "--once"]), Err(false)));
     let mut req = request();
     put(&mut req, "prompt", "text \"quoted\" \\ $value");
-    let args = claude::args(&req, false);
-    assert_eq!(&args[..5], ["-p", "--output-format", "json", "--permission-mode", "bypassPermissions"]);
+    let settings = Path::new("C:\\Users\\a b\\AppData\\Local\\xandurbolte-receiver\\claude-settings.json");
+    let args = claude::args(&req, false, settings);
+    assert_eq!(&args[..5], ["-p", "--output-format", "json", "--permission-mode", "auto"]);
     assert_eq!(args.last().unwrap(), s(&req, "prompt"));
+    // Auto mode, never bypass, and the deny-instead-of-prompting settings file, for headless and remote runs alike
+    // (replies with --resume included), before the "--" that ends the options.
+    for remote in [false, true] {
+        let args = claude::args(&req, remote, settings);
+        let end = args.iter().position(|a| a == "--").unwrap();
+        let mode = args.iter().position(|a| a == "--permission-mode").unwrap();
+        assert_eq!(args[mode + 1], "auto");
+        let at = args.iter().position(|a| a == "--settings").unwrap();
+        assert_eq!(args[at + 1], settings.to_string_lossy());
+        assert!(mode < end && at < end);
+        assert!(!args[..end]
+            .iter()
+            .any(|a| a == "bypassPermissions" || a == "--dangerously-skip-permissions" || a == "--allow-dangerously-skip-permissions"));
+        assert!(args.contains(&"--resume".into()));
+    }
     assert!(args.contains(&"--resume".into()));
     // No effort in the request (or a request made before the field): no --effort, as before.
     assert!(!args.contains(&"--effort".into()));
@@ -524,7 +540,7 @@ fn cli_dispatch_validation_and_command_arguments() {
     put(&mut req, "model", "haiku");
     put(&mut req, "effort", "xhigh");
     for remote in [false, true] {
-        let args = claude::args(&req, remote);
+        let args = claude::args(&req, remote, settings);
         let end = args.iter().position(|a| a == "--").unwrap();
         assert_eq!(pair(&args, "--model").as_deref(), Some("haiku"));
         assert_eq!(pair(&args, "--effort").as_deref(), Some("xhigh"));
@@ -534,12 +550,34 @@ fn cli_dispatch_validation_and_command_arguments() {
     // Unknown values are left out rather than passed on, so Claude Code keeps its default.
     put(&mut req, "model", "gpt");
     put(&mut req, "effort", "max");
-    let args = claude::args(&req, false);
+    let args = claude::args(&req, false, settings);
     assert!(!args.contains(&"--model".into()) && !args.contains(&"--effort".into()));
     req.insert("effort".into(), Value::Null);
-    assert!(!claude::args(&req, false).contains(&"--effort".into()));
+    assert!(!claude::args(&req, false, settings).contains(&"--effort".into()));
     assert_eq!(winapi::quote("a b\\"), "\"a b\\\\\"");
     assert_eq!(winapi::quote("a\"b"), "\"a\\\"b\"");
+}
+#[test]
+fn settings_file_holds_deny_instead_of_prompting() {
+    let tmp = Temp::new();
+    // Written when missing; the content is the JSON Claude Code reads with --settings.
+    let path = claude::settings_file(&tmp.path).unwrap();
+    assert_eq!(path, tmp.join(claude::SETTINGS_FILE));
+    let v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(v, json!({"permissions": {"denyInsteadOfPrompting": true}}));
+    // Anything else in the file (an edit by hand, an older content) is put back; the same content is left alone.
+    fs::write(&path, "{\"permissions\":{\"denyInsteadOfPrompting\":false}}").unwrap();
+    claude::settings_file(&tmp.path).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), claude::SETTINGS);
+    let before = fs::metadata(&path).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    claude::settings_file(&tmp.path).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), before);
+    // No temporary file is left beside it.
+    let names: Vec<String> = fs::read_dir(&tmp.path).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, [claude::SETTINGS_FILE]);
+    // A folder that cannot hold the file is an error, never a run without the settings.
+    assert!(claude::settings_file(&tmp.join("missing-folder")).is_err());
 }
 #[test]
 fn check_is_read_only_and_only_emits_check_lines() {
@@ -771,29 +809,37 @@ fn check_run_falls_back_to_windows_powershell_without_pwsh() {
     let missing = run(&config, "Test-Path no-such-file.txt", "");
     assert!(!missing.passed && missing.tail.contains("Test-Path: False"), "{}", missing.tail);
 }
+/// 2026-12-18 (goal faf31a28): no limit unless config.json sets max_parallel (stage 3 had 2 by default).
 #[test]
-fn at_capacity_stops_claiming_at_max_parallel() {
-    use crate::receiver::{at_capacity, capacity};
-    let default = capacity(&rec(json!({})));
-    assert!(!at_capacity(0, default));
-    assert!(!at_capacity(1, default));
-    assert!(at_capacity(2, default));
-    assert!(at_capacity(5, default));
-    let one = capacity(&rec(json!({"max_parallel": 1})));
+fn no_limit_by_default_and_max_parallel_still_limits_when_set() {
+    use crate::receiver::{at_capacity, limit};
+    let default = limit(&rec(json!({})));
+    assert_eq!(default, None);
+    for running in [0, 1, 2, 3, 10, 99] {
+        assert!(!at_capacity(running, default));
+    }
+    let one = limit(&rec(json!({"max_parallel": 1})));
     assert!(!at_capacity(0, one));
     assert!(at_capacity(1, one));
-    let three = capacity(&rec(json!({"max_parallel": 3})));
-    assert!(!at_capacity(2, three));
-    assert!(at_capacity(3, three));
+    let five = limit(&rec(json!({"max_parallel": 5})));
+    assert!(!at_capacity(4, five));
+    assert!(at_capacity(5, five));
+    // Not a whole number from 1: no limit (as if not written).
+    for bad in [json!(0), json!(-1), json!(2.5), json!("3"), Value::Null] {
+        assert_eq!(limit(&rec(json!({ "max_parallel": bad }))), None);
+    }
 }
 #[test]
 fn claim_and_heartbeat_bodies_carry_load_and_only_request_ids() {
     use crate::receiver::{capacity, claim_body, heartbeat_body};
-    assert_eq!(capacity(&rec(json!({}))), 2);
+    // The server takes 1 to 3; 3 is "3 or more", which a PC without a limit sends.
+    assert_eq!(capacity(&rec(json!({}))), 3);
     assert_eq!(capacity(&rec(json!({"max_parallel": 1}))), 1);
+    assert_eq!(capacity(&rec(json!({"max_parallel": 2}))), 2);
     assert_eq!(capacity(&rec(json!({"max_parallel": 3}))), 3);
-    for bad in [json!(0), json!(4), json!(-1), json!(2.5), json!("3"), Value::Null] {
-        assert_eq!(capacity(&rec(json!({ "max_parallel": bad }))), 2);
+    assert_eq!(capacity(&rec(json!({"max_parallel": 8}))), 3);
+    for bad in [json!(0), json!(-1), json!(2.5), json!("3"), Value::Null] {
+        assert_eq!(capacity(&rec(json!({ "max_parallel": bad }))), 3);
     }
     assert_eq!(claim_body(0, 2), json!({"running": 0, "capacity": 2}));
     assert_eq!(claim_body(150, 1), json!({"running": 99, "capacity": 1}));

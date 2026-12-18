@@ -1,4 +1,4 @@
-import { accountRunningCap, anyMachineLabel, freeMachineWindowMinutes, legacyRunningMinutes, overviewRequestsMax, requestLeaseMinutes, type ClaudeRequest, type RequestEvent } from '../../shared/claude-requests';
+import { anyMachineLabel, freeMachineWindowMinutes, overviewRequestsMax, requestLeaseMinutes, type ClaudeRequest, type RequestEvent } from '../../shared/claude-requests';
 import type { GoalComment } from '../../shared/goals';
 import type { MachineConnectCodeRecord, MachineRecord, Stores } from './types';
 import { memoryGoalAccessible, type MemoryGoalState } from './goals-memory';
@@ -136,10 +136,6 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
       },
       async claim(machine, now, load = null) {
         if (!available(machine.user_id, machine.id)) return null;
-        const legacySince = addMinutes(now, -legacyRunningMinutes);
-        const running = [...requests.values()].filter((r) => r.user_id === machine.user_id && r.status === 'running'
-          && (r.lease_until !== null ? r.lease_until > now : r.started_at !== null && r.started_at > legacySince)).length;
-        if (running >= accountRunningCap) return null;
         const freeSince = addMinutes(now, -freeMachineWindowMinutes);
         const otherFree = [...machines.values()].some((o) => o.user_id === machine.user_id && o.id !== machine.id && o.paused === 0
           && o.revoked_at === null && o.running_count === 0 && o.last_seen_at !== null && o.last_seen_at > freeSince);
