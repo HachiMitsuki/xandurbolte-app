@@ -446,9 +446,11 @@ fn commit(config: &Record, entry: &Record, title: &str) -> Result<bool> {
     // Only links git does not leave out are named (git add fails when a path it ignores is named, even to exclude it).
     let links = links_of(entry);
     let mut args: Vec<String> = ["add", "-A", "--", "."].map(String::from).to_vec();
+    // Named without a trailing slash: git refuses `name/` when the link is a symbolic link (macOS: "beyond a symbolic
+    // link", 128). Without it git looks at the disk for a folder-only pattern (`data/`): a junction counts as a folder
+    // (ignored, as before), a symbolic link does not (not ignored: then left out by name below).
     for link in &links {
-        let name = if link.dir { format!("{}/", link.rel) } else { link.rel.clone() };
-        match git(config, path, &["check-ignore", "-q", "--", &name])?.code {
+        match git(config, path, &["check-ignore", "-q", "--", &link.rel])?.code {
             Some(0) => {}
             Some(1) => args.push(format!(":(exclude,literal){}", link.rel)),
             _ => return Err(()),
@@ -1071,6 +1073,35 @@ mod tests {
         assert!(!pa.exists() && f.main.join("データ/月次/通帳.csv").is_file());
         winapi::remove_link(&link).unwrap();
         assert!(f.main.join("README.md").is_file());
+    }
+
+    /// macOS links a folder by a symbolic link (`winapi::junction` there), and git answers `name/` beyond a symbolic
+    /// link with an error (128), so the 0.3.1 Mac build could not commit any run (the test step failed). Windows makes
+    /// the same with a folder symbolic link (needs Developer Mode or an administrator; skipped when it cannot be made).
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_linked_by_a_symbolic_link_is_committed_around_and_merged() {
+        if !have_git() {
+            return;
+        }
+        let f = fixture("symlink");
+        let a = prepare(&f.dir, &f.home, &f.config, &request(A)).expect("worktree");
+        let pa = PathBuf::from(s(&a.entry, "path"));
+        let link = pa.join("データ");
+        winapi::remove_link(&link).unwrap();
+        if std::os::windows::fs::symlink_dir(f.main.join("データ"), &link).is_err() {
+            return;
+        }
+        fs::write(pa.join("a.txt"), "from A\n").unwrap();
+        fs::write(pa.join("データ/月次/A の集計.csv"), "A\n").unwrap();
+        let (ra, log) = finish(&f.dir, &f.config, A, &done("A の結果"), "試し A");
+        assert_eq!(log, Some(LOG_MERGED), "{}", ra["result"]);
+        assert!(f.main.join("a.txt").is_file());
+        assert_eq!(fs::read_to_string(f.main.join("データ/月次/A の集計.csv")).unwrap(), "A\n");
+        // The link itself is never recorded, in the branch or in the working folder.
+        assert_eq!(sh(&f.main, &["ls-tree", "-r", "--name-only", "xb/aaaaaaaa", "--", "データ"]), "");
+        assert_eq!(sh(&f.main, &["ls-files", "--", "データ"]), "");
+        assert_eq!(sh(&f.main, &["status", "--porcelain"]), "");
     }
 
     #[test]
