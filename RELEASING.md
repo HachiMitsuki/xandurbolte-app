@@ -179,6 +179,8 @@ wrangler と同じ `d1_migrations` にファイル名で記録するため、手
 
 **3 つともログインなしで落とせる。** 中身はつなぎ先も鍵も入っていない殻で、指示文を受け取った AI がログインのクッキー無しで `curl` するため。
 
+**Windows 用は C ランタイムを中に取り込んで組み立てる**（`-Ctarget-feature=+crt-static`）。まっさらな Windows には Visual C++ のランタイム（`VCRUNTIME140.dll`）が無く、0.2.0 までは「VCRUNTIME140.dll が見つからない」で動かなかった（2026-12-18 に Windows サンドボックスで確かめた）。`receiver-rs/.cargo/config.toml` に書いてあるが、台本は環境変数で組み立ての指定を渡すので（そのときは config.toml が読まれない）、`scripts/release-receiver.ps1` と `desktop/scripts/release-desktop.ps1` も自分で同じ指定を足し、できた物が `vcruntime140.dll`・`msvcp140.dll` を頼っていたら何もコピーせずに止まる。
+
 ### 出し方
 
 1. Windows 用: `pwsh -File scripts/release-receiver.ps1`。組み立て（この PC の名前を中に入れない設定）・私的な文字列の検索・`public/downloads/` への配置・`receiver.json` の更新までを行う。`-DryRun` を付けると、組み立てと検査だけで何も写さない。

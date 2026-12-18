@@ -1,5 +1,6 @@
 //! Stage 4: the completion check command of a request. After Claude's conversation ends with a result, the
-//! receiver runs the command in the working directory with the shell (PowerShell 7 on Windows, /bin/sh on macOS;
+//! receiver runs the command in the working directory with the shell (PowerShell 7 on Windows, or Windows
+//! PowerShell 5.1 when PowerShell 7 is not installed; /bin/sh on macOS;
 //! 10 minutes at most). Exit code 0
 //! passes. A failure asks the same conversation for one fix; a second failure fails the request.
 //!
@@ -143,17 +144,26 @@ fn not_run(why: &str) -> Outcome {
     Outcome { passed: false, code: -1, tail: why.into() }
 }
 #[cfg(windows)]
-const SHELL_MISSING: &str = "PowerShell 7（pwsh）が見つからないので、確かめを動かせませんでした。";
+const SHELL_MISSING: &str = "PowerShell（PowerShell 7 も Windows PowerShell も）が見つからないので、確かめを動かせませんでした。";
 #[cfg(windows)]
-const SHELL_FAILED: &str = "確かめを動かせませんでした（PowerShell 7 を起動できない）。";
+const SHELL_FAILED: &str = "確かめを動かせませんでした（PowerShell を起動できない）。";
 #[cfg(target_os = "macos")]
 const SHELL_MISSING: &str = "シェル（/bin/sh）が見つからないので、確かめを動かせませんでした。";
 #[cfg(target_os = "macos")]
 const SHELL_FAILED: &str = "確かめを動かせませんでした（シェルを起動できない）。";
-/// The program that runs the command. Windows: PowerShell 7 with a wrapping script.
+/// Windows PowerShell 5.1, which every Windows 10 and 11 has. Used when PowerShell 7 is not installed
+/// (a clean Windows has no pwsh: seen in Windows Sandbox on 2026-12-18). The wrapping script works in both.
+#[cfg(windows)]
+pub fn windows_powershell() -> Option<std::path::PathBuf> {
+    let root = std::env::var_os("SystemRoot")?;
+    let path = std::path::PathBuf::from(root).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    path.is_file().then_some(path)
+}
+/// The program that runs the command. Windows: PowerShell 7 with a wrapping script, or Windows PowerShell 5.1
+/// when PowerShell 7 is not there.
 #[cfg(windows)]
 fn shell(config: &Record, command: &str) -> Option<Command> {
-    let mut cmd = Command::new(crate::claude::pwsh(config)?);
+    let mut cmd = Command::new(crate::claude::pwsh(config).or_else(windows_powershell)?);
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script(command)]);
     Some(cmd)
 }

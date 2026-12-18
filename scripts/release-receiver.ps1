@@ -56,7 +56,9 @@ try {
         "--remap-path-prefix=$repositoryRoot=/xandurbolte",
         "--remap-path-prefix=$(Join-Path $HOME '.cargo')=/cargo",
         "--remap-path-prefix=$(Join-Path $HOME '.rustup')=/rustup",
-        '-Clink-arg=/PDBALTPATH:%_PDB%'
+        '-Clink-arg=/PDBALTPATH:%_PDB%',
+        # Put the C runtime inside the program. A clean Windows has no VCRUNTIME140.dll (seen in Windows Sandbox).
+        '-Ctarget-feature=+crt-static'
     )
     $env:CARGO_ENCODED_RUSTFLAGS = ($flags -join [string][char]0x1f)
     Push-Location -LiteralPath $receiverDirectory
@@ -91,6 +93,13 @@ foreach ($needle in $needles) {
 if ($found.Count -gt 0) {
     $found | Select-Object -Unique | ForEach-Object { Write-Output "FOUND: $_" }
     Stop-WithError 'The program contains this PC''s folder or user names. Nothing was copied.'
+}
+# 2b. The program must not need the Visual C++ runtime DLLs (a clean Windows does not have them).
+$runtimeText = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($builtProgram)).ToLowerInvariant()
+foreach ($dll in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')) {
+    if ($runtimeText.IndexOf($dll, [System.StringComparison]::Ordinal) -ge 0) {
+        Stop-WithError "$binaryName.exe needs $dll, which a clean Windows does not have. Build with -Ctarget-feature=+crt-static. Nothing was copied."
+    }
 }
 $windowsSha = Get-FileSha256Lower $builtProgram
 

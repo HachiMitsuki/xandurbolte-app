@@ -95,13 +95,17 @@ try {
 
     # Build the receiver (receiver-rs) first and copy it where Tauri bundles it (externalBin).
     # The desktop app runs it with --setup for the "receive on this PC" button. Same path remap as the app.
+    # The receiver also puts the C runtime inside itself (a clean Windows has no VCRUNTIME140.dll).
+    # Only for the receiver: the app itself already links it statically through tauri-build.
     $receiverDirectory = Join-Path $repositoryRoot 'receiver-rs'
+    $env:CARGO_ENCODED_RUSTFLAGS = (($flags + '-Ctarget-feature=+crt-static') -join [string][char]0x1f)
     Push-Location -LiteralPath $receiverDirectory
     try {
         & cargo build --release --locked
         $receiverExitCode = $LASTEXITCODE
     } finally {
         Pop-Location
+        $env:CARGO_ENCODED_RUSTFLAGS = ($flags -join [string][char]0x1f)
     }
     if ($receiverExitCode -ne 0) { Stop-WithError 'The receiver build failed.' }
     $receiverBuilt = Join-Path $receiverDirectory 'target/release/xandurbolte-receiver-rs.exe'
@@ -159,6 +163,17 @@ foreach ($program in $programs) {
 if ($found.Count -gt 0) {
     $found | Select-Object -Unique | ForEach-Object { Write-Output "FOUND: $_" }
     Stop-WithError 'The program contains this PC''s folder or user names. Nothing was copied.'
+}
+
+# The programs must not need the Visual C++ runtime DLLs (a clean Windows does not have them; seen in Windows Sandbox).
+$runtimePrograms = @(Get-ChildItem -LiteralPath $releaseDirectory -Filter '*.exe' -File) + @(Get-Item -LiteralPath $receiverBundled)
+foreach ($program in $runtimePrograms) {
+    $text = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($program.FullName)).ToLowerInvariant()
+    foreach ($dll in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')) {
+        if ($text.IndexOf($dll, [System.StringComparison]::Ordinal) -ge 0) {
+            Stop-WithError "$($program.Name) needs $dll, which a clean Windows does not have. Nothing was copied."
+        }
+    }
 }
 
 [System.IO.Directory]::CreateDirectory($OutputDir) | Out-Null

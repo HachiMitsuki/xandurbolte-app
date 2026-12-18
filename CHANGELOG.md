@@ -2,6 +2,15 @@
 
 新しい版を上に足します。決まりは `RELEASING.md`。
 
+## 1.10.1（2026-12-18・パソコン版 0.3.0）
+
+- パソコン版を 0.3.0 にした（0.2.1 からの差: 「このパソコンで受け取る」ボタン〈同梱の受け取り役 0.2.0〉と、下の WebView2 の直し）
+- パソコン版: WebView2（画面を出す Windows の部品）の登録簿（レジストリ）の版と、実際の置き場のフォルダが食い違っているときに、「Could not find the WebView2 Runtime」で開けなかったのを直した（`desktop/src-tauri/src/webview2.rs`）。登録簿が指すフォルダに本体が無いときだけ、実際にある一番新しい版のフォルダを `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` で教える。ふつうの PC では何もしない。Windows サンドボックスで実際に起きた（登録簿 158.0.4370.61・フォルダは 159.0.4402.55 だけ）。Microsoft の WebView2 の入れ直しの道具も失敗した（0x80040902）ので、入れる側（Tauri の `webviewInstallMode`）では直せず、起動する側で直した。WebView2 がまったく無い PC は、今までどおり入れる側が Microsoft から落として入れる
+- サンドボックスの記録係（`scripts/sandbox/inside.ps1`）が、起動の命令だけでなく、窓が本当に開いたか（窓の名前と WebView2 の部品の数）を書くようにした
+- 受け取り役を 0.2.1 にした。Windows 用が、まっさらな Windows で「VCRUNTIME140.dll が見つからない」で動かなかった（Windows サンドボックスで実際に起きた・0.2.0 まで同じ）。C ランタイムを受け取り役の中に取り込んで組み立てる（`-Ctarget-feature=+crt-static`・`receiver-rs/.cargo/config.toml` と配る台本 2 つ）。頼る部品は Windows に元から入っている物（kernel32・advapi32・winhttp・crypt32 など）だけになった。配る台本は、VCRUNTIME140・MSVCP140 を頼る物ができたら何もコピーせずに止まる
+- 受け取り役: 依頼の「確かめのコマンド」を、PowerShell 7 が無いパソコンでは Windows に元から入っている Windows PowerShell 5.1 で動かす（まっさらな Windows には PowerShell 7 が無い）
+- 配る口の受け取り役（Windows 用・Mac 用）を 0.2.1 に作り直した
+
 ## 1.10.0（2026-12-18）
 
 - 受け取り役（0.2.0）が、Claude Code の無いパソコンでは Codex で依頼を動かせるようにした。`--setup` は Claude Code があれば今までどおり Claude Code、無ければ Codex を選ぶ（`--runner claude|codex` で決めることもできる）。Codex のときは `codex exec --json` を確認なしで動かし、依頼文は標準入力で渡す。返事（続き）は同じ会話を `resume` で続ける

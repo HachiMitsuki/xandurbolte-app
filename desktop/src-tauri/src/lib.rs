@@ -4,6 +4,8 @@ mod connect;
 mod server;
 #[cfg(desktop)]
 mod updates;
+#[cfg(windows)]
+mod webview2;
 
 #[cfg(desktop)]
 use std::{fs, io};
@@ -184,6 +186,9 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // WebView2 の登録簿と置き場が食い違っているときだけ、実際にある置き場を教える（窓を作る前に）。
+    #[cfg(windows)]
+    webview2::fix_folder_mismatch();
     #[cfg(desktop)]
     let autostart_launch = std::env::args_os().any(|arg| arg == "--autostart");
 

@@ -1,0 +1,10 @@
+# Windows では C ランタイム（VCRUNTIME140.dll）を受け取り役の中に取り込む。
+# まっさらな Windows には Visual C++ のランタイムが入っておらず、取り込まないと
+# 「VCRUNTIME140.dll が見つからない」で動かない（2026-12-18 に Windows サンドボックスで実際に起きた）。
+# 注意: 環境変数 CARGO_ENCODED_RUSTFLAGS / RUSTFLAGS があると、ここは読まれない。
+# 配る物を組み立てる台本（scripts/release-receiver.ps1・desktop/scripts/release-desktop.ps1）は、自分でも同じ指定を足している。
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

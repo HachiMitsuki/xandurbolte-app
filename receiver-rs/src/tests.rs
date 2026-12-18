@@ -757,6 +757,20 @@ fn check_run_uses_exit_codes_and_test_path() {
     assert!(!run(&config, "git diff --no-index --exit-code Cargo.toml README.md", "").passed);
     assert!(!run(&config, "npm install x", "").passed);
 }
+/// A clean Windows has no PowerShell 7: the check falls back to Windows PowerShell 5.1, which every Windows has.
+#[test]
+fn check_run_falls_back_to_windows_powershell_without_pwsh() {
+    use crate::check::{run, windows_powershell};
+    assert!(windows_powershell().is_some(), "Windows PowerShell 5.1 should be on every Windows");
+    let tmp = Temp::new();
+    let config =
+        rec(json!({"working_directory": env!("CARGO_MANIFEST_DIR"), "pwsh_path": tmp.join("missing-pwsh.exe")}));
+    let found = run(&config, "Test-Path Cargo.toml", "");
+    assert!(found.passed, "{}", found.tail);
+    assert!(found.tail.contains("Test-Path: True"), "{}", found.tail);
+    let missing = run(&config, "Test-Path no-such-file.txt", "");
+    assert!(!missing.passed && missing.tail.contains("Test-Path: False"), "{}", missing.tail);
+}
 #[test]
 fn at_capacity_stops_claiming_at_max_parallel() {
     use crate::receiver::{at_capacity, capacity};

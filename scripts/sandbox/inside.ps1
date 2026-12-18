@@ -45,6 +45,14 @@ if ($app) {
     $bundled = Get-ChildItem -LiteralPath $appDir -Filter 'xandurbolte-receiver*.exe' -File -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($bundled) { Write-Log ('bundled receiver=' + $bundled.Name + ' sha256=' + (Get-FileHash -LiteralPath $bundled.FullName -Algorithm SHA256).Hash) } else { Write-Log 'bundled receiver=none' }
     Start-Process -FilePath $app.FullName
+    # Starting is not opening: wait, then record the window title and whether WebView2 really runs.
+    Start-Sleep -Seconds 20
+    $running = Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($app.Name)) -ErrorAction SilentlyContinue | Select-Object -First 1
+    $webviews = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" -ErrorAction SilentlyContinue).Count
+    $title = ''
+    if ($running) { $title = $running.MainWindowTitle }
+    if ($running -and $webviews -gt 0 -and $title -ne 'Error') { Write-Log ('APP=OPEN title=' + $title + ' webview2=' + $webviews) }
+    else { Write-Log ('RESULT=NG app-not-open title=' + $title + ' webview2=' + $webviews) }
 } else {
     Write-Log 'RESULT=NG app-not-installed'
 }
