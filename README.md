@@ -410,7 +410,7 @@ promptの頭に `/goal` を付け、作業を終えたときか本人の判断�
 
 頼んだ人が見るだけの人になると、返事と新しい依頼は403で、待ちの依頼は受付役に渡りません（書ける人に戻れば渡ります）。自分の依頼は読めて、待ちなら取り消せ、動いている依頼の結果も返せます。頼んだ人が抜けた・外された・グループが消されたあとは、今の「ゴールが見えなくなったとき」と同じく、依頼は見えず、受付役の結果（finish）も404です。もう一度メンバーになれば、また見えて結果も返せます。
 
-Claude を動かし終えると、受付役は結果を返したあとに `claude://resume?session=会話のID` を開き、その会話を同じパソコンの Claude デスクトップアプリ（Code タブ）に取り込みます。会話は左の一覧に `【Xandurbolte】ゴール名` の題名で出て、続きはアプリでそのまま話せます（Claude を `--name` 付きで動かすため）。アプリが閉じていれば起動し、窓が前に出ます。取り込みに失敗しても依頼の結果は変わらず、`receiver.log` に `Desktop app open failed.` が残ります。取り込みを止めるときは `%LOCALAPPDATA%\xandurbolte-receiver\config.json` に `"open_in_desktop": false` を足します（キーが無いときは取り込みます）。公式の `claude --desktop --resume` は出力を受け取る形では動かないため使いません。
+Claude を動かし終えると、受付役は結果を返したあとに `claude://resume?session=会話のID` を開き、その会話を同じパソコンの Claude デスクトップアプリ（Code タブ）に取り込みます。会話は左の一覧に `【Xandurbolte】ゴール名` の題名で出て、続きはアプリでそのまま話せます（Claude を `--name` 付きで動かすため）。アプリが閉じていれば起動し、窓が前に出ます。取り込みに失敗しても依頼の結果は変わらず、`receiver.log` に `Desktop app open failed.` が残ります。Windows で Claude デスクトップアプリが入っていない（`claude://` を開くアプリが無い）ときは開こうとせず、`Desktop app not installed; not opened.` を残します（開くと Windows が依頼のたびに「アプリの選択」の窓を出すため。受け取り役 0.2.2 から）。取り込みを止めるときは `%LOCALAPPDATA%\xandurbolte-receiver\config.json` に `"open_in_desktop": false` を足します（キーが無いときは取り込みます）。公式の `claude --desktop --resume` は出力を受け取る形では動かないため使いません。
 
 #### 裏で動かして、アプリの一覧にだけ出す（`"remote_control": true`）
 

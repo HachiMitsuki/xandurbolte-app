@@ -51,6 +51,7 @@ impl Log {
                 | "In-app job taken."
                 | "In-app reply sent."
                 | "Opened in desktop app."
+                | "Desktop app not installed; not opened."
                 | "Desktop app open failed."
                 | "Heartbeat failed."
                 | "At capacity."
@@ -807,7 +808,9 @@ impl Receiver {
                 && self.config.get("open_in_desktop") != Some(&Value::Bool(false))
                 && uuid(session)
             {
-                self.log.write(if winapi::open_session(session).is_ok() {
+                self.log.write(if !winapi::desktop_app_installed() {
+                    "Desktop app not installed; not opened."
+                } else if winapi::open_session(session).is_ok() {
                     "Opened in desktop app."
                 } else {
                     "Desktop app open failed."

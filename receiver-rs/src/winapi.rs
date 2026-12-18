@@ -13,7 +13,7 @@ use windows_sys::Win32::{
     Storage::FileSystem::*,
     System::{Diagnostics::ToolHelp::*, Threading::*},
     UI::{
-        Shell::ShellExecuteW,
+        Shell::{AssocQueryStringW, ShellExecuteW, ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_IS_PROTOCOL, ASSOCSTR_COMMAND, ASSOCSTR_FRIENDLYAPPNAME},
         WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL},
     },
 };
@@ -297,6 +297,31 @@ pub fn hidden_console(exe: &Path, args: &[String], cwd: &Path) -> Result<u32> {
         Ok(process.dwProcessId)
     }
 }
+/// claude:// のリンクを開くアプリ（Claude のデスクトップアプリ）が入っているか。
+/// 入っていないパソコンで開くと、Windows が「アプリの選択」の窓を出す（依頼が終わるたびに出てしまう。
+/// 2026-12-18 に Windows サンドボックスで確かめた）。ASSOCF_INIT_IGNOREUNKNOWN で「アプリの選択」への逃げ道を数えない。
+/// ストア版（MSIX）の Claude アプリは「開くコマンド」を持たない（AppX の起動）ので、「開くアプリの名前」でも確かめる。
+pub fn desktop_app_installed() -> bool {
+    link_registered("claude")
+}
+fn link_registered(scheme: &str) -> bool {
+    let query = |kind, verb: Option<&str>| {
+        let mut length = 0u32;
+        let verb = verb.map(wide);
+        let result = unsafe {
+            AssocQueryStringW(
+                ASSOCF_IS_PROTOCOL | ASSOCF_INIT_IGNOREUNKNOWN,
+                kind,
+                wide(scheme).as_ptr(),
+                verb.as_ref().map_or(null(), |v| v.as_ptr()),
+                null_mut(),
+                &mut length,
+            )
+        };
+        result >= 0 && length > 1
+    };
+    query(ASSOCSTR_COMMAND, Some("open")) || query(ASSOCSTR_FRIENDLYAPPNAME, None)
+}
 pub fn open_session(session: &str) -> Result<()> {
     unsafe {
         let result = ShellExecuteW(
@@ -312,5 +337,25 @@ pub fn open_session(session: &str) -> Result<()> {
         } else {
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_registered_tells_a_missing_scheme_from_a_present_one() {
+        // https はどの Windows にも開くアプリ（Edge）がある。無い名前は「アプリの選択」に逃げても false。
+        assert!(link_registered("https"));
+        assert!(!link_registered("xandurbolte-no-such-scheme-test"));
+    }
+
+    /// Claude アプリが入ったパソコンで手で回す（入っていない機械では失敗するので普段は飛ばす）:
+    /// cargo test --locked -- --ignored desktop_app_found_where_installed
+    #[test]
+    #[ignore]
+    fn desktop_app_found_where_installed() {
+        assert!(desktop_app_installed());
     }
 }

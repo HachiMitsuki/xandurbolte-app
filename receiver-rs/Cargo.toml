@@ -1,6 +1,6 @@
 [package]
 name = "xandurbolte-receiver-rs"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 publish = false
 description = "Xandurbolte receiver (Rust port of receiver/xandurbolte-receiver.ps1)"

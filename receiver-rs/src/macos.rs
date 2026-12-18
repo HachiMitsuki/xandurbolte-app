@@ -236,6 +236,11 @@ pub fn hidden_console(exe: &Path, args: &[String], cwd: &Path) -> Result<u32> {
     });
     Ok(pid)
 }
+/// Windows では「アプリの選択」の窓を避けるために確かめる。Mac の open は開くアプリが無いと
+/// 窓を出さずに失敗で終わる（推測・未確認）ので、今までどおり開いてみる。
+pub fn desktop_app_installed() -> bool {
+    true
+}
 pub fn open_session(session: &str) -> Result<()> {
     let status = Command::new("/usr/bin/open")
         .arg(format!("claude://resume?session={session}"))
