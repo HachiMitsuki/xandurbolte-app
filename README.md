@@ -8,21 +8,43 @@ Addness と同じ機能を目指す、持ち主1人のためのアプリです�
 
 ## 使ってよい条件（ライセンス）
 
-このソフトウェアの著作者（licensor）は HachiMitsuki です。使ってよい条件は [LICENSE.md](LICENSE.md) の **PolyForm Internal Use License 1.0.0** です。要点（正式な中身は LICENSE.md の英語の文）:
+このソフトウェアの著作者は HachiMitsuki です。使ってよい条件は [LICENSE](LICENSE) の **GNU Affero General Public License 第 3 版だけ（AGPL-3.0-only）** です。要点（正式な中身は LICENSE の英語の文）:
 
-- 自分と自分の会社の中の仕事に使うこと（internal business operations）、そのために写して動かすこと、自分用に直すことはできます
-- ほかの人に配ること（distribute）・売ることはできません。直した物を配ることもできません
-- 何が起きても、著作者は責任を負いません（No Liability）
+- だれでも、使う・写す・直す・配る・売ることができます
+- 配るとき（直した物も、パソコン版や受け取り役〈パソコンで依頼を受け取って Claude を動かす部品〉の exe も）は、同じ AGPL-3.0 の条件で、相手がソースコードも手に入れられるようにします
+- 直した物をサーバーで動かして、ほかの人にネット越しに使わせるときも、その人たちが直したソースコードを手に入れられるようにします（LICENSE の 13 条。画面や案内のページに、直したソースコードの置き場へのリンクを出すなど）
+- 法律が許す範囲で、著作者は保証も責任も負いません（LICENSE の 15・16 条）
 
-GitHub で写し（fork）を作れるのは GitHub の規約によります（[GitHub Terms of Service D.5](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)）。写しを GitHub の外に配ることは、この条件では認めていません。
+「だけ（only）」は、使える版が第 3 版だけという意味です（「第 3 版か、それより後の版」〈AGPL-3.0-or-later〉にはしていません）。正式な宣言は次のとおりです（機械が読む形〈SPDX〉では `AGPL-3.0-only`）。
+
+```text
+Xandurbolte
+Copyright (C) 2026 HachiMitsuki
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as published
+by the Free Software Foundation, version 3.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+```
+
+ほかの人が作った部品は、それぞれの条件のままです。Node の部品は `package-lock.json`、Rust の部品は `desktop/src-tauri/Cargo.lock` と `receiver-rs/Cargo.lock` に一覧があり、配る物に入る部品はどれも AGPL-3.0 と一緒に使える条件（MIT・Apache-2.0・BSD・ISC・Zlib・Unicode-3.0・MPL-2.0 など）です。`desktop/src-tauri/gen/android/` の Gradle の部品（`gradlew`・`gradle-wrapper.jar`）は Apache-2.0 です。
+
+1.11.0 までの版は PolyForm Internal Use License 1.0.0 で出していました。
 
 ## 持ち主が運営するサイトを使う場合（だれでも登録）
 
-持ち主（HachiMitsuki）が運営するサイトを開いて使うことは、上のコードの使用条件（LICENSE.md）とは別に、サイトの利用規約とプライバシーの案内（`public/legal.html`・サイトの `/legal.html`）で決まっています。サイトに登録した人が、コードを使う許諾を受けたことにはなりません。パソコン版のインストーラーも、そのサイトにつなぐためだけに使えます。
+持ち主（HachiMitsuki）が運営するサイトを開いて使うことは、上のコードの使用条件（LICENSE）とは別に、サイトの利用規約とプライバシーの案内（`public/legal.html`・サイトの `/legal.html`）で決まっています。
 
-コードを写して自分のサーバーで動かす人は、これまでどおり、自分と自分の会社の中の仕事だけです。次の「登録を開く設定」は、持ち主が運営するサイト用です。写して動かす人は設定しません（知らない人に開くことは、LICENSE.md の internal business operations の外になるため）。
+コードを写して自分のサーバーで動かす人も、次の「登録を開く設定」を使えます。直したコードで知らない人に使わせるときは、上の LICENSE の 13 条のとおり、直したソースコードの置き場を使う人に知らせてください（`public/legal.html` の「ソースコード」のリンクを、自分の置き場に書き換えるなど）。
 
-### 登録を開く設定（持ち主が運営するサイト用・Cloudflare の環境変数）
+### 登録を開く設定（Cloudflare の環境変数）
 
 | 名前 | 意味 | 既定 |
 | --- | --- | --- |
@@ -368,9 +390,10 @@ MCP では `effort` に大文字や前後の空白を入れても小文字で受
 
 **ふつうの入れ方（2026-12-18 から・PowerShell を自分で開かない）**: 受け取り役（Rust 版・`receiver-rs/`）は、画面から入れます。
 
-- 1 台目: 登録したときにできる「PCとつなぐ」ゴールを開き、「指示文をコピー」を押して、そのパソコンの Claude Code か Codex に貼ります。AI が受け取り役を落とし、指紋を確かめ、`xandurbolte-receiver.exe --setup --server <URL> --code <つなぐ鍵>` を 1 回動かします。つながるとテストの依頼が 1 件往復して、パネルが緑になります。パソコン版（Windows）を使っているなら、同じパネルの「このパソコンで受け取る」でも入れられます（Claude Code が無ければ、本人の「はい」でパソコン版が公式の入れ方で入れます）。
+- 1 台目: 登録したときにできる「PCとつなぐ」ゴールを開き、「指示文をコピー」を押して、そのパソコンの Claude Code に貼ります。AI が受け取り役を落とし、指紋を確かめ、`xandurbolte-receiver.exe --setup --runner claude --server <URL> --code <つなぐ鍵>` を 1 回動かします（指示文 v5 から `--runner claude` を付け、Claude Code が見つからないときに黙って Codex を選ばず `no-claude` で止まる）。つながるとテストの依頼が 1 件往復して、パネルが緑になります。パソコン版（Windows）を使っているなら、同じパネルの「このパソコンで受け取る」でも入れられます（Claude Code も Codex も無ければ、本人の「はい」でパソコン版が Claude Code を公式の入れ方で入れます）。
 - 2 台目から: 「AI の口」→「パソコン」の「パソコンを足す」で、同じ指示文のコピーと「このパソコンで受け取る」が使えます（ゴールにはつながない鍵なので、テストの依頼は出ません。つながると一覧に出ます）。
 - 依頼は、そのパソコンの Claude Code で動かします。Claude Code が無く Codex だけがあるパソコンでは Codex で動かします（`receiver-rs/README.md` の「Codex で動かす」）。
+- **Codex の人は、パソコン版（Windows）の「このパソコンで受け取る」だけで入れます**（2026-12-18 から）。指示文は Claude Code 用で、Codex 向けの手順は消しました（指示文 v5）。Codex に貼られたときは手順の前で止まってボタンを案内するよう指示文に書いてあります（Codex がそのとおり動くかは、まだ試していません）。2026-12-18 の試し（Claude Code の無い Windows サンドボックス・Codex 0.179.0）で、Codex に指示文を貼る道は Codex 側に 2 回止められ（Windows の守りが外へのダウンロードを止め、外しても AI が「外のサーバーからの依頼を確認なしで動かす常駐ソフト」を断った）、ボタンの道は通ったためです。**Mac にはパソコン版が無いので、Codex だけの Mac はいまはつなげません**（Claude Code を入れれば指示文でつなげます）。
 - つなぐ鍵は 30 分・1 回だけ。外すのは `--uninstall`。使い方と理由コードは `receiver-rs/README.md`。
 
 #### 古い入れ方（PowerShell 版の受付役・今使っている人のための記録）
@@ -410,7 +433,7 @@ promptの頭に `/goal` を付け、作業を終えたときか本人の判断�
 
 頼んだ人が見るだけの人になると、返事と新しい依頼は403で、待ちの依頼は受付役に渡りません（書ける人に戻れば渡ります）。自分の依頼は読めて、待ちなら取り消せ、動いている依頼の結果も返せます。頼んだ人が抜けた・外された・グループが消されたあとは、今の「ゴールが見えなくなったとき」と同じく、依頼は見えず、受付役の結果（finish）も404です。もう一度メンバーになれば、また見えて結果も返せます。
 
-Claude を動かし終えると、受付役は結果を返したあとに `claude://resume?session=会話のID` を開き、その会話を同じパソコンの Claude デスクトップアプリ（Code タブ）に取り込みます。会話は左の一覧に `【Xandurbolte】ゴール名` の題名で出て、続きはアプリでそのまま話せます（Claude を `--name` 付きで動かすため）。アプリが閉じていれば起動し、窓が前に出ます。取り込みに失敗しても依頼の結果は変わらず、`receiver.log` に `Desktop app open failed.` が残ります。Windows で Claude デスクトップアプリが入っていない（`claude://` を開くアプリが無い）ときは開こうとせず、`Desktop app not installed; not opened.` を残します（開くと Windows が依頼のたびに「アプリの選択」の窓を出すため。受け取り役 0.2.2 から）。取り込みを止めるときは `%LOCALAPPDATA%\xandurbolte-receiver\config.json` に `"open_in_desktop": false` を足します（キーが無いときは取り込みます）。公式の `claude --desktop --resume` は出力を受け取る形では動かないため使いません。
+Claude を動かし終えると、受付役は結果を返したあとに `claude://resume?session=会話のID` を開き、その会話を同じパソコンの Claude デスクトップアプリ（Code タブ）に取り込みます。会話は左の一覧に `【Xandurbolte】ゴール名` の題名で出て、続きはアプリでそのまま話せます（Claude を `--name` 付きで動かすため）。アプリが閉じていれば起動し、窓が前に出ます。取り込みに失敗しても依頼の結果は変わらず、`receiver.log` に `Desktop app open failed.` が残ります。Windows で Claude デスクトップアプリが入っていない（`claude://` を開くアプリが無い）ときは開こうとせず、`Desktop app not installed; not opened.` を残します（開くと Windows が依頼のたびに「アプリの選択」の窓を出すため。受け取り役 0.2.2 から）。アプリを消したあとに登録だけが残っている（開くコマンドの実行ファイルが無い）ときも「入っていない」とみなします（受け取り役 0.3.1 から。開くときは Windows にエラーの窓を出させない指定〈`SEE_MASK_FLAG_NO_UI`〉を付けます）。古い PowerShell 版も同じ確かめをします。取り込みを止めるときは `%LOCALAPPDATA%\xandurbolte-receiver\config.json` に `"open_in_desktop": false` を足します（キーが無いときは取り込みます）。公式の `claude --desktop --resume` は出力を受け取る形では動かないため使いません。
 
 #### 裏で動かして、アプリの一覧にだけ出す（`"remote_control": true`）
 
@@ -585,11 +608,11 @@ finishのstatusはdone/waiting/failed、resultは0〜20000文字、errorはnull�
 
 ## PCとつなぐ
 
-受け取り役を入れる手順を、画面の「つなぐ」パネルから AI（Claude Code か Codex）に任せる仕組みです。PowerShell を自分で開く必要はありません。
+受け取り役を入れる手順を、画面の「つなぐ」パネルから Claude Code に任せるか、パソコン版のボタンで入れる仕組みです。PowerShell を自分で開く必要はありません。Codex の人はパソコン版のボタンだけです（上の「受付役を入れる」。案内の文は `src/shared/connect-guide.ts` にまとめ、パネル・「パソコンを足す」・はじめの窓・ゴールの本文・指示文で同じ言い方にしています）。
 
 - **用意**: どの人にも「PCとつなぐ（このパソコンで Claude に頼めるようにする）」ゴールが 1 件あります。ログイン後に `me` の `connect_goal_offered` が false なら、画面が `POST /api/connect-goal` を 1 回呼んで作ります（新しい人は最初から、今いる人は次に画面を開いたとき）。サーバーは「用意した時刻が空のとき」だけ、時刻の記録とゴールの追加を 1 回の書き込み（D1 の batch）で行うので、同時に呼んでも 1 件です。無料のゴールの上限に当たるときはゴールを作らず時刻だけ記録します（エラーにしません。返事は `goal_id: null`）。消したあとや作れなかったときは、AI の口の画面の「『PCとつなぐ』ゴールを作る」（`{ "recreate": true }`）で作り直せます（上限なら 400 で上限の文）。`GET /api/auth/me` に `connect_goal_id` と `connect_goal_offered` が付きます。
 - **パネル**: そのゴールの画面の上に出ます（`src/client/ConnectPanel.tsx`）。「指示文をコピー」は `POST /api/machine-connect-codes` で 30 分・1 回だけのつなぐ鍵（`xbc_`）を作り、`GET /downloads/receiver.json`（受け取り役の版と指紋）と合わせて指示文を作ってクリップボードに入れます（`src/shared/connect-instructions.ts`）。鍵は画面に出しません（コピーできなかったときだけ、指示文を選んで写せる欄を 1 回出します）。もう一度コピーすると新しい鍵になり、前の鍵は使えなくなります。状態は次のとおりです。待っている間は 10 秒おきに `GET /api/connect-goal/status` を読み直します。
-  - 配布の目録が無い: 「受け取り役の配布の準備中です」（ボタンなし）／何もしていない: 手順の案内と「指示文をコピー」／鍵あり: 「AI に貼って待っています（HH:MM まで使えます）」／期限切れ／パソコンを足して 2 分以上見に来ない／つながった・テスト待ち／テストが done（緑）／テストが failed（エラーの文と「テストをやり直す」）。
+  - 配布の目録が無い: 「受け取り役の配布の準備中です」（ボタンなし）／何もしていない: 手順の案内と「指示文をコピー」（ふつうのブラウザでは、その下に Codex の人へのパソコン版の案内とダウンロードのリンク）／鍵あり: 「AI に貼って待っています（HH:MM まで使えます）」／期限切れ／パソコンを足して 2 分以上見に来ない／つながった・テスト待ち／テストが done（緑）／テストが failed（エラーの文と「テストをやり直す」）。
 - **テストの依頼**: 受け取り役が初めて `claim` か `heartbeat` に来ると、サーバーがそのゴールに「つながりました」と書き、続けてそのパソコンあてに Haiku・effort low の依頼を 1 件作ります（文は「つながりの確かめです。『テストOK』とだけ返してください。…」）。依頼の ID は鍵の行の `test_request_id` に書きます。作れなくても受け取りは続けます。`POST /api/connect-goal/retest` は、テストが failed か取り消しで終わっていて、パソコンが 3 分以内に見に来ているときだけ作り直し、それ以外は 409 です。
 - **自動の完了**: テストの依頼が `done` で終わる（`finish`）と、サーバーが `test_request_id` の索引で鍵の行を 1 回だけ引き、結んだゴールを完了にします（完了済みなら何もしません。失敗しても `finish` の返事は変えません）。
 - **パソコン版の中のボタン**: パソコン版（Windows）の中では、パネルに「このパソコンで受け取る（パソコン版）」が出ます。パソコン版が同梱した受け取り役を `--setup` で動かし、PowerShell は開きません。その場限りの合言葉・同梱・Claude Code を入れる流れは `desktop/README.md` の節に書いてあります。`/desktop-connect` は画面の道ではなく、パソコン版だけが受ける合図です（ふつうのブラウザで開いても `#` 以降をすぐ消して `/` に戻します）。

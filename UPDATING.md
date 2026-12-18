@@ -16,7 +16,7 @@ Cloudflare の環境変数（組み立てるときに渡す設定）の `UPDATE_
 
 ## 1 押しで更新する（任意）
 
-サーバーに GitHub の鍵を設定すると、帯の「今すぐ更新する」1 押しで写しの `release` を元に合わせられます。押せるのは、このサーバーにログインしている人ならだれでもです（グループの招待で入った人も押せます）。ただし、だれでも登録できる設定（`SIGNUP_MODE=open`・持ち主が運営するサイト用）のサーバーでは、`ALLOWED_EMAILS` に入れた人だけです。設定しなくても、下の「更新のしかた」で更新できます。
+サーバーに GitHub の鍵を設定すると、帯の「今すぐ更新する」1 押しで写しの `release` を元に合わせられます。押せるのは、このサーバーにログインしている人ならだれでもです（グループの招待で入った人も押せます）。ただし、だれでも登録できる設定（`SIGNUP_MODE=open`）のサーバーでは、`ALLOWED_EMAILS` に入れた人だけです。設定しなくても、下の「更新のしかた」で更新できます。
 
 1. GitHub の **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token** を開きます。
 2. Repository access は **Only select repositories** を選び、対象を**自分の写し1つだけ**にします。Permissions の **Contents** を **Read and write** にします。期限は短めに選び、切れたら鍵を作り直してください。

@@ -62,9 +62,59 @@ function Limit-Text([string]$Text, [int]$Maximum) {
     return $builder.ToString()
 }
 
+function Get-CommandProgram([string]$Command) {
+    # The program part of an "open" command such as "C:\...\claude.exe" "%1": inside the quotes, else up to
+    # ".exe" (a path with spaces may be written without quotes), else up to the first space. %VAR% is expanded.
+    # $null unless it is a full path (C:\... or \\server\...): a bare name is looked up by Windows, so it is
+    # not judged missing here. Same rules as command_program in receiver-rs/src/winapi.rs.
+    $text = $Command.TrimStart()
+    if ($text.StartsWith('"')) {
+        $program = $text.Substring(1).Split('"')[0]
+    } else {
+        $end = $text.IndexOf('.exe', [StringComparison]::OrdinalIgnoreCase)
+        $program = if ($end -ge 0) { $text.Substring(0, $end + 4) } else { @($text -split '\s+')[0] }
+    }
+    $program = [Environment]::ExpandEnvironmentVariables($program.Trim())
+    if ($program -and [IO.Path]::IsPathFullyQualified($program)) { return $program }
+    return $null
+}
+
+function Test-DesktopAppInstalled([string]$Scheme = 'claude') {
+    # Whether a program opens claude:// links (the Claude desktop app). Opening one on a PC without it makes
+    # Windows show a dialog after every request ("choose an app", seen in Windows Sandbox on 2026-12-18); a link
+    # whose registered program was removed cannot open either, so it counts as no app. Same check as the Rust
+    # receiver (receiver-rs/src/winapi.rs): the "open" command's program must exist; the Store app has no
+    # command but has a name. ASSOCF_INIT_IGNOREUNKNOWN keeps the "choose an app" fallback from counting.
+    if (-not ('XandurbolteAssoc' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class XandurbolteAssoc {
+    [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
+    static extern int AssocQueryStringW(int flags, int kind, string assoc, string extra, StringBuilder output, ref uint length);
+    // ASSOCF_IS_PROTOCOL (0x1000) | ASSOCF_INIT_IGNOREUNKNOWN (0x400)
+    public static string Query(string scheme, int kind, string verb) {
+        uint length = 0;
+        if (AssocQueryStringW(0x1400, kind, scheme, verb, null, ref length) < 0 || length <= 1) return null;
+        var output = new StringBuilder((int)length);
+        if (AssocQueryStringW(0x1400, kind, scheme, verb, output, ref length) < 0) return null;
+        var text = output.ToString();
+        return text.Trim().Length == 0 ? null : text;
+    }
+}
+'@
+    }
+    $command = [XandurbolteAssoc]::Query($Scheme, 1, 'open')   # ASSOCSTR_COMMAND
+    if ($null -eq $command) { return $null -ne [XandurbolteAssoc]::Query($Scheme, 4, $null) }   # ASSOCSTR_FRIENDLYAPPNAME
+    $program = Get-CommandProgram $command
+    return (-not $program) -or (Test-Path -LiteralPath $program -PathType Leaf)
+}
+
 function Open-InDesktop([string]$SessionId) {
     if ($script:config.open_in_desktop -eq $false) { return }
     if ($SessionId -cmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') {
+        if (-not (Test-DesktopAppInstalled)) { Write-ReceiverLog 'Desktop app not installed; not opened.'; return }
         try {
             Start-Process -FilePath ('claude://resume?session=' + $SessionId) -ErrorAction Stop
             Write-ReceiverLog 'Opened in desktop app.'
@@ -260,6 +310,8 @@ function Start-DesktopRun([object]$Request) {
     # @{ Payload = ... } when it was sent but the app's session could not be found.
     $resumeId = [string]$Request.claude_session_id
     if ($resumeId -and $resumeId -cnotmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') { return $null }
+    # Without the app, opening its link only makes Windows show a dialog: run headless instead.
+    if (-not (Test-DesktopAppInstalled)) { Write-ReceiverLog 'Desktop app not installed; running headless.'; return $null }
     $workDir = ([string]$script:config.working_directory).TrimEnd('\')
     $envName = if ($script:config.desktop_environment -is [string] -and $script:config.desktop_environment) { [string]$script:config.desktop_environment } else { Split-Path -Leaf $workDir }
     $names = $script:uiNames

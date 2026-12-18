@@ -95,8 +95,12 @@ pub trait Platform {
     /// claude.exe on PATH, then the claude.ps1 next to a claude.cmd on PATH, then ~/.local/bin/claude.exe.
     fn find_claude(&self) -> Option<PathBuf>;
     fn pwsh_available(&self) -> bool;
-    /// codex.exe (then codex.cmd) on PATH on Windows; `codex` on PATH and the usual folders on macOS.
+    /// codex.exe (then codex.cmd) on PATH, then where the official installer puts it, on Windows; `codex` on PATH and
+    /// the usual folders on macOS.
     fn find_codex(&self) -> Option<PathBuf>;
+    /// Called once before `find_claude` / `find_codex`. Windows adds the PATH saved for the machine and the user
+    /// (see `add_saved_path`); macOS does nothing.
+    fn refresh_path(&self) {}
     /// The login of Codex, checked the way the resident will use it (see `check_codex_login`).
     fn codex_login(&self, codex: &Path) -> Login;
     /// `codex mcp get xandurbolte` exits with 0.
@@ -132,11 +136,21 @@ const TASK_FAILED: &str = "常駐の設定（ログインしたときに受け�
 const NOT_LOGGED_IN: &str = "このパソコンのターミナル版 Claude Code（claude コマンド）のログインが切れているか、ログインしていません（Claude のアプリのログインとは別です）。PowerShell などのターミナルで claude auth login をしてログインしてから、指示文をもう一度貼ってください（30 分を過ぎたら、サンダーボルトでコピーし直してください）。";
 #[cfg(target_os = "macos")]
 const NOT_LOGGED_IN: &str = "このパソコンのターミナル版 Claude Code（claude コマンド）のログインが切れているか、ログインしていません（Claude のアプリのログインとは別です）。Mac の「ターミナル」アプリで claude auth login をしてログインしてから、指示文をもう一度貼ってください（30 分を過ぎたら、サンダーボルトでコピーし直してください）。";
+// Codex: the way to connect is the desktop app's button "このパソコンで受け取る" only (2026-12-18: the instruction text
+// pasted into Codex was stopped by Codex twice; the button worked). So the Codex lines point back to the button, not
+// to pasting the instruction text again. macOS has no desktop app: there the lines only say to try again.
 #[cfg(windows)]
-const CODEX_NOT_LOGGED_IN: &str = "このパソコンの Codex（codex コマンド）にログインしていないか、ログインが切れています。PowerShell などのターミナルで codex login をしてから、指示文をもう一度貼ってください（30 分を過ぎたら、サンダーボルトでコピーし直してください）。";
+const NO_CLAUDE: &str = "Claude Code も Codex も見つかりません。Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れてログインしてから、サンダーボルトで指示文をもう一度コピーして貼ってください。Codex を使うときは、Codex を入れて codex login をしてから、パソコン版の「このパソコンで受け取る」をもう一度押してください（指示文は Codex に貼っても止められます）。";
 #[cfg(target_os = "macos")]
-const CODEX_NOT_LOGGED_IN: &str = "このパソコンの Codex（codex コマンド）にログインしていないか、ログインが切れています。Mac の「ターミナル」アプリで codex login をしてから、指示文をもう一度貼ってください（30 分を過ぎたら、サンダーボルトでコピーし直してください）。";
-const CODEX_MODEL_UNAVAILABLE: &str = "このパソコンの Codex の設定にあるモデルが、このアカウントでは使えません。Codex の設定（ユーザーのフォルダの .codex/config.toml の model）を使えるモデルに直すか消してから、指示文をもう一度貼ってください（30 分を過ぎたら、サンダーボルトでコピーし直してください）。";
+const NO_CLAUDE: &str = "Claude Code も Codex も見つかりません。Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れてログインしてから、サンダーボルトで指示文をもう一度コピーして貼ってください（Mac で Codex だけを使ってつなぐ道は、いまはありません）。";
+#[cfg(windows)]
+const CODEX_NOT_LOGGED_IN: &str = "このパソコンの Codex（codex コマンド）にログインしていないか、ログインが切れています。PowerShell などのターミナルで codex login をしてから、サンダーボルトに戻って、パソコン版の「このパソコンで受け取る」をもう一度押してください。";
+#[cfg(target_os = "macos")]
+const CODEX_NOT_LOGGED_IN: &str = "このパソコンの Codex（codex コマンド）にログインしていないか、ログインが切れています。Mac の「ターミナル」アプリで codex login をしてから、やり直してください（つなぐ鍵はまだ使われていません）。";
+#[cfg(windows)]
+const CODEX_MODEL_UNAVAILABLE: &str = "このパソコンの Codex の設定にあるモデルが、このアカウントでは使えません。Codex の設定（ユーザーのフォルダの .codex/config.toml の model）を使えるモデルに直すか消してから、サンダーボルトに戻って、パソコン版の「このパソコンで受け取る」をもう一度押してください。";
+#[cfg(target_os = "macos")]
+const CODEX_MODEL_UNAVAILABLE: &str = "このパソコンの Codex の設定にあるモデルが、このアカウントでは使えません。Codex の設定（ユーザーのフォルダの .codex/config.toml の model）を使えるモデルに直すか消してから、やり直してください（つなぐ鍵はまだ使われていません）。";
 const CODEX_LOGIN_UNSURE: &str = "注意: Codex を短く動かしてログインを確かめましたが、ログイン以外の理由で確かめきれませんでした。このまま続けます。テストの依頼が失敗したら、ターミナルで codex login をしてください。";
 const LOGIN_UNSURE: &str = "注意: ターミナル版 Claude Code を短く動かしてログインを確かめましたが、ログイン以外の理由（時間切れ・使用量の上限・ネットなど）で確かめきれませんでした。このまま続けます。テストの依頼が失敗したら、ターミナルで claude auth login をしてください。";
 pub const REASONS: &[(&str, &str)] = &[
@@ -144,8 +158,9 @@ pub const REASONS: &[(&str, &str)] = &[
     ("bad-code", "指示文のつなぐ鍵の形が正しくありません。サンダーボルトの画面で指示文をもう一度コピーして貼ってください。"),
     ("bad-args", "指定した内容（パソコンの名前や引数）が正しくありません。名前は前後の空白を除いて 1〜64 文字にして、指示文をもう一度コピーして貼ってください。"),
     ("already-installed", "このパソコンにはもう受け取り役が入っています。入れ直すときは、先に --uninstall --remove-config で外してください。"),
-    ("no-claude", "Claude Code も Codex も見つかりません。Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れてログインするか、Codex を入れて codex login をしてから、サンダーボルトで指示文をもう一度コピーして貼ってください。"),
-    ("no-codex", "Codex が見つかりません。Codex を入れて codex login をしてから、サンダーボルトで指示文をもう一度コピーして貼ってください。"),
+    ("no-claude", NO_CLAUDE),
+    // Only with `--runner codex` (typed by hand; neither the instruction text nor the desktop app passes it).
+    ("no-codex", "Codex が見つかりません。Codex を入れて codex login をしてから、やり直してください（つなぐ鍵はまだ使われていません）。"),
     // Never given on macOS (PowerShell is not used there).
     ("no-pwsh", "Claude Code の起動に PowerShell 7（pwsh）が要りますが見つかりません。PowerShell 7 を入れるか、Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れ直してから、指示文をもう一度コピーして貼ってください。"),
     ("claude-not-logged-in", NOT_LOGGED_IN),
@@ -475,6 +490,8 @@ fn run_setup(
     }
     // 3. the AI of this PC: Claude Code (the way it always was), or Codex when asked for (`--runner codex`) or when
     // there is no Claude Code. Nothing changes for a PC that has Claude Code and no `--runner`.
+    // First, also look where a newly opened window would (an AI installed after our caller was opened).
+    p.refresh_path();
     let (tool, use_codex) = match args.runner.as_deref() {
         Some("codex") => (p.find_codex().ok_or(("no-codex", false))?, true),
         Some(_) => (p.find_claude().ok_or(("no-claude", false))?, false),
@@ -677,6 +694,58 @@ pub struct Windows;
 #[cfg(windows)]
 fn env_path(name: &str) -> PathBuf {
     PathBuf::from(env::var_os(name).unwrap_or_default())
+}
+/// `--setup` only: adds the folders of the PATH saved for the machine and for the user (what a newly opened window
+/// and the scheduled task get) after the folders of this process's own PATH. A program opened before Codex or
+/// Claude Code was installed (the desktop app, a terminal left open) still hands down the old PATH: on 2026-12-18 in
+/// a Windows Sandbox, the desktop app's button did not find a Codex installed after the app was opened ("Claude Code
+/// も Codex も見つかりません" until the app was reopened). The login checks (children) get the same PATH. The
+/// process's own folders stay first, so what was found before is still found first.
+#[cfg(windows)]
+fn add_saved_path() {
+    let current = env::var_os("PATH").unwrap_or_default();
+    let saved: Vec<std::ffi::OsString> = [winapi::saved_path(true), winapi::saved_path(false)].into_iter().flatten().collect();
+    if let Some(merged) = merge_path(&current, &saved) {
+        env::set_var("PATH", merged);
+    }
+}
+/// Windows keeps a variable's value under 32,767 characters; a longer one makes `env::set_var` panic (no
+/// `RESULT=` line). The PATH is then left as it was.
+#[cfg(windows)]
+const PATH_LIMIT: usize = 32_767;
+/// The folders of `current`, then the folders of `saved` not in it yet (letter case and a trailing `\` ignored, as
+/// Windows does). None when nothing is added or the result would be too long (the PATH is left exactly as it was).
+#[cfg(windows)]
+pub fn merge_path(current: &std::ffi::OsStr, saved: &[std::ffi::OsString]) -> Option<std::ffi::OsString> {
+    use std::os::windows::ffi::OsStrExt;
+    let same = |p: &Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
+    let mut dirs: Vec<PathBuf> = env::split_paths(current).filter(|d| !d.as_os_str().is_empty()).collect();
+    let mut seen: std::collections::HashSet<String> = dirs.iter().map(|d| same(d)).collect();
+    let before = dirs.len();
+    for dir in saved.iter().flat_map(env::split_paths) {
+        if !dir.as_os_str().is_empty() && seen.insert(same(&dir)) {
+            dirs.push(dir);
+        }
+    }
+    if dirs.len() == before {
+        return None;
+    }
+    env::join_paths(dirs).ok().filter(|merged| merged.encode_wide().count() < PATH_LIMIT)
+}
+/// Where the official Windows installer of Codex puts it (README of https://github.com/openai/codex: the
+/// `install.ps1` line; seen in a Windows Sandbox on 2026-12-18 with codex-cli 0.179.0). Looked at after PATH, like
+/// `~/.local/bin/claude.exe` for Claude Code, in case the installer could not add it to PATH.
+#[cfg(windows)]
+fn codex_installed_path() -> PathBuf {
+    env_path("LOCALAPPDATA").join("Programs").join("OpenAI").join("Codex").join("bin").join("codex.exe")
+}
+/// codex.exe, then codex.cmd, in the PATH folders `dirs`; then `installed` (where the official installer puts it).
+#[cfg(windows)]
+fn find_codex_in(dirs: &[PathBuf], installed: PathBuf, is_file: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    ["codex.exe", "codex.cmd"]
+        .iter()
+        .find_map(|name| dirs.iter().map(|d| d.join(name)).find(|p| is_file(p)))
+        .or_else(|| Some(installed).filter(|p| is_file(p)))
 }
 /// Runs a program with no window, no input and no output kept; None when it cannot start or runs out of time.
 fn run_quiet(mut cmd: Command, seconds: u64) -> Option<i32> {
@@ -902,7 +971,10 @@ impl Platform for Windows {
     fn find_codex(&self) -> Option<PathBuf> {
         let path = env::var_os("PATH").unwrap_or_default();
         let dirs: Vec<PathBuf> = env::split_paths(&path).collect();
-        ["codex.exe", "codex.cmd"].iter().find_map(|name| dirs.iter().map(|d| d.join(name)).find(|p| p.is_file()))
+        find_codex_in(&dirs, codex_installed_path(), Path::is_file)
+    }
+    fn refresh_path(&self) {
+        add_saved_path()
     }
     fn codex_login(&self, codex: &Path) -> Login {
         check_codex_login(codex)
@@ -1180,6 +1252,103 @@ mod tests {
     const MACHINE: &str = "xbm_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
     const AI: &str = "xbk_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
 
+    /// `--setup` adds the saved PATH after its own: its own folders stay first and in order, a folder already there is
+    /// not added again (letter case and a trailing `\` ignored), and nothing changes when nothing is new.
+    #[cfg(windows)]
+    #[test]
+    fn the_saved_path_is_added_after_the_process_path() {
+        let current = OsString::from(r"C:\Own\bin;C:\Windows\System32;;C:\Tools\");
+        let machine = OsString::from(r"c:\windows\system32\;C:\Program Files\nodejs");
+        let user = OsString::from(r"C:\Users\u\AppData\Local\Programs\OpenAI\Codex\bin;C:\TOOLS");
+        let merged = merge_path(&current, &[machine.clone(), user]).expect("two folders are new");
+        let dirs: Vec<PathBuf> = env::split_paths(&merged).collect();
+        let want = [
+            r"C:\Own\bin",
+            r"C:\Windows\System32",
+            r"C:\Tools\",
+            r"C:\Program Files\nodejs",
+            r"C:\Users\u\AppData\Local\Programs\OpenAI\Codex\bin",
+        ];
+        assert_eq!(dirs, want.map(PathBuf::from));
+        assert_eq!(merge_path(&current, &[machine]).map(|m| env::split_paths(&m).count()), Some(4));
+        assert_eq!(merge_path(&current, &[OsString::from(r"c:\own\BIN\;;")]), None);
+        assert_eq!(merge_path(&current, &[]), None);
+        // Too long for a Windows variable: left as it was (setting it would panic before `RESULT=`).
+        let long = OsString::from(format!(r"C:\{}", "x".repeat(PATH_LIMIT)));
+        assert_eq!(merge_path(&current, &[long]), None);
+    }
+    /// Every `--setup` path refreshes PATH before Claude Code or Codex is looked for (Claude Code, Codex only,
+    /// `--runner codex`, and neither found).
+    #[test]
+    fn path_is_refreshed_before_the_ai_is_looked_for() {
+        let cases: [(&str, fn(&Temp) -> FakePlatform, Option<&str>); 4] = [
+            ("claude", |t| FakePlatform::new(&t.0), None),
+            ("codex only", codex_only, None),
+            ("runner codex", |t| FakePlatform::new(&t.0), Some("codex")),
+            ("neither", |t| FakePlatform { claude: None, codex: None, ..FakePlatform::new(&t.0) }, None),
+        ];
+        for (name, make, runner) in cases {
+            let t = Temp::new();
+            let fake = good_server();
+            let p = make(&t);
+            let mut a = args(&fake);
+            a.runner = runner.map(str::to_owned);
+            run(&p, &t.0.join("cfg"), a);
+            assert!(*p.refreshed.borrow(), "{name}: not refreshed");
+            assert!(!*p.found_before_refresh.borrow(), "{name}: looked before refreshing");
+        }
+    }
+    /// The machine's saved PATH is read with `%SystemRoot%` expanded (Windows saves it as REG_EXPAND_SZ).
+    #[cfg(windows)]
+    #[test]
+    fn the_saved_machine_path_is_read_expanded() {
+        let saved = winapi::saved_path(true).expect("the machine PATH").to_string_lossy().to_lowercase();
+        let root = env::var("SystemRoot").unwrap().to_lowercase();
+        assert!(saved.contains(&format!("{root}\\system32")), "{saved}");
+        assert!(!saved.contains("%systemroot%"), "{saved}");
+    }
+    /// After PATH (codex.exe, then codex.cmd), Codex is looked for where its official Windows installer puts it.
+    #[cfg(windows)]
+    #[test]
+    fn codex_is_also_looked_for_where_its_installer_puts_it() {
+        let installed = codex_installed_path();
+        assert!(installed.starts_with(env_path("LOCALAPPDATA")), "{}", installed.display());
+        assert!(installed.ends_with(r"Programs\OpenAI\Codex\bin\codex.exe"), "{}", installed.display());
+        let dirs = [PathBuf::from(r"C:\a"), PathBuf::from(r"C:\npm")];
+        let there = |files: &'static [&'static str]| move |p: &Path| files.iter().any(|f| p == Path::new(f));
+        let inst = PathBuf::from(r"C:\inst\codex.exe");
+        // only where the installer puts it: found
+        assert_eq!(find_codex_in(&dirs, inst.clone(), there(&[r"C:\inst\codex.exe"])), Some(inst.clone()));
+        // on PATH: PATH wins (codex.exe before codex.cmd, whatever the folder order)
+        let both = there(&[r"C:\inst\codex.exe", r"C:\npm\codex.cmd", r"C:\npm\codex.exe"]);
+        assert_eq!(find_codex_in(&dirs, inst.clone(), both), Some(PathBuf::from(r"C:\npm\codex.exe")));
+        assert_eq!(
+            find_codex_in(&dirs, inst.clone(), there(&[r"C:\npm\codex.cmd"])),
+            Some(PathBuf::from(r"C:\npm\codex.cmd"))
+        );
+        // nowhere: not found
+        assert_eq!(find_codex_in(&dirs, inst, there(&[])), None);
+    }
+    /// The Codex lines point back to the desktop app's button, not to pasting the instruction text into Codex again.
+    #[test]
+    fn codex_lines_do_not_ask_to_paste_the_instruction_text_again() {
+        for code in ["no-codex", "codex-not-logged-in", "codex-model-unavailable"] {
+            let line = reason(code);
+            assert!(!line.contains("指示文"), "{code}: {line}");
+            assert!(line.contains("codex"), "{code}: {line}");
+            if cfg!(windows) && code != "no-codex" {
+                assert!(line.contains("「このパソコンで受け取る」をもう一度押してください"), "{code}: {line}");
+            }
+        }
+        let none = reason("no-claude");
+        assert!(none.contains("指示文をもう一度コピーして貼ってください"), "{none}");
+        if cfg!(windows) {
+            assert!(none.contains("Codex を使うときは") && none.contains("「このパソコンで受け取る」をもう一度押してください"), "{none}");
+        } else {
+            assert!(none.contains("Mac で Codex だけを使ってつなぐ道は、いまはありません"), "{none}");
+        }
+    }
+
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {
@@ -1297,6 +1466,9 @@ mod tests {
         task_present: RefCell<bool>,
         events: RefCell<Vec<String>>,
         xml: RefCell<String>,
+        /// `refresh_path` was called / Claude Code or Codex was looked for before it (kept out of `events`).
+        refreshed: RefCell<bool>,
+        found_before_refresh: RefCell<bool>,
     }
     impl FakePlatform {
         fn new(root: &Path) -> Self {
@@ -1315,6 +1487,13 @@ mod tests {
                 task_present: RefCell::new(false),
                 events: RefCell::new(vec![]),
                 xml: RefCell::new(String::new()),
+                refreshed: RefCell::new(false),
+                found_before_refresh: RefCell::new(false),
+            }
+        }
+        fn looked(&self) {
+            if !*self.refreshed.borrow() {
+                *self.found_before_refresh.borrow_mut() = true;
             }
         }
         fn log(&self, e: &str) {
@@ -1335,12 +1514,17 @@ mod tests {
             Ok(self.root.join("me.exe"))
         }
         fn find_claude(&self) -> Option<PathBuf> {
+            self.looked();
             self.claude.clone()
+        }
+        fn refresh_path(&self) {
+            *self.refreshed.borrow_mut() = true;
         }
         fn pwsh_available(&self) -> bool {
             self.pwsh
         }
         fn find_codex(&self) -> Option<PathBuf> {
+            self.looked();
             self.codex.clone()
         }
         fn codex_login(&self, _: &Path) -> Login {

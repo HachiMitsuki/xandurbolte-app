@@ -15,6 +15,17 @@ use std::{
 };
 
 pub const STOPPED: &str = "Receiver stopped; check configuration or running instance.";
+/// 依頼のあとに会話を Claude のデスクトップアプリで開き、receiver.log に残す文を返す。
+/// アプリが無いと判断したら開かない（開くと Windows が「アプリの選択」やエラーの窓を出し、依頼のたびに人が閉じることになる）。
+pub fn open_in_desktop(installed: impl FnOnce() -> bool, open: impl FnOnce() -> Result<()>) -> &'static str {
+    if !installed() {
+        "Desktop app not installed; not opened."
+    } else if open().is_ok() {
+        "Opened in desktop app."
+    } else {
+        "Desktop app open failed."
+    }
+}
 pub struct Log {
     path: PathBuf,
     pub last: Instant,
@@ -862,13 +873,7 @@ impl Receiver {
                 && self.config.get("open_in_desktop") != Some(&Value::Bool(false))
                 && uuid(session)
             {
-                self.log.write(if !winapi::desktop_app_installed() {
-                    "Desktop app not installed; not opened."
-                } else if winapi::open_session(session).is_ok() {
-                    "Opened in desktop app."
-                } else {
-                    "Desktop app open failed."
-                });
+                self.log.write(open_in_desktop(winapi::desktop_app_installed, || winapi::open_session(session)));
             }
             Ok(sent)
         })();

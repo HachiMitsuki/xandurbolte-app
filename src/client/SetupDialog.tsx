@@ -1,4 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react';
+import { codexMacNote, codexPasteStopped, desktopButtonLabel } from '../shared/connect-guide';
 import type { CreatedApiKey } from '../shared/keys';
 import { ApiError, keyApi } from './api';
 import { GoalDialog } from './GoalDialog';
@@ -45,8 +46,8 @@ export function SetupDialog({ onConnected, onLater, onClose, connectGoalId = nul
 
   return <GoalDialog title={created ? 'あと 1 歩です' : 'Claude とつなぐ'} busy={busy} onClose={close}>
     {!created && connectGoalId && onOpenConnect && !keyOnly ? <div className="setup-flow">
-      <p><strong>はじめは「PCとつなぐ」ゴールから。</strong>ゴールの木のいちばん上にあります。開いて「指示文をコピー」を押し、自分の Claude Code か Codex に貼るだけで、このパソコンで依頼を受け取る準備と AI の口（AI からゴールを読み書きする設定）が一緒に終わります。PowerShell を自分で開く必要はありません。</p>
-      <p className="muted">パソコン版（Windows）を使っているなら、同じゴールの「このパソコンで受け取る」でも入れられます。</p>
+      <p><strong>はじめは「PCとつなぐ」ゴールから。</strong>ゴールの木のいちばん上にあります。開いて「指示文をコピー」を押し、自分の Claude Code に貼るだけで、このパソコンで依頼を受け取る準備と AI の口（AI からゴールを読み書きする設定）が一緒に終わります。PowerShell を自分で開く必要はありません。</p>
+      <p className="muted">パソコン版（Windows）を使っているなら、同じゴールの「{desktopButtonLabel}」でも入れられます。Codex を使う人は、こちらだけです（{codexPasteStopped}）。{codexMacNote}</p>
       <div className="goal-actions dialog-actions">
         <button className="goal-button" type="button" onClick={onLater}>あとで</button>
         <button className="goal-button" type="button" onClick={() => setKeyOnly(true)}>AI の口だけつなぐ</button>

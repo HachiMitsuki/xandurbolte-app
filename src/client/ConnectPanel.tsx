@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ConnectStatus } from '../shared/connect-goal';
+import { codexBrowserNote, copiedNote, desktopButtonLabel, desktopButtonNote, pasteLead } from '../shared/connect-guide';
 import type { ReceiverManifest } from '../shared/connect-instructions';
 import { buildConnectInstructions } from '../shared/connect-instructions';
 import { ApiError, connectApi } from './api';
@@ -9,7 +10,10 @@ import { connectView, expiresLabel, hhmm, isWaitingView, type ConnectView } from
 const message = (cause: unknown) => cause instanceof ApiError ? cause.message : '処理に失敗しました。もう一度お試しください。';
 const empty: ConnectStatus = { goal_id: null, code: null, machine: null, test: null };
 
-/** 「PCとつなぐ」ゴールの画面の上に出す、つなぐパネル。指示文をコピーして AI に貼ると、受け取り役が入る。 */
+/**
+ * 「PCとつなぐ」ゴールの画面の上に出す、つなぐパネル。指示文をコピーして Claude Code に貼るか、
+ * パソコン版の「このパソコンで受け取る」を押すと、受け取り役が入る。Codex の人はボタンだけ（文は connect-guide.ts）。
+ */
 export function ConnectPanel({ onDone }: { onDone?: () => void }) {
   const [status, setStatus] = useState<ConnectStatus>(empty);
   const [receiver, setReceiver] = useState<ReceiverManifest | null | undefined>(undefined);
@@ -60,7 +64,7 @@ export function ConnectPanel({ onDone }: { onDone?: () => void }) {
       const issued = await connectApi.issueCode(status.goal_id);
       lastExpires.current = issued.expires_at;
       const text = buildConnectInstructions({ origin: location.origin, code: issued.code, expires: expiresLabel(issued.expires_at), receiver });
-      try { await navigator.clipboard.writeText(text); setNote('コピーしました。自分の Claude Code か Codex に貼ってください。'); }
+      try { await navigator.clipboard.writeText(text); setNote(copiedNote()); }
       catch { setManual(text); setNote('コピーできませんでした。下の文を選んで写してください。'); }
       await load();
     } catch (cause) { if (mounted.current) setError(message(cause)); }
@@ -87,16 +91,18 @@ export function ConnectPanel({ onDone }: { onDone?: () => void }) {
     finally { if (mounted.current) setBusy(false); }
   }
   const copyButton = (label: string, lime = true) => <button className={`goal-button${lime ? ' lime' : ''}`} disabled={busy} onClick={() => { void copyInstructions(); }}>{label}</button>;
-  const desktopButton = nonce && <div className="connect-desktop">
-    <div className="goal-actions"><button className="goal-button" disabled={busy} onClick={() => { void receiveHere(); }}>このパソコンで受け取る（パソコン版）</button></div>
-    <p className="muted">パソコン版が、このパソコンに受け取り役を入れます。PowerShell は開きません。</p></div>;
+  // パソコン版の中ではボタンを出す。ふつうのブラウザでは、Codex の人にパソコン版のボタンを案内する（指示文は Claude Code だけ）。
+  const desktopButton = nonce ? <div className="connect-desktop">
+    <div className="goal-actions"><button className="goal-button" disabled={busy} onClick={() => { void receiveHere(); }}>{desktopButtonLabel}（パソコン版）</button></div>
+    <p className="muted">{desktopButtonNote}</p></div>
+    : <p className="muted connect-codex">{codexBrowserNote} <a href="/downloads/Xandurbolte_x64-setup.exe" download>パソコン版（Windows）をダウンロード</a></p>;
   const name = status.machine?.name ?? '';
   return <section className={`connect-panel${view === 'done' ? ' connect-done' : ''}`} aria-labelledby="connect-title" aria-busy={busy}>
     <h2 id="connect-title">つなぐ</h2>
     {!loaded && <p className="muted" role="status">つなぐ状況を読み込んでいます…</p>}
     {loaded && view === 'preparing' && <p role="status">受け取り役の配布の準備中です。もうしばらくお待ちください。</p>}
     {view === 'idle' && <>
-      <p>① 下のボタンで指示文をコピー　② 自分の Claude Code か Codex に貼る。AI が受け取り役を入れます（PowerShell を開く必要はありません）。</p>
+      <p>{pasteLead}</p>
       <p className="muted">貼ると AI が「住所はいつもの住所か」を 1 回聞き、「実行してよいか」を数回聞きます。内容を見て許可してください。</p>
       <div className="goal-actions">{copyButton('指示文をコピー')}</div>{desktopButton}</>}
     {view === 'code' && status.code && <>

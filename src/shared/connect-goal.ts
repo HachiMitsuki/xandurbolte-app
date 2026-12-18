@@ -1,11 +1,15 @@
+import { codexMacNote, codexPasteStopped, desktopButtonLabel } from './connect-guide';
+
 /** 「PCとつなぐ」ゴールの中身（サーバーが作る）と、つなぐ状況の形。 */
 export const connectGoalTitle = 'PCとつなぐ（このパソコンで Claude に頼めるようにする）';
 export const connectGoalIdeal = 'ゴールの画面で「Claude に頼む」を押すと、自分のパソコンの Claude Code が動き、結果がここに返る。';
-export const connectGoalBody = `このゴールの画面の「つなぐ」パネルで、指示文をコピーして自分の Claude Code か Codex に貼ると、AI がこのパソコンに「受け取り役」を入れます。
+export const connectGoalBody = `このゴールの画面の「つなぐ」パネルで、指示文をコピーして自分の Claude Code に貼ると、AI がこのパソコンに「受け取り役」を入れます。
+
+Codex を使う人は、指示文ではなく、Windows のパソコン版でこのゴールを開き「${desktopButtonLabel}」を押してください（${codexPasteStopped}）。${codexMacNote}
 
 ## 何が入るか
 - 受け取り役（小さな常駐プログラム）。ログオンしている間、1 分おきにサーバーへ依頼を見に行きます。
-- 「Claude に頼む」の依頼は、このパソコンの Claude Code が確認なしで動かします。
+- 「Claude に頼む」の依頼は、このパソコンの Claude Code（無ければ Codex）が確認なしで動かします。
 
 ## つながると
 - このゴールに「つながりました」と書かれ、テストの依頼が自動で 1 件出ます。テストが終わるとこのゴールが自動で完了します。

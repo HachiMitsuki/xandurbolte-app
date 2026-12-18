@@ -13,7 +13,10 @@ use windows_sys::Win32::{
     Storage::FileSystem::*,
     System::{Diagnostics::ToolHelp::*, Threading::*},
     UI::{
-        Shell::{AssocQueryStringW, ShellExecuteW, ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_IS_PROTOCOL, ASSOCSTR_COMMAND, ASSOCSTR_FRIENDLYAPPNAME},
+        Shell::{
+            AssocQueryStringW, ShellExecuteExW, ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_IS_PROTOCOL, ASSOCSTR, ASSOCSTR_COMMAND,
+            ASSOCSTR_FRIENDLYAPPNAME, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
+        },
         WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL},
     },
 };
@@ -43,6 +46,37 @@ pub fn move_file(from: &Path, to: &Path, replace: bool) -> Result<()> {
 }
 pub fn missing() -> bool {
     matches!(unsafe { GetLastError() }, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
+}
+/// The PATH saved for the machine (`machine`) or for the user: what a newly opened window and the scheduled task get.
+/// `%…%` is expanded with this process's variables (RegGetValueW does it for REG_EXPAND_SZ). None when it is not
+/// there or cannot be read. Only the folder list comes in; nothing is written.
+pub fn saved_path(machine: bool) -> Option<std::ffi::OsString> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    let (root, key) = if machine {
+        (HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment")
+    } else {
+        (HKEY_CURRENT_USER, "Environment")
+    };
+    let (key, name) = (wide(key), wide("Path"));
+    let mut buf: Vec<u16> = vec![0; 8192];
+    // The expanded size is only known after a try: grow and try again (a few times at most).
+    for _ in 0..4 {
+        let mut bytes = u32::try_from(buf.len() * 2).ok()?;
+        let status = unsafe {
+            RegGetValueW(root, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr().cast(), &mut bytes)
+        };
+        match status {
+            ERROR_SUCCESS => {
+                let text = &buf[..(bytes as usize / 2).min(buf.len())];
+                let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());
+                return Some(std::ffi::OsString::from_wide(&text[..end]));
+            }
+            ERROR_MORE_DATA => buf = vec![0; (bytes as usize / 2).max(buf.len()) * 2],
+            _ => return None,
+        }
+    }
+    None
 }
 pub fn unique() -> Result<String> {
     let mut bytes = [0u8; 16];
@@ -301,42 +335,102 @@ pub fn hidden_console(exe: &Path, args: &[String], cwd: &Path) -> Result<u32> {
 /// 入っていないパソコンで開くと、Windows が「アプリの選択」の窓を出す（依頼が終わるたびに出てしまう。
 /// 2026-12-18 に Windows サンドボックスで確かめた）。ASSOCF_INIT_IGNOREUNKNOWN で「アプリの選択」への逃げ道を数えない。
 /// ストア版（MSIX）の Claude アプリは「開くコマンド」を持たない（AppX の起動）ので、「開くアプリの名前」でも確かめる。
+/// アプリを消したあとに登録だけが残ったパソコン（開くコマンドの実行ファイルが無い）も「入っていない」とみなす
+/// （開いても必ず失敗する。開く所でもエラーの窓を出させないが、先に分かる物は開かない）。
 pub fn desktop_app_installed() -> bool {
     link_registered("claude")
 }
 fn link_registered(scheme: &str) -> bool {
-    let query = |kind, verb: Option<&str>| {
-        let mut length = 0u32;
-        let verb = verb.map(wide);
-        let result = unsafe {
-            AssocQueryStringW(
-                ASSOCF_IS_PROTOCOL | ASSOCF_INIT_IGNOREUNKNOWN,
-                kind,
-                wide(scheme).as_ptr(),
-                verb.as_ref().map_or(null(), |v| v.as_ptr()),
-                null_mut(),
-                &mut length,
-            )
-        };
-        result >= 0 && length > 1
-    };
-    query(ASSOCSTR_COMMAND, Some("open")) || query(ASSOCSTR_FRIENDLYAPPNAME, None)
+    match assoc_text(scheme, ASSOCSTR_COMMAND, Some("open")) {
+        // 開くコマンドがあれば、その実行ファイルがあるかを見る（場所がドライブから書かれていない形は Windows が探すので、ここでは「ある」）。
+        Some(command) => command_program(&command, |name| std::env::var(name).ok()).is_none_or(|program| program.is_file()),
+        None => assoc_text(scheme, ASSOCSTR_FRIENDLYAPPNAME, None).is_some(),
+    }
 }
-pub fn open_session(session: &str) -> Result<()> {
-    unsafe {
-        let result = ShellExecuteW(
-            null_mut(),
-            wide("open").as_ptr(),
-            wide(format!("claude://resume?session={session}")).as_ptr(),
-            null(),
-            null(),
-            SW_SHOWNORMAL,
-        );
-        if result as isize <= 32 {
-            Err(())
-        } else {
-            Ok(())
+/// リンクの種類（scheme）を開く設定の文字（開くコマンド・開くアプリの名前）。無い・空なら None。
+/// ASSOCF_INIT_IGNOREUNKNOWN で「アプリの選択」への逃げ道を数えない。
+fn assoc_text(scheme: &str, kind: ASSOCSTR, verb: Option<&str>) -> Option<String> {
+    let scheme = wide(scheme);
+    let verb = verb.map(wide);
+    let verb = verb.as_ref().map_or(null(), |v| v.as_ptr());
+    let flags = ASSOCF_IS_PROTOCOL | ASSOCF_INIT_IGNOREUNKNOWN;
+    let mut length = 0u32;
+    if unsafe { AssocQueryStringW(flags, kind, scheme.as_ptr(), verb, null_mut(), &mut length) } < 0 || length <= 1 {
+        return None;
+    }
+    let mut buffer = vec![0u16; length as usize];
+    if unsafe { AssocQueryStringW(flags, kind, scheme.as_ptr(), verb, buffer.as_mut_ptr(), &mut length) } < 0 {
+        return None;
+    }
+    let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    let text = String::from_utf16_lossy(&buffer[..end]);
+    (!text.trim().is_empty()).then_some(text)
+}
+/// 開くコマンド（例: `"C:\Users\a\AppData\Local\AnthropicClaude\claude.exe" "%1"`）から実行ファイルの場所を取り出す。
+/// 引用符の中、引用符が無ければ「.exe」まで（空白を含む場所がそのまま書かれることがある）、それも無ければ最初の空白まで。
+/// `%LOCALAPPDATA%` のような書き方は環境変数で置き換える。ドライブ（`C:\`）か `\\server\` から始まらない場所は None
+/// （`claude.exe` だけなどは Windows が探す場所を決めるので、ここでは「無い」と決めない）。
+fn command_program(command: &str, env: impl Fn(&str) -> Option<String>) -> Option<std::path::PathBuf> {
+    let command = command.trim_start();
+    let program = if let Some(quoted) = command.strip_prefix('"') {
+        quoted.split('"').next().unwrap_or("")
+    } else {
+        // ASCII の小文字にしても長さは変わらないので、見つけた位置をそのまま元の文字に使える。
+        match command.to_ascii_lowercase().find(".exe") {
+            Some(end) => &command[..end + 4],
+            None => command.split_whitespace().next().unwrap_or(""),
         }
+    };
+    let program = expand_variables(program.trim(), &env);
+    let path = Path::new(&program);
+    path.is_absolute().then(|| path.to_path_buf())
+}
+/// `%NAME%` を環境変数の値に置き換える。値の無い名前は、そのまま残す。
+fn expand_variables(text: &str, env: &impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('%').filter(|&end| end > 0).and_then(|end| env(&after[..end]).map(|value| (end, value))) {
+            Some((end, value)) => {
+                out.push_str(&value);
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+/// 会話を Claude のデスクトップアプリで開く。先に desktop_app_installed で確かめてから呼ぶ。
+pub fn open_session(session: &str) -> Result<()> {
+    shell_open(&format!("claude://resume?session={session}"))
+}
+/// リンクを開く。SEE_MASK_FLAG_NO_UI で、開けなかったときに Windows がエラーの窓を出さない。
+/// 登録だけが残ったリンクを ShellExecuteExW で開くと、この指定が無ければリンクを題にした窓が出て、閉じるまで戻らなかった。
+/// 指定ありでは 0.4 秒で失敗が返った（2026-12-18 にこのパソコンで確かめた。0.2.3 までの ShellExecuteW〈親の窓なし〉は、
+/// 指定が無くても窓を出さずに失敗が返った）。開くアプリがまったく無いときの「アプリの選択」の窓は、この指定では
+/// 止まらなかった（同じ日に確かめた）ので、先に desktop_app_installed で確かめるのが本筋。
+/// SEE_MASK_NOASYNC は、開き終わるまで待ってから戻る（すぐ終わる `--once` でも開く処理が途中で切れないように）。
+fn shell_open(link: &str) -> Result<()> {
+    let verb = wide("open");
+    let file = wide(link);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+        lpVerb: verb.as_ptr(),
+        lpFile: file.as_ptr(),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
+    };
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        Err(())
+    } else {
+        Ok(())
     }
 }
 /// Makes `link` (a folder that must not exist yet) a directory junction to the folder `target`, so that whatever
@@ -412,12 +506,115 @@ pub fn remove_link(link: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_VOLATILE,
+        REG_SZ,
+    };
+
+    /// 試しのためだけのリンクの種類を、このユーザーの登録簿（HKCU\Software\Classes）に作り、終わったら消す。
+    /// 消し損ねても再起動で消える形（REG_OPTION_VOLATILE）で作る。
+    struct TempScheme(String);
+    impl TempScheme {
+        fn new(command: &str) -> Self {
+            let scheme = format!("xandurbolte-test-{}", unique().unwrap());
+            let root = format!(r"Software\Classes\{scheme}");
+            set_value(&root, None, &format!("URL:{scheme}"));
+            set_value(&root, Some("URL Protocol"), "");
+            set_value(&format!(r"{root}\shell\open\command"), None, command);
+            Self(scheme)
+        }
+    }
+    impl Drop for TempScheme {
+        fn drop(&mut self) {
+            unsafe {
+                RegDeleteTreeW(HKEY_CURRENT_USER, wide(format!(r"Software\Classes\{}", self.0)).as_ptr());
+            }
+        }
+    }
+    fn set_value(key: &str, name: Option<&str>, value: &str) {
+        let mut handle: HKEY = null_mut();
+        let name = name.map(wide);
+        let data = wide(value);
+        unsafe {
+            let created = RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                wide(key).as_ptr(),
+                0,
+                null(),
+                REG_OPTION_VOLATILE,
+                KEY_WRITE,
+                null(),
+                &mut handle,
+                null_mut(),
+            );
+            assert_eq!(created, 0);
+            let written = RegSetValueExW(
+                handle,
+                name.as_ref().map_or(null(), |n| n.as_ptr()),
+                0,
+                REG_SZ,
+                data.as_ptr().cast(),
+                (data.len() * 2) as u32,
+            );
+            RegCloseKey(handle);
+            assert_eq!(written, 0);
+        }
+    }
+    const GONE: &str = r#""C:\xandurbolte-missing-dir\missing-app.exe" "%1""#;
 
     #[test]
     fn link_registered_tells_a_missing_scheme_from_a_present_one() {
         // https はどの Windows にも開くアプリ（Edge）がある。無い名前は「アプリの選択」に逃げても false。
         assert!(link_registered("https"));
         assert!(!link_registered("xandurbolte-no-such-scheme-test"));
+    }
+
+    #[test]
+    fn link_registered_says_no_when_the_program_is_gone() {
+        // アプリを消したあとに登録だけが残った形（開くコマンドの実行ファイルが無い）は「無い」。
+        let gone = TempScheme::new(GONE);
+        assert!(!link_registered(&gone.0));
+        // 実行ファイルがあれば「ある」（開きはしない）。
+        let system = std::env::var("SystemRoot").unwrap();
+        let present = TempScheme::new(&format!(r#""{system}\System32\cmd.exe" /c exit "%1""#));
+        assert!(link_registered(&present.0));
+    }
+
+    #[test]
+    fn opening_a_link_whose_program_is_gone_shows_no_dialog() {
+        // ShellExecuteExW で SEE_MASK_FLAG_NO_UI が無いと、ここでリンクを題にした窓が出て、閉じるまで戻らない（2026-12-18 に確かめた）。
+        // 5 秒で戻らなければ、窓が出ている（失敗）。
+        let gone = TempScheme::new(GONE);
+        let link = format!("{}://resume?session=x", gone.0);
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(shell_open(&link));
+        });
+        let result = receive
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("opening did not return: Windows is showing a dialog");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn command_program_reads_the_program_part() {
+        let env = |name: &str| name.eq_ignore_ascii_case("LOCALAPPDATA").then(|| r"C:\Users\a\AppData\Local".to_owned());
+        let path = |s: &str| Some(std::path::PathBuf::from(s));
+        let app = r"C:\Users\a\AppData\Local\AnthropicClaude\claude.exe";
+        assert_eq!(command_program(r#""C:\Users\a\AppData\Local\AnthropicClaude\claude.exe" "%1""#, env), path(app));
+        assert_eq!(command_program(r#"  "%LOCALAPPDATA%\AnthropicClaude\claude.exe" "%1""#, env), path(app));
+        assert_eq!(command_program(r#"%LocalAppData%\AnthropicClaude\claude.exe %1"#, env), path(app));
+        // 引用符の無い、空白を含む場所は「.exe」まで（大文字でも）
+        assert_eq!(
+            command_program(r#"C:\Program Files\Claude\Claude.EXE --protocol "%1""#, env),
+            path(r"C:\Program Files\Claude\Claude.EXE")
+        );
+        assert_eq!(command_program(r#"\\server\share\claude.exe "%1""#, env), path(r"\\server\share\claude.exe"));
+        // ドライブから書かれていない形・値の無い環境変数は決めない（Windows が探す）
+        assert_eq!(command_program(r#"claude.exe "%1""#, env), None);
+        assert_eq!(command_program("rundll32 url.dll,FileProtocolHandler %1", env), None);
+        assert_eq!(command_program(r#""%NOT_SET_FOR_TEST%\claude.exe" "%1""#, env), None);
+        assert_eq!(command_program("", env), None);
     }
 
     /// Claude アプリが入ったパソコンで手で回す（入っていない機械では失敗するので普段は飛ばす）:

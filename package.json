@@ -1,6 +1,6 @@
 {
   "name": "xandurbolte",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "description": "Addness と同じ機能の自作アプリ（v1 は自分用・Cloudflare）",
   "scripts": {
     "dev": "vite",
@@ -17,8 +17,8 @@
     "url": "git+https://github.com/HachiMitsuki/xandurbolte-app.git"
   },
   "keywords": [],
-  "author": "",
-  "license": "SEE LICENSE IN LICENSE.md",
+  "author": "HachiMitsuki",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "bugs": {
     "url": "https://github.com/HachiMitsuki/xandurbolte-app/issues"

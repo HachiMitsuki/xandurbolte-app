@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Machine } from '../shared/claude-requests';
+import { addByDesktopStep, codexMacNote, copiedNote, desktopButtonLabel } from '../shared/connect-guide';
 import type { ReceiverManifest } from '../shared/connect-instructions';
 import { buildConnectInstructions } from '../shared/connect-instructions';
 import { ApiError, connectApi, machineApi } from './api';
@@ -67,7 +68,7 @@ export function MachinePanel() {
       const issued = await connectApi.issueCode();
       setExpires(issued.expires_at);
       const text = buildConnectInstructions({ origin: location.origin, code: issued.code, expires: expiresLabel(issued.expires_at), receiver });
-      try { await navigator.clipboard.writeText(text); setNote('コピーしました。足したいパソコンの Claude Code か Codex に貼ってください。'); }
+      try { await navigator.clipboard.writeText(text); setNote(copiedNote(true)); }
       catch { setManual(text); setNote('コピーできませんでした。下の文を選んで写してください。'); }
     } catch (cause) { if (mounted.current) setError(message(cause)); }
     finally { if (mounted.current) setBusy(false); }
@@ -103,14 +104,15 @@ export function MachinePanel() {
       {modal.kind === 'add' ? <div className="connect-add">
         <p>足したいパソコンで、どちらかをします。PowerShell を自分で開く必要はありません。</p>
         <ol>
-          <li>下の「指示文をコピー」を押し、足したいパソコンの Claude Code か Codex に貼る。AI が受け取り役を入れます（「住所はいつもの住所か」を 1 回、「実行してよいか」を数回聞くので、内容を見て許可してください）。</li>
-          <li>足したいパソコンでパソコン版（Windows）を開き、この画面の「このパソコンで受け取る」を押す。</li>
+          <li>下の「指示文をコピー」を押し、足したいパソコンの Claude Code に貼る。AI が受け取り役を入れます（「住所はいつもの住所か」を 1 回、「実行してよいか」を数回聞くので、内容を見て許可してください）。</li>
+          <li>{addByDesktopStep}</li>
         </ol>
+        <p className="muted">{codexMacNote}</p>
         <p className="muted">パソコンの名前は、そのパソコンの名前になります（同じ名前があれば「（2）」が付きます）。つながると、下の一覧に出ます。</p>
         {receiver === undefined && <p role="status" className="muted">受け取り役の配布を読み込んでいます…</p>}
         {receiver === null && !error && <p role="status">受け取り役の配布の準備中です。もうしばらくお待ちください。</p>}
         {receiver && <div className="goal-actions"><button className="goal-button lime" disabled={busy} onClick={() => { void copyInstructions(); }}>{expires ? 'もう一度コピー' : '指示文をコピー'}</button></div>}
-        {receiver && nonce && <div className="goal-actions"><button className="goal-button" disabled={busy} onClick={() => { void receiveHere(); }}>このパソコンで受け取る（パソコン版）</button></div>}
+        {receiver && nonce && <div className="goal-actions"><button className="goal-button" disabled={busy} onClick={() => { void receiveHere(); }}>{desktopButtonLabel}（パソコン版）</button></div>}
         {expires && <p role="status">AI に貼って待っています（{hhmm(expires)}まで使えます）。もう一度コピーすると新しい鍵になり、前の鍵は使えなくなります。</p>}
         {note && <p role="status" className="muted">{note}</p>}
         {manual && <textarea className="connect-manual" readOnly rows={8} value={manual} aria-label="指示文" onFocus={(event) => event.currentTarget.select()} />}

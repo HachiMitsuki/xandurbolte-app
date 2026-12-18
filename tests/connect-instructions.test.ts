@@ -19,7 +19,7 @@ describe('AI に貼る指示文', () => {
     // 手順書に元からある <理由コード> 以外の <…> の印は残らない
     expect([...text.matchAll(/<[^>\n]*>/g)].map((m) => m[0])).toEqual(['<理由コード>']);
     expect(text).toContain(`- サーバー: ${input.origin}`);
-    expect(text).toContain(`Windows の PowerShell: & "$env:TEMP\\xandurbolte-receiver-x64.exe" --setup --server ${input.origin} --code ${code}`);
+    expect(text).toContain(`Windows の PowerShell: & "$env:TEMP\\xandurbolte-receiver-x64.exe" --setup --runner claude --server ${input.origin} --code ${code}`);
   });
 
   it('つなぐ鍵が出るのは「値」の行と手順 5 のコマンドの行（Windows 2 行・Mac 1 行）だけ', () => {
@@ -63,18 +63,36 @@ describe('AI に貼る指示文', () => {
     const lines = text.split('\n');
     expect(lines[lines.indexOf(line!) - 1]).toMatch(/^2\. /);
     // 手順 6 の「同じコマンドをくり返さない」は、この NG だけ別だと書いてある
-    expect(text).toContain('同じコマンドをくり返さない（claude-not-logged-in・codex-not-logged-in・codex-model-unavailable だけは別');
+    expect(text).toContain('同じコマンドをくり返さない（claude-not-logged-in だけは別');
     expect(text).toContain('5 分にする');
   });
 
-  it('v4: Claude Code が無ければ Codex で動かし、Codex の NG の直し方を持ち主に頼ませる', () => {
+  it('v5: Claude Code 専用。Codex 向けの手順は無く、Codex に貼られたら手順の前で止まってパソコン版のボタンを案内させる', () => {
     const text = buildConnectInstructions(input);
-    expect(text).toContain('・v4）');
-    expect(text).toContain('Claude Code（無ければ Codex）を動かして');
-    expect(text).toContain('`codex --version` を確かめる');
-    expect(text).toContain('RESULT=NG codex-not-logged-in なら持ち主にターミナルで `codex login`');
-    expect(text).toContain('RESULT=NG codex-model-unavailable なら');
+    expect(text).toContain('（Claude Code への手順書・v5）');
+    expect(text).toContain('あなた（このパソコンの Claude Code）へ');
+    // Codex で入れる手順・Codex の NG の直し方は消えた（2026-12-18 の試しで、Codex に貼る道は Codex 側に止められた）
+    for (const gone of ['`codex --version`', 'codex login', 'codex-not-logged-in', 'codex-model-unavailable', 'サンドボックスの外', '無ければ Codex']) {
+      expect(text).not.toContain(gone);
+    }
+    // Codex に貼られたときは、どのコマンドより前で止まり、パソコン版のボタンを案内する
+    const stop = text.split('\n').find((line) => line.startsWith('あなたが Claude Code でない（Codex など）なら'));
+    expect(stop).toBeDefined();
+    expect(stop).toContain('ここで止まり');
+    expect(stop).toContain('Windows のパソコン版');
+    expect(stop).toContain('「このパソコンで受け取る」を押してください');
+    expect(stop).toContain('Codex だけの Mac はいまはつなげません');
+    expect(text.indexOf(stop!)).toBeLessThan(text.indexOf('## 値'));
+    expect(stop).not.toContain(code);
+    // Claude Code が無いときは止まって、入れてもらう（自分で入れない・Codex は探さない）
+    const step2 = text.split('\n').find((line) => line.startsWith('2. '));
+    expect(step2).toContain('`claude --version` が動くか確かめる。動かなければ止まり');
+    expect(step2).toContain('自分で入れない');
     expect(text).toContain('Claude Code や Codex を自分で入れること');
+    // 受け取り役にも Claude Code を選ばせる（見つからなければ、黙って Codex にせず no-claude で止まる）
+    const setupLines = text.split('\n').filter((line) => line.includes('--setup'));
+    expect(setupLines).toHaveLength(3);
+    for (const line of setupLines) expect(line).toContain('--setup --runner claude --server ');
   });
 
   it('住所の末尾の / があってもなくても同じ文になる', () => {

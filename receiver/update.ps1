@@ -38,6 +38,7 @@ $idleMessages = @(
     'Finish connection failed; will retry.'
     'Finish rejected; protected result archived.'
     'Opened in desktop app.'
+    'Desktop app not installed; not opened.'
     'Desktop app open failed.'
     'Desktop run watching.'
     'Desktop runs file unreadable; set aside.'

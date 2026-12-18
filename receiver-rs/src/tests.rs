@@ -1054,3 +1054,29 @@ fn a_result_that_cannot_be_sent_does_not_stop_the_other_heartbeats() {
     assert_eq!(beats[0]["ids"], json!([WATCHED]));
     assert!(tmp.join("finish.dpapi").exists(), "the result is kept to retry");
 }
+/// 2026-12-18: on a PC without the Claude desktop app, opening `claude://resume` after a request made Windows show
+/// a dialog every time (seen in Windows Sandbox with receiver 0.2.1). The app is checked first, and when it is
+/// missing nothing is opened at all; the log line says so.
+#[test]
+fn the_desktop_app_is_not_opened_when_it_is_missing() {
+    let mut opened = false;
+    let note = receiver::open_in_desktop(
+        || false,
+        || {
+            opened = true;
+            Ok(())
+        },
+    );
+    assert_eq!(note, "Desktop app not installed; not opened.");
+    assert!(!opened, "nothing may be opened when the app is missing");
+    assert_eq!(receiver::open_in_desktop(|| true, || Ok(())), "Opened in desktop app.");
+    assert_eq!(receiver::open_in_desktop(|| true, || Err(())), "Desktop app open failed.");
+    // Every line it returns is one receiver.log accepts (the log drops any other text).
+    let tmp = Temp::new();
+    let mut log = receiver::Log::new(&tmp.path);
+    for line in ["Desktop app not installed; not opened.", "Opened in desktop app.", "Desktop app open failed."] {
+        let before = log.revision;
+        log.write(line);
+        assert_eq!(log.revision, before + 1, "{line}");
+    }
+}

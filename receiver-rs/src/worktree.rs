@@ -135,17 +135,25 @@ pub fn same_path(a: impl AsRef<Path>, b: impl AsRef<Path>) -> bool {
     };
     norm(a.as_ref()) == norm(b.as_ref())
 }
-/// `path` is `folder` or inside it.
+/// The same folder, also when one of the two goes through a link. Why: git names the real folder
+/// (`rev-parse --show-toplevel`), and so does Claude Code for a conversation's folder, while the setting may name
+/// it through a link (macOS: `/var` is a link to `/private/var`; Windows: a junction). Without this, the check
+/// "the working folder is the top of a git repository" failed on macOS (2026-12-18, the Mac build of 0.3.0).
+fn same_folder(a: impl AsRef<Path>, b: impl AsRef<Path>) -> bool {
+    let (a, b) = (a.as_ref(), b.as_ref());
+    same_path(a, b) || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if same_path(&x, &y))
+}
+/// `path` is `folder` or inside it (also through a link: the deepest folder of `path` that exists is compared
+/// by its real path).
 fn inside(path: &str, folder: &Path) -> bool {
-    let mut p = PathBuf::from(path);
-    loop {
-        if same_path(&p, folder) {
-            return true;
-        }
-        if !p.pop() {
-            return false;
-        }
+    let within = |p: &Path, f: &Path| p.ancestors().any(|a| same_path(a, f));
+    if within(Path::new(path), folder) {
+        return true;
     }
+    let Ok(real) = fs::canonicalize(folder) else {
+        return false;
+    };
+    Path::new(path).ancestors().find_map(|a| fs::canonicalize(a).ok()).is_some_and(|p| within(&p, &real))
 }
 fn is_ancestor(config: &Record, main: &Path, commit: &str, of: &str) -> bool {
     git(config, main, &["merge-base", "--is-ancestor", commit, of]).is_ok_and(|o| o.code == Some(0))
@@ -357,13 +365,13 @@ pub fn prepare(dir: &Path, home: &Path, config: &Record, request: &Record) -> Op
         let _ = git(config, &main, &["worktree", "prune"]);
     }
     let session = s(request, "claude_session_id");
-    if !session.is_empty() && !sessions::session_cwd(home, session).is_some_and(|cwd| same_path(&cwd, &path)) {
+    if !session.is_empty() && !sessions::session_cwd(home, session).is_some_and(|cwd| same_folder(&cwd, &path)) {
         return None;
     }
     let top = git(config, &main, &["rev-parse", "--show-toplevel"]).ok().filter(|o| o.ok)?;
     let base = git(config, &main, &["symbolic-ref", "-q", "--short", "HEAD"]).ok().filter(|o| o.ok)?;
     let base = text(&base.out);
-    if !same_path(text(&top.out), &main)
+    if !same_folder(text(&top.out), &main)
         || base.is_empty()
         || fs::symlink_metadata(&path).is_ok()
         || !ensure_ignored(config, &main)
@@ -1031,6 +1039,38 @@ mod tests {
         put(&mut other, "working_directory", f.main.join("days").to_string_lossy().into_owned());
         assert!(prepare(&f.dir, &f.home, &other, &request(A)).is_none());
         assert!(read_all(&f.dir).is_empty() && !f.main.join(".claude").exists());
+    }
+
+    /// macOS: temp folders are under `/var`, a link to `/private/var`, and git and Claude Code name the real
+    /// folder. The 0.3.0 Mac build failed here (prepare said "not the top of a repository"). A junction does the
+    /// same on Windows (git names the real folder there too).
+    #[test]
+    fn a_working_folder_reached_through_a_link_still_gets_worktrees() {
+        if !have_git() {
+            return;
+        }
+        let f = fixture("linked");
+        let link = f.main.parent().unwrap().join("リンク越しの作業場");
+        winapi::junction(&link, &f.main).unwrap();
+        let mut config = f.config.clone();
+        put(&mut config, "working_directory", link.to_string_lossy().into_owned());
+        let a = prepare(&f.dir, &f.home, &config, &request(A)).expect("a worktree through the link");
+        let pa = PathBuf::from(s(&a.entry, "path"));
+        assert!(pa.join("README.md").is_file() && pa.join("データ/月次/通帳.csv").is_file());
+        finish(&f.dir, &config, A, &done("A"), "A");
+        // A conversation open in it, recorded by its real folder: still counts as inside, so it is not removed.
+        let real = f.main.join(".claude").join("worktrees").join("xb-aaaaaaaa");
+        assert!(inside(&real.join("sub").to_string_lossy(), &pa));
+        let pid = std::process::id();
+        let session = f.home.join(format!("sessions/{pid}.json"));
+        fs::write(&session, json!({"pid": pid, "sessionId": "dddddddd-4444-4444-8444-dddddddddddd", "cwd": real, "status": "idle", "entrypoint": "cli"}).to_string()).unwrap();
+        assert_eq!(sweep(&f.dir, &f.home, &config, &[]), Vec::<&str>::new());
+        assert!(pa.join("データ").is_dir());
+        fs::remove_file(&session).unwrap();
+        assert_eq!(sweep(&f.dir, &f.home, &config, &[]), [LOG_CLEANED]);
+        assert!(!pa.exists() && f.main.join("データ/月次/通帳.csv").is_file());
+        winapi::remove_link(&link).unwrap();
+        assert!(f.main.join("README.md").is_file());
     }
 
     #[test]

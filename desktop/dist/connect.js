@@ -44,7 +44,7 @@
 
   function confirmScreen() {
     render(
-      'このパソコンで、サンダーボルトの依頼を受け取れるようにします。受け取り役（小さな常駐プログラム）を入れ、ログオンしている間 1 分おきに依頼を見に行きます。依頼は確認なしの Claude Code で動きます。',
+      'このパソコンで、サンダーボルトの依頼を受け取れるようにします。受け取り役（小さな常駐プログラム）を入れ、ログオンしている間 1 分おきに依頼を見に行きます。依頼は確認なしの Claude Code（無ければ Codex）で動きます。',
       [['はい・入れる', run], ['やめる', leave, true]]
     );
   }
@@ -58,7 +58,7 @@
 
   function login() {
     invoke('connect_login').catch(function () {
-      render('ログインの窓を開けませんでした。Claude Code が入っているか確かめてください。', [['もう一度', loginScreen], ['やめる', leave, true]]);
+      render('ログインの窓を開けませんでした。Claude Code が入っているか確かめてください。このパソコン版を開いたあとに Claude Code を入れたときは、画面右下のトレイのアイコンを右クリックして「終了」を選び、パソコン版を開き直してから、もう一度ボタンを押してください。', [['もう一度', loginScreen], ['やめる', leave, true]]);
     });
   }
 
@@ -70,7 +70,7 @@
           render('このパソコンで依頼を受け取れるようになりました。1〜2 分でテストの依頼が返り、ゴールが緑になります。', [['サンダーボルトに戻る', leave]]);
         } else if (result.reason === 'no-claude') {
           render(
-            'Claude Code が入っていません。公式の入れ方（PowerShell の 1 行）を裏で動かして入れますか？　入れたあと、Claude へのログインを案内します。',
+            'Claude Code も Codex も見つかりません。Claude Code を公式の入れ方（PowerShell の 1 行）を裏で動かして入れますか？　入れたあと、Claude へのログインを案内します。Codex を使うときは［やめる］を押し、Codex を入れて codex login をしてから、もう一度「このパソコンで受け取る」を押してください（パソコン版を開き直す必要はありません）。',
             [['はい・入れる', installClaude], ['やめる', leave, true]]
           );
         } else if (result.reason === 'claude-not-logged-in') {
