@@ -18,6 +18,7 @@ import { GROK_WAIT_MS } from './grok';
 import { createMachineRoutes } from './machine';
 import { createMachineConnectRoutes } from './machine-connect';
 import { createLineNotifyRoutes } from './line-notify';
+import { createPushRoutes, type PushRuntime } from './push-routes';
 import { dailyLimitMessage, logUnexpectedError } from './database-errors';
 import { ensureMigrations } from './auto-migrate';
 import { isObject } from './goal-validation';
@@ -53,6 +54,8 @@ export interface Bindings {
   /** パソコンをつなぐ鍵（xbc_）の有効な分数（1〜1440 の整数・既定 30）。 */
   MACHINE_CONNECT_CODE_MINUTES?: string;
   LINE_NOTIFY_SHARED_SECRET?: string;
+  FCM_SERVICE_ACCOUNT_JSON?: string;
+  PUSH_TICK_SECRET?: string;
   LINE_DAI_CHANNEL_ACCESS_TOKEN?: string;
   LINE_NOTIFY_TO_USER_ID?: string;
   /** Workers AI（議事録の文字起こし）。無ければ文字起こしは 503。 */
@@ -78,7 +81,7 @@ async function signupLimitHit(users: UserStore, limits: SignupLimits): Promise<k
   return null;
 }
 
-export function createApp(options: { stores?: Stores; now?: () => Date; fetch?: typeof fetch; grokWaitMs?: number; grokPollMs?: number } = {}) {
+export function createApp(options: PushRuntime & { stores?: Stores; now?: () => Date; grokWaitMs?: number; grokPollMs?: number } = {}) {
   const app = new Hono<AppEnv>();
   const now = options.now ?? (() => new Date());
 
@@ -113,7 +116,8 @@ export function createApp(options: { stores?: Stores; now?: () => Date; fetch?: 
         return c.json({ error: 'この送信元からの操作は許可されていません。' }, 403);
       }
       const contentType = c.req.header('Content-Type')?.split(';')[0]?.trim().toLowerCase();
-      const needsJson = c.req.method !== 'DELETE' || (await c.req.text()).length > 0;
+      const emptyTick = c.req.method === 'POST' && c.req.path === '/api/push/tick' && !c.req.raw.body;
+      const needsJson = !emptyTick && (c.req.method !== 'DELETE' || (await c.req.text()).length > 0);
       if (needsJson && contentType !== 'application/json') {
         return c.json({ error: 'Content-Type に application/json を指定してください。' }, 415);
       }
@@ -234,9 +238,10 @@ export function createApp(options: { stores?: Stores; now?: () => Date; fetch?: 
 
   // Keep the common API checks, then handle this Bearer-only route before session routes.
   app.route('/api/notify', createLineNotifyRoutes(now, options.fetch ?? fetch));
+  app.route('/api/push', createPushRoutes(now, options));
   app.route('/api/update', createUpdateRoutes(now, options.fetch ?? fetch));
   app.route('/api', createGoalRoutes(now));
-  app.route('/api/machine', createMachineRoutes(now));
+  app.route('/api/machine', createMachineRoutes(now, options));
   // ログインも鍵も要らない（つなぐ鍵がその代わり）。/api/machine/* の鍵の確かめの外に置く。
   app.route('/api/machine-connect', createMachineConnectRoutes(now));
   app.route('/', createMcpRoutes(now, options.stores, {

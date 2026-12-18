@@ -9,6 +9,7 @@ import { isObject } from './goal-validation';
 import { heartbeatIdsMax } from './stores/claude-d1';
 import { completeConnectGoalIfTest, createConnectTest } from './connect-goal';
 import type { Stores } from './stores/types';
+import { backgroundPush, type PushRuntime } from './push-routes';
 
 type MachineEnv = AppEnv & { Variables: AppEnv['Variables'] & { machine: MachineRecord } };
 /**
@@ -40,7 +41,7 @@ export function readLoad(data: unknown): MachineLoad {
   const capacity = Number.isSafeInteger(data.capacity) && (data.capacity as number) >= 1 && (data.capacity as number) <= 3 ? data.capacity as number : 1;
   return { running: data.running as number, capacity };
 }
-export function createMachineRoutes(now: () => Date) {
+export function createMachineRoutes(now: () => Date, runtime: PushRuntime = {}) {
   const app = new Hono<MachineEnv>();
   app.use('*', async (c, next) => {
     const secret = /^Bearer (xbm_[a-zA-Z0-9_-]{43})$/i.exec(c.req.header('Authorization') ?? '')?.[1];
@@ -62,6 +63,7 @@ export function createMachineRoutes(now: () => Date) {
     await announceFirstVisit(stores, machine, timestamp);
     await stores.machines.touch(machine.id, timestamp, load);
     const request = await stores.claudeRequests.claim(machine, timestamp, load);
+    backgroundPush(c, timestamp, runtime);
     if (!request) return c.body(null, 204);
     // 個人のゴールは今までと同じ読み取り。グループのゴールは、依頼文にグループ名の1行を足す。窓口の形は変えない。
     const access = await findGoalAccess(stores, machine.user_id, request.goal_id);
@@ -83,7 +85,9 @@ export function createMachineRoutes(now: () => Date) {
     if (!load || !ids) return c.json({ error: 'ids（依頼の ID の並び）・running・capacity を確認してください。' }, 400);
     await announceFirstVisit(stores, machine, timestamp);
     await stores.machines.touch(machine.id, timestamp, load);
-    return c.json({ extended: await stores.claudeRequests.heartbeat(machine, ids, timestamp) });
+    const extended = await stores.claudeRequests.heartbeat(machine, ids, timestamp);
+    backgroundPush(c, timestamp, runtime);
+    return c.json({ extended });
   });
   app.post('/requests/:id/finish', async (c) => {
     const stores = c.get('stores'), machine = c.get('machine'), id = c.req.param('id');
@@ -103,6 +107,7 @@ export function createMachineRoutes(now: () => Date) {
       return c.json({ error: '動いている依頼だけ結果を返せます。' }, 400);
     }
     // 「PCとつなぐ」のテストの依頼が done で終わったら、ゴールを完了にする（done のときだけ引く。失敗しても返事は変えない）。
+    backgroundPush(c, now().toISOString(), runtime, true);
     if (data.status === 'done') await completeConnectGoalIfTest(stores, id, now().toISOString());
     return c.body(null, 204);
   });

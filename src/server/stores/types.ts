@@ -1,5 +1,6 @@
 import type { PublicUser } from '../../shared/auth';
 import type { GrokQuestion } from '../../shared/grok';
+import type { PushDeliveryStatus, PushDevice, PushInbox, PushInboxEvent, PushPlatform, PushStatus } from '../../shared/push';
 import type { ApiKey } from '../../shared/keys';
 import type { Machine, ClaudeRequest, ClaudeRequestView, FinishRequest, OpenRequest, RequestEventPage } from '../../shared/claude-requests';
 import type { TodayTodo } from '../../shared/today';
@@ -70,6 +71,7 @@ export interface SessionStore {
 }
 
 export interface Stores {
+  pushes: PushStore;
   grokQuestions: GrokQuestionStore;
   lineNotifications: LineNotificationStore;
   machines: MachineStore;
@@ -175,6 +177,7 @@ export interface ClaudeRequestStore {
   findVisible(userId: string, id: string): Promise<ClaudeRequest | null>;
   create(request: ClaudeRequest, comment: GoalComment): Promise<boolean>;
   reply(userId: string, id: string, text: string, comment: GoalComment): Promise<boolean>;
+  close(userId: string, id: string, comment: GoalComment): Promise<boolean>;
   cancel(userId: string, id: string, now: string): Promise<boolean>;
   /**
    * 待ちの依頼を 1 件、条件付きの 1 文で取り出す（2 台で同じ依頼を取らない）。名指しの依頼を先に、次に「どれでも」の依頼。
@@ -193,6 +196,43 @@ export interface RequestEventQuery {
   /** まだ読んでいない物だけ。 */
   unreadOnly: boolean;
   limit: number;
+}
+export interface PushClaim extends PushInboxEvent {
+  id: number;
+  user_id: string;
+  purpose: 'event' | 'reminder';
+  reminder_no: number;
+  attempts: number;
+  queued_at: string;
+  seen_at: string | null;
+  visible: boolean;
+}
+export type PushError = 'no_config' | 'oauth' | 'network' | 'timeout' | 'unregistered' | 'expired' | `http_${number}`;
+export interface DeliveryResult {
+  attempts: number;
+  status: Exclude<PushDeliveryStatus, 'sending'>;
+  now: string;
+  nextAttemptAt?: string;
+  error?: PushError;
+}
+export interface PushStore {
+  registerDevice(userId: string, platform: PushPlatform, token: string, now: string): Promise<PushDevice>;
+  removeDevice(userId: string, token: string, now: string): Promise<void>;
+  listDevices(userId: string): Promise<PushDevice[]>;
+  /** 送る直前だけ宛先を取り出す。画面や MCP には渡さない。 */
+  destinations(userId: string, createdBy?: string): Promise<{ id: string; token: string }[]>;
+  sweepEvents(now: string): Promise<number>;
+  scheduleReminders(now: string): Promise<number>;
+  claimDue(now: string, limit: number): Promise<PushClaim[]>;
+  finishDelivery(id: number, result: DeliveryResult): Promise<void>;
+  touchDevice(id: string, now: string): Promise<void>;
+  disableDevice(id: string, reason: 'unregistered' | 'removed', now: string): Promise<void>;
+  markSeen(userId: string, selection: { seqs?: number[]; requestId?: string }, now: string): Promise<number>;
+  listUnseen(userId: string, limit: number): Promise<PushInbox>;
+  tickLease(now: string, seconds: number): Promise<boolean>;
+  status(userId: string, now: string): Promise<Omit<PushStatus, 'configured'>>;
+  usersWithDevices(): Promise<string[]>;
+  eventPushStatus(userId: string, seqs: number[]): Promise<Map<number, PushDeliveryStatus>>;
 }
 /**
  * 知らせ箱。頼んだ本人（user_id）にだけ見える。読むときは依頼と同じ見え方（自分の個人のゴールか、

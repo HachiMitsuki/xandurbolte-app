@@ -117,6 +117,15 @@ export async function createClaudeRequest(stores: Stores, user: PublicUser, goal
   if (!await stores.claudeRequests.create(request, comment)) throw new RequestFailure('依頼を作れませんでした。ゴールとパソコンを確認してください。', 400);
   return request;
 }
+export async function closeClaudeRequest(stores: Stores, user: PublicUser, id: string, now: string) {
+  const request = await findRequest(stores, user.id, id);
+  const comment = requestComment(user, request.goal_id, '本人が済みにしました（アプリなど別の所で答えた）', now, null);
+  if (!await stores.claudeRequests.close(user.id, id, comment)) {
+    const access = await findGoalAccess(stores, user.id, request.goal_id);
+    if (access && !canWrite(access)) throw new RequestFailure(viewerOnlyMessage, 403);
+    throw new RequestFailure('返事待ちの依頼だけ済みにできます。', 400);
+  }
+}
 export async function replyClaudeRequest(stores: Stores, user: PublicUser, id: string, text: string, requestedBy: string, now: string, source: string | null) {
   const request = await findRequest(stores, user.id, id);
   await usableMachine(stores, user.id, request.machine_id);

@@ -5,7 +5,7 @@ import type { LineNotificationKind, LineNotificationStore } from './stores/types
 
 const limitNotice = '（DAI の通知が 1 時間に 20 通を超えたので、ここから 1 時間は LINE に送りません。Discord の「公式line」を見てください）';
 
-async function matchesSecret(received: string, expected: string): Promise<boolean> {
+export async function matchesSecret(received: string, expected: string): Promise<boolean> {
   const encoder = new TextEncoder();
   const [left, right] = await Promise.all([received, expected].map(async (value) =>
     new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value)))));

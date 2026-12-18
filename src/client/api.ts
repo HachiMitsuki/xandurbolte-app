@@ -1,3 +1,4 @@
+import type { PushDevice, PushInbox, PushStatus } from '../shared/push';
 import type { AuthConfig, AuthResponse } from '../shared/auth';
 import { normalizeAuthConfig, restrictedConfig } from './signup-view';
 import type { Goal, GoalSummary, GoalPatch, GoalComment } from '../shared/goals';
@@ -46,7 +47,18 @@ export const machineApi = {
   pause: (id: string, paused: boolean) => goalRequest<void>(`machines/${encodeURIComponent(id)}`, 'PATCH', { paused }),
   revoke: (id: string) => goalRequest<void>(`machines/${encodeURIComponent(id)}`, 'DELETE'),
 };
+export const pushApi = {
+  registerDevice: (token: string) => goalRequest<{ device: PushDevice }>('push/devices', 'POST', { platform: 'android', token }),
+  removeDevice: (token: string) => goalRequest<void>('push/devices/remove', 'POST', { token }),
+  inbox: () => goalRequest<PushInbox>('push/inbox?limit=30'),
+  seen: (body: { seqs?: number[]; request_id?: string }) => goalRequest<{ marked: number }>('push/seen', 'POST', body),
+  status: () => goalRequest<PushStatus>('push/status'),
+  // POST は本文（JSON）が無いとサーバーが 415 で断るので、空の {} を送る（cancel と同じ）。
+  test: () => goalRequest<{ sent: number; failed: number; reason?: string }>('push/test', 'POST', {}),
+};
+
 export const claudeApi = {
+  close: (id: string) => goalRequest<void>(`claude-requests/${encodeURIComponent(id)}/close`, 'POST', {}),
   list: (goalId: string, teamId?: string | null) => goalRequest<{ requests: ClaudeRequestView[] }>(requestsPath(goalId, teamId)),
   create: (goalId: string, machine_id: string, text: string, model: RequestModel, teamId?: string | null, effort?: RequestEffort | null) => goalRequest<{ request: ClaudeRequest }>(requestsPath(goalId, teamId), 'POST', effort ? { machine_id, text, model, effort } : { machine_id, text, model }),
   reply: (id: string, text: string) => goalRequest<{ request: ClaudeRequest }>(`claude-requests/${encodeURIComponent(id)}/reply`, 'POST', { text }),

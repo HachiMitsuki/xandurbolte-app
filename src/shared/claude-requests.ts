@@ -184,6 +184,9 @@ export const requestEventKindLabels: Record<RequestEventKind, string> = { done: 
 export const requestEventSummaryLines = 3;
 export const requestEventSummaryMax = 300;
 export interface RequestEvent {
+  seen_at: string | null;
+  /** MCP で返すときに送信予定の表から足す。 */
+  push?: import('./push').PushDeliveryStatus | null;
   /** 知らせの通し番号。読んだ印は、この番号まで、で付ける。 */
   seq: number;
   request_id: string;
@@ -230,6 +233,7 @@ export interface OpenRequest {
   lease_until: string | null;
 }
 export interface RequestOverview {
+  push: { devices: number; failed_24h: number; pending: number };
   checked_at: string;
   /** 人に伝えること（日本語の短い文）。空なら伝えることは無い。 */
   attention: string[];

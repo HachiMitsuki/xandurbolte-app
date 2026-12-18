@@ -2,6 +2,10 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AuthConfig, SessionUser } from '../shared/auth';
 import type { InvitationPeek } from '../shared/teams';
 import { ApiError, authConfigApi, authRequest, connectApi, invitationApi, keyApi, teamApi, updateApi } from './api';
+import { NoticeInbox } from './NoticeInbox';
+import { NotificationSettings } from './NotificationSettings';
+import { removeAndroidDevice, useAndroidPush } from './useAndroidPush';
+import { setRequestFocus } from './request-focus';
 import { GoalScreen } from './GoalScreen';
 import { TodayScreen } from './TodayScreen';
 import { AiScreen } from './AiScreen';
@@ -53,6 +57,7 @@ export function App() {
   const updateCheck = useRef<Promise<string | null> | null>(null);
   const [updatePermission, setUpdatePermission] = useState<{ userId: string; allowed: boolean } | null>(null);
   const userId = user?.id;
+  useAndroidPush(userId);
   const loggedIn = user !== null;
   // 持ち主が許可していない人には、新しい版にする帯も、その確認の通信も出さない。
   const trusted = user?.trusted === true;
@@ -197,7 +202,9 @@ export function App() {
     setBusy(true);
     setError('');
     try {
+      await removeAndroidDevice();
       await authRequest('logout');
+      setRequestFocus(null);
       setUser(null);
       setSetupOpen(false);
       setPassword('');
@@ -290,6 +297,7 @@ export function App() {
           if (user.connect_goal_id) window.location.hash = `/goals/${user.connect_goal_id}`;
         }} />}
       <main className={`main-content ${section === 'ゴール' || (section === 'グループ' && route?.kind === 'team') ? 'goals-main' : ''}`} id="main" tabIndex={-1}>
+        <NoticeInbox key={user.id} />
         {trusted && latestVersion && shouldShowBanner(appVersion, latestVersion, dismissedVersion) && <UpdateBanner
           key={user.id} canUpdate={updatePermission?.userId === user.id && updatePermission.allowed}
           current={appVersion} latest={latestVersion} upstream={updateUpstream} branch={updateBranch} repoUrl={updateRepoUrl}
@@ -303,7 +311,8 @@ export function App() {
             : route?.kind === 'settings' ? <TeamSettingsScreen key={route.teamId} user={user} teamId={route.teamId} teams={teams} />
               : route?.kind === 'join' ? <JoinScreen key={route.token} token={route.token} teams={teams} />
                 : <TeamListScreen teams={teams} />)
-          : section === 'AI の口' ? <AiScreen onConnectGoal={(id) => setUser((current) => current ? { ...current, connect_goal_id: id, connect_goal_offered: true } : current)} /> : <section className="empty-state" aria-labelledby="preparing-title">
+          : section === 'AI の口' ? <AiScreen onConnectGoal={(id) => setUser((current) => current ? { ...current, connect_goal_id: id, connect_goal_offered: true } : current)} />
+          : section === '設定' ? <NotificationSettings /> : <section className="empty-state" aria-labelledby="preparing-title">
           <span className="empty-mark" aria-hidden="true">X</span>
           <p className="status-label">準備中</p>
           <h2 id="preparing-title">{section}を、ここから。</h2>

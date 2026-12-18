@@ -1,0 +1,9 @@
+name = "xandurbolte-push-cron"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+PUSH_TICK_URL = "https://xandurbolte-app.pages.dev/api/push/tick"

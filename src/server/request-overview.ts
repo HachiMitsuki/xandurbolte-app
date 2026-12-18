@@ -32,7 +32,8 @@ function queuedReason(request: OpenRequest, machines: Machine[], now: string): s
 }
 
 /** 材料（まだ読んでいない知らせ・終わっていない依頼・パソコン）から見回りの結果を作る。読み書きはしない。 */
-export function buildRequestOverview(now: string, unread: RequestEventPage, open: OpenRequest[], machines: Machine[], queuedMinutes = overviewQueuedMinutes): RequestOverview {
+export function buildRequestOverview(now: string, unread: RequestEventPage, open: OpenRequest[], machines: Machine[], queuedMinutes = overviewQueuedMinutes,
+  push: RequestOverview['push'] = { devices: 0, failed_24h: 0, pending: 0 }): RequestOverview {
   const byKind: Partial<Record<RequestEventKind, number>> = {};
   for (const event of unread.events) byKind[event.kind] = (byKind[event.kind] ?? 0) + 1;
   const attention: string[] = [];
@@ -55,8 +56,9 @@ export function buildRequestOverview(now: string, unread: RequestEventPage, open
     // 期限を付けない古い受け取り役の件は分からない（null）。
     alive: r.lease_until === null ? null : r.lease_until > now,
   }));
+  if (push.failed_24h > 0) attention.push(`スマホへの通知が ${push.failed_24h} 件届けられませんでした（24 時間）。本人に伝え、アプリの設定の『通知』を確かめてもらう`);
   return {
-    checked_at: now,
+    checked_at: now, push,
     attention,
     unread: { count: unread.events.length, more: unread.has_more, by_kind: byKind },
     running,
@@ -72,10 +74,14 @@ export function buildRequestOverview(now: string, unread: RequestEventPage, open
 /** 見回り。期限が過ぎた動いている依頼を stale として知らせ箱に入れてから（list_request_events と同じ）、材料を読んでまとめる。 */
 export async function readRequestOverview(stores: Stores, userId: string, now: string, queuedMinutes = overviewQueuedMinutes): Promise<RequestOverview> {
   await stores.requestEvents.notifyStale(userId, now, staleEventText);
-  const [unread, open, machines] = await Promise.all([
+  const [unread, open, machines, push] = await Promise.all([
     stores.requestEvents.list(userId, { afterSeq: null, unreadOnly: true, limit: 50 }),
     stores.claudeRequests.listOpen(userId),
     stores.machines.listActive(userId),
+    // 通知の表が読めなくても、見回りは今までどおり返す（端末 0 件として扱う）。
+    stores.pushes.status(userId, now).catch(() => ({ devices: [], failed_24h: 0, pending: 0 })),
   ]);
-  return buildRequestOverview(now, unread, open, machines, queuedMinutes);
+  return buildRequestOverview(now, unread, open, machines, queuedMinutes, {
+    devices: push.devices.filter((d) => !d.disabled_at).length, failed_24h: push.failed_24h, pending: push.pending,
+  });
 }

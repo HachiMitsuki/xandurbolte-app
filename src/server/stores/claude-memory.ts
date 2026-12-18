@@ -4,16 +4,18 @@ import type { MachineConnectCodeRecord, MachineRecord, Stores } from './types';
 import { memoryGoalAccessible, type MemoryGoalState } from './goals-memory';
 import { requestEventPage } from './request-events';
 import { addMinutes, finishEventKind, heartbeatIdsMax } from './claude-d1';
+import { createMemoryPushStore } from './push-memory';
 
-type MemoryRequestEvent = Omit<RequestEvent, 'goal_title' | 'machine_name'> & { user_id: string; machine_id: string };
+export type MemoryRequestEvent = Omit<RequestEvent, 'goal_title' | 'machine_name' | 'push'> & { user_id: string; machine_id: string };
 
 export function publicMachine({ user_id: _user, key_hash: _hash, ...machine }: MachineRecord) { return machine; }
 
 /** 依頼の対象は、頼んだ本人の個人のゴールか、本人がメンバーのグループのゴール（D1版と同じ決まり）。 */
-export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, state: MemoryGoalState): Pick<Stores, 'machines' | 'machineConnectCodes' | 'claudeRequests' | 'requestEvents'> {
+export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, state: MemoryGoalState): Pick<Stores, 'machines' | 'machineConnectCodes' | 'claudeRequests' | 'requestEvents' | 'pushes'> {
   const machines = new Map<string, MachineRecord>();
   const requests = new Map<string, ClaudeRequest>();
   const events: MemoryRequestEvent[] = [];
+  const pushes = createMemoryPushStore(state, events, requests, machines);
   let lastEventSeq = 0;
   type CodeState = MachineConnectCodeRecord & { used_at: string | null; machine_id: string | null; announced_at: string | null; revoked_at: string | null; test_request_id: string | null };
   const codes = new Map<string, CodeState>();
@@ -34,6 +36,7 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
     if (goal && goal.team_id !== null && comment.ai_name !== null) Object.assign(goal, { last_ai_at: comment.created_at, last_ai_name: comment.ai_name });
   };
   return {
+    pushes,
     machineConnectCodes: {
       async issue(code, now) {
         for (const c of codes.values()) if (c.user_id === code.user_id && c.used_at === null && c.revoked_at === null && c.expires_at > now) c.revoked_at = now;
@@ -128,6 +131,16 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         const before = { ...r };
         Object.assign(r, { pending_text: text, status: 'queued', updated_at: comment.created_at, started_at: null, finished_at: null });
         try { await saveComment(comment); } catch (cause) { Object.assign(r, before); throw cause; }
+        await pushes.markSeen(userId, { requestId: id }, comment.created_at);
+        return true;
+      },
+      async close(userId, id, comment) {
+        const r = visible(userId, id, true);
+        if (!r || r.status !== 'waiting') return false;
+        const before = { ...r };
+        Object.assign(r, { status: 'done', updated_at: comment.created_at, finished_at: comment.created_at });
+        try { await saveComment(comment); } catch (cause) { Object.assign(r, before); throw cause; }
+        await pushes.markSeen(userId, { requestId: id }, comment.created_at);
         return true;
       },
       async cancel(userId, id, now) {
@@ -174,7 +187,7 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         try { await saveComment(comment); } catch (cause) { Object.assign(r, before); throw cause; }
         // 結果を保存できたときだけ知らせ箱に 1 件（D1 版と同じ）。
         events.push({ seq: ++lastEventSeq, user_id: machine.user_id, request_id: id, goal_id: r.goal_id, machine_id: machine.id,
-          kind: finishEventKind(data), summary, created_at: comment.created_at, read_at: null });
+          kind: finishEventKind(data), summary, created_at: comment.created_at, read_at: null, seen_at: null });
         return true;
       },
     },
@@ -199,7 +212,7 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         for (const r of stale) {
           r.stale_notified_at = now;
           events.push({ seq: ++lastEventSeq, user_id: userId, request_id: r.id, goal_id: r.goal_id, machine_id: r.machine_id, kind: 'stale',
-            summary: [...`${text.before}${machines.get(r.machine_id)?.name ?? ''}${text.after}`].slice(0, 300).join(''), created_at: now, read_at: null });
+            summary: [...`${text.before}${machines.get(r.machine_id)?.name ?? ''}${text.after}`].slice(0, 300).join(''), created_at: now, read_at: null, seen_at: null });
         }
         return stale.length;
       },

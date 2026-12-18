@@ -69,6 +69,7 @@ describe.each(['memory', 'D1 SQL'] as const)('見回り get_request_overview (%s
   it('何も無ければ attention は空。パソコンは止めているか・最近見に来たかを返す', async () => {
     const result = await overview();
     expect(result).toEqual({ checked_at: now.toISOString(), attention: [], unread: { count: 0, more: false, by_kind: {} }, running: [], queued: [],
+      push: { devices: 0, failed_24h: 0, pending: 0 },
       machines: [
         { name: '事務所PC', paused: false, online: false, last_seen_minutes: null, running_count: 0, capacity: 1 },
         { name: '自宅PC', paused: false, online: false, last_seen_minutes: null, running_count: 0, capacity: 1 },

@@ -1,3 +1,5 @@
+import groovy.json.JsonSlurper
+import groovy.json.JsonOutput
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -46,12 +48,50 @@ gradle.taskGraph.whenReady {
     }
 }
 
+val androidPackage = "com.hachimitsuki.xandurbolte"
+
+// 一部だけ読めた場合も通知を無効にする。例外には設定の値が含まれ得るので表示しない。
+fun readFirebaseConfig(packageName: String): Map<String, String> {
+    val path = System.getenv("XANDURBOLTE_GOOGLE_SERVICES_JSON")?.takeIf { it.isNotBlank() }
+        ?: "${System.getProperty("user.home")}/.xandurbolte-signing/google-services.json"
+    val root = File(path).reader(Charsets.UTF_8).use { JsonSlurper().parse(it) } as Map<*, *>
+    val project = root["project_info"] as Map<*, *>
+    val client = (root["client"] as List<*>).filterIsInstance<Map<*, *>>().first {
+        val info = it["client_info"] as? Map<*, *>
+        (info?.get("android_client_info") as? Map<*, *>)?.get("package_name") == packageName
+    }
+    val info = client["client_info"] as Map<*, *>
+    val key = (client["api_key"] as List<*>).first() as Map<*, *>
+    return mapOf(
+        "FIREBASE_PROJECT_ID" to project["project_id"] as String,
+        "FIREBASE_SENDER_ID" to project["project_number"] as String,
+        "FIREBASE_APP_ID" to info["mobilesdk_app_id"] as String,
+        "FIREBASE_API_KEY" to key["current_key"] as String,
+    ).also { fields ->
+        require(fields.values.all { it.isNotBlank() })
+    }
+}
+
+val firebaseFields = try {
+    readFirebaseConfig(androidPackage)
+} catch (_: Exception) {
+    emptyMap()
+}
+gradle.taskGraph.whenReady {
+    if (firebaseFields.isEmpty() && allTasks.any { it.name.contains("Release", ignoreCase = true) }) {
+        logger.lifecycle("通知の設定が無いので通知なしで組み立てる")
+    }
+}
+
 android {
     compileSdk = 37
     namespace = "com.hachimitsuki.xandurbolte"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "com.hachimitsuki.xandurbolte"
+        applicationId = androidPackage
+        for (field in listOf("FIREBASE_PROJECT_ID", "FIREBASE_SENDER_ID", "FIREBASE_APP_ID", "FIREBASE_API_KEY")) {
+            buildConfigField("String", field, JsonOutput.toJson(firebaseFields[field].orEmpty()))
+        }
         minSdk = 24
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
@@ -115,6 +155,8 @@ rust {
 }
 
 dependencies {
+    implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
+    implementation("com.google.firebase:firebase-messaging")
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")

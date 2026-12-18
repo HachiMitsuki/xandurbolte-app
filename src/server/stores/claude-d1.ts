@@ -15,7 +15,7 @@ export const finishEventKind = (data: FinishRequest): RequestEventKind => data.c
 // 個人の見え方（visibilityFromSeeds の visible）はそのままにして、メンバーのグループのゴールを UNION で足した allowed を作る。
 // グループの部分は、種のゴールから所属・グループを主キーで1行ずつ確かめ、同じグループの親だけを主キーでたどる。
 // bind は 種の引数、所有者、所有者（ここまで個人）、所有者（グループの所属）の順。write なら書ける人以上だけ。
-function requestVisibility(seedSql: string, write: boolean): string {
+export function requestVisibility(seedSql: string, write: boolean): string {
   return `${visibilityFromSeeds(seedSql)}, team_ancestors(goal_id, team_id, id, parent_id) AS (
     SELECT s.id, tg.team_id, tg.id, tg.parent_id FROM seeds s CROSS JOIN goals tg CROSS JOIN team_members tm CROSS JOIN teams tt
     WHERE tg.id = s.id AND tg.team_id IS NOT NULL AND tg.deleted_at IS NULL
@@ -29,6 +29,9 @@ function requestVisibility(seedSql: string, write: boolean): string {
 const requestSeed = 'SELECT goal_id FROM claude_requests WHERE id = ? AND user_id = ?';
 
 export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 'machineConnectCodes' | 'claudeRequests' | 'requestEvents'> {
+  const seenWithComment = (id: string, comment: GoalComment) =>
+    db.prepare(`UPDATE request_events SET seen_at = ? WHERE request_id = ? AND user_id = ? AND seen_at IS NULL
+      AND EXISTS (SELECT 1 FROM goal_comments WHERE id = ?)`).bind(comment.created_at, id, comment.user_id, comment.id);
   // These statements immediately follow a conditional write in the same D1 batch.
   // A losing concurrent writer cannot add a comment or change the AI stamp.
   const commentStatements = (comment: GoalComment) => [
@@ -170,6 +173,17 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
             (SELECT id FROM machines WHERE user_id = ? AND paused = 0 AND revoked_at IS NULL)`)
             .bind(id, userId, userId, userId, userId, text, comment.created_at, id, userId, userId),
           ...commentStatements(comment),
+          seenWithComment(id, comment),
+        ]);
+        return results[0]!.meta.changes === 1;
+      },
+      async close(userId, id, comment) {
+        const results = await db.batch([
+          db.prepare(`${requestVisibility(requestSeed, true)} UPDATE claude_requests SET status = 'done', updated_at = ?, finished_at = ?
+            WHERE id = ? AND user_id = ? AND status = 'waiting' AND goal_id IN (SELECT id FROM allowed)`)
+            .bind(id, userId, userId, userId, userId, comment.created_at, comment.created_at, id, userId),
+          ...commentStatements(comment),
+          seenWithComment(id, comment),
         ]);
         return results[0]!.meta.changes === 1;
       },
@@ -247,7 +261,7 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
           ORDER BY seq ${newest ? 'DESC' : 'ASC'} LIMIT ?`;
         const pickValues = [userId, afterSeq ?? 0, limit + 1];
         const rows = (await db.prepare(`${requestVisibility(`SELECT DISTINCT goal_id FROM (${pick})`, false)}
-          SELECT e.seq, e.request_id, e.goal_id, g.title AS goal_title, m.name AS machine_name, e.kind, e.summary, e.created_at, e.read_at,
+          SELECT e.seq, e.request_id, e.goal_id, g.title AS goal_title, m.name AS machine_name, e.kind, e.summary, e.created_at, e.read_at, e.seen_at,
             EXISTS (SELECT 1 FROM allowed a WHERE a.id = e.goal_id) AS visible
           FROM (${pick}) e LEFT JOIN goals g ON g.id = e.goal_id LEFT JOIN machines m ON m.id = e.machine_id`)
           .bind(...pickValues, userId, userId, userId, ...pickValues).all<RequestEvent & { visible: number }>()).results;

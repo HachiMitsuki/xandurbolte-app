@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { AppEnv } from './app';
 import { isObject, validText } from './goal-validation';
-import { createClaudeRequest, findRequest, registerMachine, replyClaudeRequest, RequestFailure, requestEffortInvalidMessage, requestModelRequiredMessage } from './claude-service';
+import { closeClaudeRequest, createClaudeRequest, findRequest, registerMachine, replyClaudeRequest, RequestFailure, requestEffortInvalidMessage, requestModelRequiredMessage } from './claude-service';
 import { anyMachineValue, checkCommandGuide, isRequestEffort, isRequestModel } from '../shared/claude-requests';
 import { findGoalAccess } from './goal-access';
 import { connectCodeMinutes, newConnectCode } from './machine-connect';
@@ -73,6 +73,10 @@ export function createClaudeRoutes(now: () => Date) {
     const data: unknown = await c.req.json().catch(() => null);
     if (!isObject(data) || Object.keys(data).some((k) => k !== 'text') || !validText(data.text, 0, 4000)) return c.json({ error: '返事は4000文字以内で入力してください。' }, 400);
     return c.json({ request: await replyClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('id'), data.text, '本人', now().toISOString(), null) });
+  });
+  app.post('/claude-requests/:id/close', async (c) => {
+    await closeClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('id'), now().toISOString());
+    return c.body(null, 204);
   });
   app.post('/claude-requests/:id/cancel', async (c) => {
     const stores = c.get('stores'), userId = c.get('goalUser')!.id, id = c.req.param('id');

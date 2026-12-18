@@ -78,7 +78,7 @@ describe.each(['memory', 'D1 SQL'] as const)('知らせ箱 (%s)', (kind) => {
     expect(page.has_more).toBe(false);
     expect(page.events.map((e) => e.seq)).toEqual([...page.events.map((e) => e.seq)].sort((a, b) => a - b));
     expect(page.last_seq).toBe(page.events[2]!.seq);
-    const base = { goal_id: goal.id, goal_title: '知らせ箱のゴール', machine_name: '事務所PC', read_at: null };
+    const base = { goal_id: goal.id, goal_title: '知らせ箱のゴール', machine_name: '事務所PC', read_at: null, seen_at: null, push: null };
     expect(page.events.map(({ seq: _seq, ...e }) => e)).toEqual([
       { ...base, request_id: done.id, kind: 'done', created_at: '2026-12-17T05:30:00.000Z',
         summary: '結論: 知らせ箱を作りました。\nやったこと: 表と道具を足した。\n確かめたこと: テストが通った。' },

@@ -562,3 +562,16 @@ a.goal-button { text-decoration: none; }
 .connect-panel .goal-actions { flex-wrap: wrap; margin-top: 10px; }
 .connect-manual { display: block; width: 100%; min-width: 0; max-width: 100%; margin-top: 10px; font-size: 12px; resize: vertical; }
 .connect-restore { margin-top: 24px; }
+
+.notice-inbox, .notification-settings {
+  margin-bottom: 16px; padding: 16px; border: 1px solid var(--line);
+  background: var(--white); border-radius: 12px; overflow-wrap: anywhere;
+}
+.goals-main > .notice-inbox { margin: 16px; }
+.notice-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.notice-inbox ul, .notification-settings ul { list-style: none; padding: 0; }
+.notice-inbox li, .notification-settings li { border-top: 1px solid var(--line); padding: 12px 0; }
+.notice-inbox li p { white-space: pre-wrap; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.notice-inbox .notice-actions { margin-top: 6px; }
+.request-focus { outline: 3px solid var(--steel); box-shadow: 0 0 0 6px var(--lime); }
+.notification-settings h2 { margin-top: 0; }

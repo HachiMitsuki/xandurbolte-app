@@ -4,6 +4,7 @@ import type { ApiKeyRecord, SessionRecord, Stores, UserRecord } from './types';
 import type { ApiKey } from '../../shared/keys';
 import { createD1GoalStores, ownedLiveCount, ownedLiveGoals, personalGoalInsertSql, personalGoalValues } from './goals-d1';
 import { createD1ClaudeStores } from './claude-d1';
+import { createD1PushStore } from './push-d1';
 import { createD1LineNotificationStore } from './line-notifications';
 import { createD1TeamMessageStore, createD1TeamStores } from './teams-d1';
 import { createD1TeamMinutesStore } from './team-minutes-d1';
@@ -11,6 +12,7 @@ import { signupLimitCondition, signupLimitValues } from './signup-limits';
 
 export function createD1Stores(db: D1Database): Stores {
   return {
+    pushes: createD1PushStore(db),
     grokQuestions: createD1GrokQuestionStore(db),
     lineNotifications: createD1LineNotificationStore(db),
     ...createD1ClaudeStores(db),
