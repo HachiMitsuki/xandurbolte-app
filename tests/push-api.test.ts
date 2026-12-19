@@ -1,4 +1,4 @@
-import { describe, it } from 'vitest';
+import { afterEach, describe, it, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { createApp, type Bindings } from '../src/server/app';
 import { createSession } from '../src/server/session';
@@ -13,7 +13,7 @@ const keys = crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-2
   publicExponent: new Uint8Array([1, 0, 1]) }, true, ['sign', 'verify']);
 const origin = 'https://app.example.com';
 const start = Date.parse('2026-12-18T01:02:03.000Z');
-async function fixture(sql: boolean) {
+async function fixture(sql: boolean, useGlobalFetch = false) {
   const db = sql ? sqliteStores() : undefined;
   const stores = db?.stores ?? createMemoryStores();
   const tasks: Promise<unknown>[] = [];
@@ -26,11 +26,19 @@ async function fixture(sql: boolean) {
       private_key: '-----BEGIN PRIVATE KEY-----\n' + base64(bytes) + '\n-----END PRIVATE KEY-----\n' }) };
   const requests: { url: string; body: string; authorized: boolean }[] = [];
   let now = new Date(start);
-  const app = createApp({ stores, now: () => now, background: (p) => tasks.push(p), fetch: async (url, init) => {
+  const fakeFetch: typeof fetch = async (url, init) => {
     const authorized = new Headers(init?.headers).get('Authorization') === 'Bearer ' + access;
     requests.push({ url: String(url), body: String(init?.body), authorized });
     return String(url).includes('oauth2') ? Response.json({ access_token: access, expires_in: 3600 }) : Response.json({});
-  } });
+  };
+  if (useGlobalFetch) {
+    vi.stubGlobal('fetch', function (this: unknown, ...args: Parameters<typeof fetch>) {
+      if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation');
+      return fakeFetch(...args);
+    });
+  }
+  const app = createApp({ stores, now: () => now, background: (p) => tasks.push(p),
+    ...(useGlobalFetch ? {} : { fetch: fakeFetch }) });
   for (const id of ['owner', 'other']) await stores.users.create({ id, email: id + '@example.com', password_hash: '',
     password_salt: '', password_iterations: 100000, created_at: now.toISOString() });
   const owner = 'xb_session=' + await createSession(stores.sessions, 'owner', now);
@@ -60,8 +68,9 @@ async function fixture(sql: boolean) {
 }
 
 for (const kind of ['memory', 'D1 SQL']) describe('通知 API ' + kind, () => {
-  async function check(work: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
-    const f = await fixture(kind === 'D1 SQL');
+  afterEach(() => { vi.unstubAllGlobals(); });
+  async function check(work: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>, useGlobalFetch = false) {
+    const f = await fixture(kind === 'D1 SQL', useGlobalFetch);
     try { await work(f); } finally { f.db?.close(); }
   }
   it('登録・停止・再登録・持ち主の交代。宛先を返さない', () => check(async ({ api, other, device }) => {
@@ -83,6 +92,13 @@ for (const kind of ['memory', 'D1 SQL']) describe('通知 API ' + kind, () => {
     assert.equal(theirs.devices[0].disabled_at, null);
     assert.ok(!('token' in theirs.devices[0]));
   }));
+  it('本番と同じく createApp に fetch を渡さなくても完了通知とテスト通知を送れる', () => check(async ({ api, device, run, requests }) => {
+    assert.equal((await api('push/devices', device)).status, 201);
+    await run();
+    const sentOnFinish = requests.some(({ url }) => url === 'https://fcm.googleapis.com/v1/projects/demo/messages:send');
+    assert.deepEqual(await (await api('push/test', {})).json(), { sent: 1, failed: 0 });
+    assert.ok(sentOnFinish);
+  }, true));
   it('finish の直後に署名して data だけを送り、2 回目はアクセストークンを再利用', () => check(async ({ api, device, run, requests, goal }) => {
     await api('push/devices', device);
     const id = await run();

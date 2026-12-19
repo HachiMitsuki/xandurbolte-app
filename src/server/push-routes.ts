@@ -13,8 +13,10 @@ export interface PushRuntime {
 }
 type PushContext = Pick<Context<AppEnv>, 'env' | 'executionCtx'> & { get(name: 'stores'): Stores };
 
+// Cloudflare の fetch を別のオブジェクトのメソッドとして呼ぶと Illegal invocation になるため、ここで包む。
+const defaultFetch: typeof fetch = (...args) => globalThis.fetch(...args);
 const options = (c: PushContext, now: string, runtime: PushRuntime) =>
-  ({ stores: c.get('stores'), now, config: fcmConfig(c.env), fetch: runtime.fetch ?? fetch });
+  ({ stores: c.get('stores'), now, config: fcmConfig(c.env), fetch: runtime.fetch ?? defaultFetch });
 
 export function backgroundPush(c: PushContext, now: string, runtime: PushRuntime, immediate = false) {
   const task = pushTick(options(c, now, runtime), immediate).catch(pushFailure);
