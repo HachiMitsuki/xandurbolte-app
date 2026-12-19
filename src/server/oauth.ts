@@ -166,10 +166,13 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
   const app = new Hono<AppEnv>();
   const originOf = (c: Context<AppEnv>) => new URL(c.req.url).origin;
 
+  // Referrer-Policy は same-origin にする。no-referrer だと、この画面のフォームの送信でブラウザが Origin を "null" にして
+  // 下の送信元の確かめで 403 になる（2026-12-19 に本物の ChatGPT から試して止まった）。same-origin でも、
+  // よその住所（chatgpt.com の戻り先など）へは参照元を送らない。
   const html = (c: Context<AppEnv>, body: string, status: 200 | 400 | 401 | 403, formAction: string) => c.body(
     `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">`
     + `<title>サンダーボルト</title><style>${pageStyle}</style></head><body>${body}</body></html>`, status, {
-      'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
+      'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin',
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`,
     });
@@ -180,7 +183,25 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
     const url = new URL(redirectUri);
     for (const [name, value] of Object.entries(params)) if (value !== undefined) url.searchParams.set(name, value);
     url.searchParams.set('iss', originOf(c));
+    // 戻り先（よその住所）へは参照元を送らない。許可画面の住所には state などが入っているため。
+    c.header('Referrer-Policy', 'no-referrer');
     return c.redirect(url.toString(), 302);
+  };
+
+  /**
+   * POST /oauth/authorize が、この許可画面のフォームから来たかを確かめる（よそのサイトからの送信を止める）。
+   * - ブラウザが付ける Sec-Fetch-Site があって same-origin でなければ止める。
+   * - Origin が自分の住所なら通す（ふつうのブラウザ）。
+   * - Origin が "null" のときは、Sec-Fetch-Site が same-origin のときだけ通す。null だけでは通さない
+   *   （直す前の許可画面〈Referrer-Policy: no-referrer〉を開いたままの人の送信は null になるため）。
+   * - Origin も Sec-Fetch-Site も無いとき（ブラウザ以外）は今までどおり通す。
+   */
+  const fromOwnPage = (c: Context<AppEnv>) => {
+    const requestOrigin = c.req.header('Origin');
+    const site = c.req.header('Sec-Fetch-Site');
+    if (site !== undefined && site !== 'same-origin') return false;
+    if (requestOrigin === undefined || requestOrigin === originOf(c)) return true;
+    return requestOrigin === 'null' && site === 'same-origin';
   };
 
   /** 同意ページの前に、client と redirect_uri、その他の入力を確かめる。 */
@@ -321,8 +342,7 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
 
   app.post('/oauth/authorize', async (c) => {
     const origin = originOf(c);
-    const requestOrigin = c.req.header('Origin');
-    if (requestOrigin !== undefined && requestOrigin !== origin) return errorPage(c, 403, 'この送信元からの操作は許可されていません', 'サンダーボルトの画面から、もう一度やり直してください。');
+    if (!fromOwnPage(c)) return errorPage(c, 403, 'この送信元からの操作は許可されていません', 'サンダーボルトの画面から、もう一度やり直してください。');
     const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
     const text = (name: string) => { const value = form[name]; return typeof value === 'string' ? value : undefined; };
     const request = readAuthRequest(text);

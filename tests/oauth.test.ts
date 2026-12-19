@@ -662,6 +662,88 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
     expect(response.headers.get('Location')).toBeNull();
   });
 
+  it('(k2) 許可画面は Referrer-Policy: same-origin、戻り先への 302 は no-referrer', async () => {
+    const page = await getAuthorize(chatgptId, { redirect_uri: chatgptRedirect });
+    expect(page.status).toBe(200);
+    // no-referrer だとブラウザはこの画面からの POST に Origin: null を付ける（2026-12-19 の 403 の原因）。
+    expect(page.headers.get('Referrer-Policy')).toBe('same-origin');
+    const denied = await postAuthorize(chatgptId, { decision: 'deny' }, { redirect_uri: chatgptRedirect },
+      { Origin: origin, 'Sec-Fetch-Site': 'same-origin' });
+    expect(denied.status).toBe(302);
+    expect(denied.headers.get('Referrer-Policy')).toBe('no-referrer');
+    const location = new URL(denied.headers.get('Location')!);
+    expect(location.origin + location.pathname).toBe(chatgptRedirect);
+    expect(location.searchParams.get('error')).toBe('access_denied');
+  });
+
+  it('(k3) ブラウザと同じ見出し（Origin と Sec-Fetch-Site）の送信は通る', async () => {
+    const client = await registered();
+    const browser = { Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' };
+    const denied = await postAuthorize(client.client_id, { decision: 'deny' }, {}, browser);
+    expect(denied.status).toBe(302);
+    expect(new URL(denied.headers.get('Location')!).searchParams.get('error')).toBe('access_denied');
+    const allowed = await postAuthorize(client.client_id, { decision: 'allow' }, {}, { ...browser, Cookie: ownerCookie });
+    expect(allowed.status).toBe(302);
+    expect(new URL(allowed.headers.get('Location')!).searchParams.get('code')).toBeTruthy();
+  });
+
+  it('(k4) Origin: null は Sec-Fetch-Site: same-origin のときだけ通し、それ以外は 403', async () => {
+    const client = await registered();
+    // 直す前の許可画面（no-referrer）を開いたままの人の送信。ブラウザは Origin: null と Sec-Fetch-Site: same-origin を付ける。
+    const sameOrigin = await postAuthorize(client.client_id, { decision: 'allow' }, {}, { Origin: 'null', 'Sec-Fetch-Site': 'same-origin', Cookie: ownerCookie });
+    expect(sameOrigin.status).toBe(302);
+    expect(new URL(sameOrigin.headers.get('Location')!).searchParams.get('code')).toBeTruthy();
+    // null だけ・よそのサイトの印つきの null は通さない（サンドボックスの iframe などからの送信も null になる）。
+    const refused: Record<string, string>[] = [
+      { Origin: 'null' },
+      { Origin: 'null', 'Sec-Fetch-Site': 'cross-site' },
+      { Origin: 'null', 'Sec-Fetch-Site': 'same-site' },
+      { Origin: 'null', 'Sec-Fetch-Site': 'none' },
+    ];
+    for (const headers of refused) {
+      for (const decision of ['allow', 'deny']) {
+        const response = await postAuthorize(client.client_id, { decision }, {}, { ...headers, Cookie: ownerCookie });
+        expect(response.status, `${JSON.stringify(headers)} ${decision}`).toBe(403);
+        expect(response.headers.get('Location')).toBeNull();
+      }
+    }
+  });
+
+  it('(k5) 別のサイトからの送信は 403 のまま（Sec-Fetch-Site が same-origin でなければ Origin が無くても止める）', async () => {
+    const client = await registered();
+    // postAuthorize は Origin を付けるので、Origin の有る無しを選べる送り方をここで作る。
+    const send = async (headers: Record<string, string>, decision: string) => {
+      const form = await authorizeQuery(client.client_id);
+      form.set('decision', decision);
+      return app.request(`${origin}/oauth/authorize`, {
+        method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: ownerCookie, ...headers }, body: form.toString(),
+      }, env);
+    };
+    const cases: Record<string, string>[] = [
+      { Origin: 'https://evil.example' },
+      { Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' },
+      // ブラウザは Sec-Fetch-Site を偽れないが、Origin が違えば印が same-origin でも止める。
+      { Origin: 'https://evil.example', 'Sec-Fetch-Site': 'same-origin' },
+      // pages.dev の別のサイト（古い本番と新しい本番も、お互いに別のサイト）。
+      { Origin: 'https://xandurbolte-evil.pages.dev', 'Sec-Fetch-Site': 'cross-site' },
+      { Origin: origin, 'Sec-Fetch-Site': 'cross-site' },
+      { 'Sec-Fetch-Site': 'cross-site' },
+      { 'Sec-Fetch-Site': 'same-site' },
+    ];
+    for (const headers of cases) {
+      for (const decision of ['allow', 'deny']) {
+        const response = await send(headers, decision);
+        expect(response.status, `${JSON.stringify(headers)} ${decision}`).toBe(403);
+        expect(response.headers.get('Location')).toBeNull();
+        expect(await response.text()).toContain('この送信元からの操作は許可されていません');
+      }
+    }
+    // Origin も Sec-Fetch-Site も無い送信（ブラウザ以外）は今までどおり通す。
+    const plain = await send({}, 'deny');
+    expect(plain.status).toBe(302);
+    expect(new URL(plain.headers.get('Location')!).searchParams.get('error')).toBe('access_denied');
+  });
+
   it('(l) client_secret_basic のクライアントは secret が要る', async () => {
     const client = await registered({ redirect_uris: [redirect], client_name: '秘密のアプリ' });
     expect(client.client_secret).toMatch(/^xbs_[A-Za-z0-9_-]{43}$/);
