@@ -1,0 +1,271 @@
+use super::*;
+use crate::{http, winapi};
+use std::io::{self, Write};
+
+#[derive(Debug, PartialEq)]
+pub enum Command {
+    List,
+    Trust,
+    Remove(String),
+    Require(bool),
+}
+
+#[cfg(windows)]
+fn terminal() -> bool {
+    use windows_sys::Win32::System::Console::{GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE};
+    let mut mode = 0;
+    unsafe { GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mut mode) != 0 }
+}
+
+#[cfg(target_os = "macos")]
+fn terminal() -> bool {
+    unsafe extern "C" {
+        fn isatty(fd: i32) -> i32;
+    }
+    unsafe { isatty(0) == 1 }
+}
+
+pub fn run(dir: &Path, cmd: &Command) -> i32 {
+    if !terminal() {
+        eprintln!("標準入力が端末のときだけ署名の設定を扱えます。");
+        return 1;
+    }
+    match execute(dir, cmd) {
+        Ok(()) => 0,
+        Err(message) => {
+            eprintln!("{message}");
+            1
+        }
+    }
+}
+
+fn execute(dir: &Path, cmd: &Command) -> Result<()> {
+    let config_path = dir.join("config.json");
+    let mut config = read_record(&config_path).map_err(|_| CONFIG_ERROR)?;
+    if let Command::Require(require) = cmd {
+        util::put(&mut config, "require_signature", *require);
+        save(&config_path, &config)?;
+        println!("require_signature = {require}");
+        return Ok(());
+    }
+    let path = dir.join("signers.json");
+    let mut store = load(&path)?;
+    let entries = signers(&store)?;
+    match cmd {
+        Command::Require(_) => unreachable!(),
+        Command::List => {
+            println!("require_signature = {} / 登録数 {}", required(&config)?, entries.len());
+            for entry in entries {
+                let key = trusted_key(entry)?;
+                println!("{}  {}  {}", label(entry), fingerprint(&key.id), key.id);
+            }
+            Ok(())
+        }
+        Command::Remove(prefix) => {
+            let index = select(entries, prefix)?;
+            let mut kept = entries.to_vec();
+            let removed = kept.remove(index);
+            util::put(&mut store, "signers", kept);
+            save(&path, &store)?;
+            println!("登録を解除しました。{}", fingerprint(&trusted_key(&removed)?.id));
+            Ok(())
+        }
+        Command::Trust => trust(dir, &config, &path, store),
+    }
+}
+
+fn select(entries: &[Value], input: &str) -> Result<usize> {
+    let prefix = input.trim().replace('-', "").to_ascii_lowercase();
+    if !(8..=64).contains(&prefix.len()) || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("指紋か key_id の先頭8字以上を指定してください。");
+    }
+    let mut found = None;
+    for (i, entry) in entries.iter().enumerate() {
+        if trusted_key(entry)?.id.starts_with(&prefix) && found.replace(i).is_some() {
+            return Err("複数の鍵が該当します。もっと長く指定してください。");
+        }
+    }
+    found.ok_or("該当する鍵がありません。")
+}
+
+fn label(entry: &Value) -> String {
+    util::clean_title(entry["name"].as_str().unwrap_or_default())
+}
+
+/// The last 8 characters are hidden here and must be read from the signing device's own screen,
+/// so they cannot be copied from this terminal (32 bits checked by machine, the first 12 by eye).
+fn masked(id: &str) -> String {
+    let shown = fingerprint(id);
+    format!("{}-????-????", &shown[..14])
+}
+
+fn confirmed(id: &str, input: &str) -> bool {
+    let typed: String = input.trim().chars().filter(|c| *c != '-' && *c != ' ').collect();
+    typed.eq_ignore_ascii_case(&id[12..20])
+}
+
+fn confirm(id: &str) -> Result<bool> {
+    const FAILED: &str = "端末で確認できませんでした。";
+    print!("署名する端末の画面に出ている指紋の、最後の 8 字（? の所）を入力してください（空欄で見送り）> ");
+    io::stdout().flush().map_err(|_| FAILED)?;
+    let mut line = String::new();
+    io::stdin().read_line(&mut line).map_err(|_| FAILED)?;
+    Ok(confirmed(id, &line))
+}
+
+fn trust(dir: &Path, config: &Record, path: &Path, store: Record) -> Result<()> {
+    const FETCH: &str = "パソコンの情報か署名用の公開鍵を取得できません。";
+    let origin = http::Origin::parse(s(config, "url")).map_err(|_| CONFIG_ERROR)?;
+    let secret = winapi::read_protected(&dir.join("key.dpapi")).map_err(|_| FETCH)?;
+    if !util::machine_key(&secret.0) {
+        return Err(FETCH);
+    }
+    let me = http::get(&origin, "/api/machine/me", &secret.0).map_err(|_| FETCH)?;
+    let offers = http::get(&origin, "/api/machine/signer-offers", &secret.0).map_err(|_| FETCH)?;
+    register(path, store, &me, &offers, confirm)
+}
+
+fn register(
+    path: &Path,
+    mut store: Record,
+    me: &Value,
+    offers: &Value,
+    mut ask: impl FnMut(&str) -> Result<bool>,
+) -> Result<()> {
+    const FETCH: &str = "公開鍵かパソコンの情報が正しくありません。";
+    let mut entries = signers(&store)?.to_vec();
+    let mut previous = store.clone();
+    let initial = store.is_empty();
+    for (field, remote) in [("account_id", "user_id"), ("machine_id", "machine_id")] {
+        let id = me[remote].as_str().filter(|t| uuid(t)).ok_or(FETCH)?;
+        if !initial && s(&store, field) != id {
+            return Err("登録済みのアカウントまたはパソコンと一致しません。");
+        }
+        util::put(&mut store, field, id);
+    }
+    util::put(&mut store, "version", 1);
+    let offers = offers["offers"].as_array().ok_or(FETCH)?;
+    println!("届いた公開鍵は {} 件です。", offers.len());
+    for offer in offers {
+        let Ok(key) = PublicKey::parse(offer) else {
+            eprintln!("{BAD_KEY}");
+            continue;
+        };
+        if offer["key_id"] != key.id {
+            eprintln!("{BAD_KEY}");
+            continue;
+        }
+        if entries.iter().any(|e| e["key_id"] == key.id) {
+            continue;
+        }
+        let name = label(offer);
+        let date = offer["created_at"]
+            .as_str()
+            .filter(|t| util::parse_time(t).is_some())
+            .ok_or(FETCH)?;
+        if name.is_empty() {
+            return Err(FETCH);
+        }
+        println!("名前 {name}\n指紋 {}（最初の 12 字が端末と同じか見比べる）\n届いた時刻 {date}", masked(&key.id));
+        if !ask(&key.id)? {
+            println!("登録を見送りました。");
+            continue;
+        }
+        entries.push(json!({
+            "key_id":key.id, "name":name, "added_at":util::utc_now(),
+            "kty":"RSA","n":offer["n"],"e":offer["e"]
+        }));
+        util::put(&mut store, "signers", entries.clone());
+        if load(path)? != previous {
+            return Err("確認中に登録内容が変わりました。もう一度確認してください。");
+        }
+        save(path, &store)?;
+        previous = store.clone();
+        println!("登録しました。");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{parse_args, Mode};
+    use std::path::PathBuf;
+
+    #[test]
+    fn trusts_only_confirmed_keys_and_pins_machine_and_user() {
+        let f = super::super::tests::Fixture::new();
+        let path = f.dir.join("offers-test.json");
+        let original = load(&f.dir.join("signers.json")).unwrap();
+        let mut offer = signers(&original).unwrap()[0].clone();
+        offer["created_at"] = json!(util::utc_now());
+        let me = json!({"machine_id":original["machine_id"],"user_id":original["account_id"]});
+        let offers = json!({"offers":[offer]});
+        // Only the hidden last 8 characters count; the shown part and the old 4-character answer are refused.
+        assert_eq!(masked(&signers(&original).unwrap()[0]["key_id"].as_str().unwrap()), "FE22-D40D-324E-????-????");
+        for wrong in ["FE22", "1d1b\n", "FE22-D40D-324E", "630E-1D1C", "630E1D1"] {
+            register(&path, Record::new(), &me, &offers, |id| Ok(confirmed(id, wrong))).unwrap();
+            assert!(!path.exists(), "{wrong}");
+        }
+        register(&path, Record::new(), &me, &offers, |id| Ok(confirmed(id, "630e-1d1b\n"))).unwrap();
+        let store = load(&path).unwrap();
+        assert_eq!(store["account_id"], me["user_id"]);
+        assert_eq!(store["machine_id"], me["machine_id"]);
+        let entry = &signers(&store).unwrap()[0];
+        assert_eq!(entry["n"], offer["n"]);
+        assert!(entry["added_at"].is_string());
+        register(&path, store.clone(), &me, &offers, |_| panic!("asked twice")).unwrap();
+        for field in ["machine_id", "user_id"] {
+            let mut different = me.clone();
+            different[field] = json!("88888888-8888-4888-8888-888888888888");
+            assert!(register(&path, store.clone(), &different, &offers, |_| panic!("wrong account")).is_err());
+        }
+        assert_eq!(load(&path).unwrap(), store);
+    }
+
+    #[test]
+    fn parses_only_one_signing_command() {
+        let parse = |args: &str| parse_args(args.split_whitespace().map(Into::into).collect(), PathBuf::default());
+        for (args, expected) in [
+            ("--signers", Command::List),
+            ("--trust-signers", Command::Trust),
+            ("--untrust-signer FE22-D40D", Command::Remove("FE22-D40D".into())),
+            ("--signature-mode require", Command::Require(true)),
+            ("--signature-mode allow", Command::Require(false)),
+        ] {
+            assert_eq!(parse(args).unwrap().mode, Mode::Signing(expected));
+        }
+        for args in [
+            "--signers --once",
+            "--signers --trust-signers",
+            "--untrust-signer",
+            "--signature-mode yes",
+        ] {
+            assert!(parse(args).is_err());
+        }
+    }
+
+    #[test]
+    fn removal_requires_unique_prefix_and_preserves_settings() {
+        let f = super::super::tests::Fixture::new();
+        let dir = &f.dir;
+        let path = dir.join("signers.json");
+        let store = load(&path).unwrap();
+        let entries = signers(&store).unwrap();
+        assert_eq!(select(entries, "fe22d40d"), Ok(0));
+        assert_eq!(select(entries, "FE22-D40D-324E-630E-1D1B"), Ok(0));
+        assert!(select(entries, "FE22D40").is_err());
+        assert!(select(entries, "12345678").is_err());
+        assert!(select(&[entries[0].clone(), entries[0].clone()], "FE22-D40D").is_err());
+        execute(dir, &Command::Remove("FE22-D40D".into())).unwrap();
+        assert!(signers(&load(&path).unwrap()).unwrap().is_empty());
+        let path = dir.join("config.json");
+        std::fs::write(&path, r#"{"runner":"codex"}"#).unwrap();
+        for mode in [true, false] {
+            execute(dir, &Command::Require(mode)).unwrap();
+            let settings = load(&path).unwrap();
+            assert_eq!(settings["runner"], "codex");
+            assert_eq!(required(&settings), Ok(mode));
+        }
+    }
+}

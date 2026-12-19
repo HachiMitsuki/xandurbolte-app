@@ -5271,11 +5271,14 @@ dependencies = [
 name = "xandurbolte-desktop"
 version = "0.1.0"
 dependencies = [
+ "base64 0.21.7",
+ "chrono",
  "getrandom 0.3.4",
  "reqwest",
  "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
@@ -5285,6 +5288,8 @@ dependencies = [
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
  "tokio",
+ "uuid",
+ "windows",
  "windows-registry",
 ]
 

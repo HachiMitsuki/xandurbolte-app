@@ -1,3 +1,4 @@
+import type { SigningDraft, OfferSummary } from '../shared/request-signing';
 import type { PushDevice, PushInbox, PushStatus } from '../shared/push';
 import type { AuthConfig, AuthResponse } from '../shared/auth';
 import { normalizeAuthConfig, restrictedConfig } from './signup-view';
@@ -57,6 +58,15 @@ export const pushApi = {
   test: () => goalRequest<{ sent: number; failed: number; reason?: string }>('push/test', 'POST', {}),
 };
 
+export const signingApi = {
+  get: () => goalRequest<{ required: boolean }>('signing'),
+  set: (required: boolean) => goalRequest<{ required: boolean }>('signing', 'PUT', { required }),
+  drafts: () => goalRequest<{ drafts: SigningDraft[] }>('signing/drafts'),
+  sign: (id: string, body: unknown) => goalRequest<{ fingerprint: string }>(`claude-requests/${encodeURIComponent(id)}/signature`, 'POST', body),
+  offers: () => goalRequest<{ offers: OfferSummary[] }>('signer-offers'),
+  offer: (body: unknown) => goalRequest<{ offer: OfferSummary }>('signer-offers', 'POST', body),
+  remove: (id: string) => goalRequest<void>(`signer-offers/${encodeURIComponent(id)}`, 'DELETE'),
+};
 export const claudeApi = {
   close: (id: string) => goalRequest<void>(`claude-requests/${encodeURIComponent(id)}/close`, 'POST', {}),
   list: (goalId: string, teamId?: string | null) => goalRequest<{ requests: ClaudeRequestView[] }>(requestsPath(goalId, teamId)),

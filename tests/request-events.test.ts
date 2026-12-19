@@ -30,7 +30,7 @@ describe.each(['memory', 'D1 SQL'] as const)('知らせ箱 (%s)', (kind) => {
   }
   async function claim(secret = pc.secret) { const response = await machine('claim', {}, secret); expect(response.status).toBe(200); return response.json(); }
   function finish(id: string, data: Partial<FinishRequest> = {}, secret = pc.secret) {
-    return machine(`requests/${id}/finish`, { status: 'done', result: '作業を終えました。', claude_session_id: 'session-1', error: null, ...data }, secret);
+    return machine(`requests/${id}/finish`, { status: 'done', result: '作業を終えました。', claude_session_id: '44444444-4444-4444-8444-444444444444', error: null, ...data }, secret);
   }
   /** 依頼を作って受け取り、結果を返すまで（知らせが 1 件入る）。 */
   async function run(data: Partial<FinishRequest> = {}, text = '作業') {

@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { anyMachineLabel, anyMachineValue, isRequestEffort, isRequestModel, requestEffortHints, requestEfforts, requestModelHints, requestModelLabels, requestModels, requestStatusLabels, type ClaudeRequestView, type Machine, type RequestEffort, type RequestModel } from '../shared/claude-requests';
+import { anyMachineLabel, anyMachineValue, isRequestEffort, isRequestModel, requestEffortHints, requestEfforts, requestModelHints, requestModelLabels, requestModels, requestStatusLabels, type ClaudeRequestView, type Machine, type RequestEffort, type RequestModel, type RequestVia } from '../shared/claude-requests';
 import { ApiError, claudeApi, machineApi } from './api';
 import { requestFocus, setRequestFocus, subscribeRequestFocus } from './request-focus';
+import { signingNonce, signOnDesktop } from './desktop-signing';
 import { GoalDialog } from './GoalDialog';
 import { isPageHidden, requestPollingInterval, startPolling } from './polling';
 
 const message = (cause: unknown) => cause instanceof ApiError ? cause.message : '通信できませんでした。もう一度お試しください。';
+// 名前の後ろに付ける口の印。鍵の名前は自由（「本人」とも付けられる）なので、AI の鍵から来た物は名前とは別に印を付ける。
+const viaNote = (via: RequestVia | null) => via === 'ai' ? '・AI の鍵' : via === 'auto' ? '・自動' : '';
 function ReplyForm({ request, busy, onReply }: { request: ClaudeRequestView; busy: boolean; onReply: (text: string) => Promise<boolean> }) {
   const [text, setText] = useState('');
   return <form className="request-reply" onSubmit={(event) => {
@@ -18,6 +21,13 @@ function ReplyForm({ request, busy, onReply }: { request: ClaudeRequestView; bus
 
 // 依頼と結果は頼んだ本人にだけ見える。teamId を渡すとグループのゴールの窓口を使う（書ける人以上だけが出す）。
 export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalId: string; teamId?: string | null; onChanged: () => Promise<void> }) {
+  const [canSign, setCanSign] = useState(() => signingNonce() !== null);
+  useEffect(() => {
+    const sync = () => setCanSign(signingNonce() !== null);
+    window.addEventListener('xandurbolte-desktop', sync);
+    sync();
+    return () => window.removeEventListener('xandurbolte-desktop', sync);
+  }, []);
   const [requests, setRequests] = useState<ClaudeRequestView[]>([]);
   const [focused, setFocused] = useState<string | null>(null);
   const pending = useSyncExternalStore(subscribeRequestFocus, requestFocus);
@@ -115,20 +125,27 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
     {teamId && <p className="field-hint">ここに出るのは自分の依頼だけです。依頼と結果のコメントは、グループのメンバー全員に見えます。</p>}
     <ul ref={list} className="request-list">{requests.map((request) => <li key={request.id} className={focused === request.id ? 'request-card request-focus' : 'request-card'}>
       <div className="request-meta"><strong className={`request-status status-${request.status}`}>{requestStatusLabels[request.status]}</strong>
-        <span>{request.machine_name}</span><span>モデル: {request.model ? requestModelLabels[request.model] : '指定なし'}</span>{request.effort && <span>effort: {request.effort}</span>}<span>頼んだ人: {request.requested_by}</span>
+        <span>{request.machine_name}</span><span>モデル: {request.model ? requestModelLabels[request.model] : '指定なし'}</span>{request.effort && <span>effort: {request.effort}</span>}<span>頼んだ人: {request.requested_by}{viaNote(request.requested_via)}</span>
         <time dateTime={request.updated_at} title="最後に変わった時刻">{new Date(request.updated_at).toLocaleString('ja-JP')}</time></div>
       <p className="request-text">{request.text || 'ゴールから次の1手を進める'}</p>
       {request.result && <details><summary>結果: {[...request.result].slice(0, 120).join('')}{[...request.result].length > 120 ? '…' : ''}</summary><pre>{request.result}</pre></details>}
       {request.error && <p className="error-message">{request.error}</p>}
-      {request.pending_text !== null && <p className="muted request-text">送った返事: {request.pending_text}</p>}
+      {/* 返事を書いた人は依頼した人と別のことがある（本人の依頼に AI の鍵が返事を書くなど）。 */}
+      {request.pending_text !== null && <p className="muted request-text">送った返事{request.pending_by
+        ? `（${request.pending_by}${viaNote(request.pending_via)}）` : ''}: {request.pending_text}</p>}
       {['waiting', 'done'].includes(request.status) && <ReplyForm request={request} busy={busy} onReply={(reply) => answer(() => claudeApi.reply(request.id, reply))} />}
       {request.status === 'waiting' && <button className="goal-button" disabled={busy} onClick={() => { void answer(() => claudeApi.close(request.id)); }}>済みにする（アプリで答えた）</button>}
-      {request.status === 'queued' && <button className="goal-button" disabled={busy} onClick={() => { void run(() => claudeApi.cancel(request.id)); }}>依頼を取り消す</button>}
+      {request.status === 'signing' && (canSign
+        ? <button className="goal-button primary" disabled={busy} onClick={() => void run(() => signOnDesktop(request.id))}>このパソコンで署名</button>
+        : <p className="field-hint">Windows のパソコン版で署名してください</p>)}
+      {(request.status === 'queued' || request.status === 'signing') && <button className="goal-button" disabled={busy}
+        onClick={() => void answer(() => claudeApi.cancel(request.id))}>
+        {request.status === 'signing' && request.pending_text !== null ? '返事を取り消す' : '依頼を取り消す'}</button>}
     </li>)}</ul>
     {open && <GoalDialog title="Claude に頼む" busy={busy} onClose={() => setOpen(false)}>
       <form onSubmit={(event) => {
         event.preventDefault(); if (!isRequestModel(model)) return;
-        void run(() => claudeApi.create(goalId, machineId, text, model, teamId, isRequestEffort(effort) ? effort : null)).then((saved) => { if (saved && mounted.current) setOpen(false); });
+        void answer(() => claudeApi.create(goalId, machineId, text, model, teamId, isRequestEffort(effort) ? effort : null)).then((saved) => { if (saved && mounted.current) setOpen(false); });
       }}>
         <label>動かすパソコン<select autoFocus required value={machineId} disabled={busy} onChange={(e) => setMachineId(e.target.value)}>
           <option value="">選んでください</option>{available.length > 1 && <option value={anyMachineValue}>{anyMachineLabel}</option>}

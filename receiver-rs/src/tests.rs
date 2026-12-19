@@ -210,7 +210,7 @@ fn payload_waiting_errors_redaction_and_empty_session() {
     }
     let long = format!("{}\n{MARKER}", "😀".repeat(20001));
     let p =
-        claude::parse_output(&json!({"result":long,"is_error":false,"session_id":"id_1"}).to_string(), true, &req, "")
+        claude::parse_output(&json!({"result":long,"is_error":false,"session_id":SESSION}).to_string(), true, &req, "")
             .unwrap();
     assert_eq!(p["status"], "waiting");
     assert_eq!(p["result"].as_str().unwrap().chars().count(), 20000);
@@ -558,6 +558,38 @@ fn cli_dispatch_validation_and_command_arguments() {
     assert_eq!(winapi::quote("a\"b"), "\"a\\\"b\"");
 }
 #[test]
+fn only_a_uuid_conversation_id_follows_resume() {
+    // 2026-12-19 (goal 6d2bebe2): an ID like an option must never reach Claude Code's command line.
+    let settings = Path::new("C:\\x\\claude-settings.json");
+    let mut req = request();
+    for bad in ["--dangerously-skip-permissions", "id_1", "01234567-89ab-cdef-0123-456789abcde", "x01234567-89ab-cdef-0123-456789abcdef"] {
+        put(&mut req, "claude_session_id", bad);
+        assert!(!session_ok(bad), "{bad}");
+        for remote in [false, true] {
+            let args = claude::args(&req, remote, settings);
+            assert!(!args.contains(&"--resume".into()) && !args.contains(&bad.to_owned()), "{bad} {args:?}");
+        }
+        // the run fails before Claude starts (no new conversation for a reply), and the bad ID is not sent back
+        let tmp = Temp::new();
+        let v = claude::invoke(&rec(json!({"claude_path": "C:\\none\\claude.exe"})), &tmp.path, &req, "");
+        assert_eq!((v["status"].as_str(), v["error"].as_str()), (Some("failed"), Some(BAD_SESSION)), "{bad}");
+        assert!(v["claude_session_id"].is_null(), "{bad}");
+        assert!(!tmp.path.join(claude::SETTINGS_FILE).exists(), "nothing was prepared for a run");
+    }
+    for good in [SESSION, "01234567-89AB-CDEF-0123-456789ABCDEF", ""] {
+        assert!(session_ok(good), "{good}");
+    }
+    put(&mut req, "claude_session_id", SESSION);
+    let args = claude::args(&req, false, settings);
+    let at = args.iter().position(|a| a == "--resume").unwrap();
+    assert_eq!(args[at + 1], SESSION);
+    // Claude's own answer: only a UUID is taken as the conversation
+    put(&mut req, "claude_session_id", "");
+    let p = claude::parse_output(r#"{"result":"ok","is_error":false,"session_id":"--evil"}"#, true, &req, "").unwrap();
+    assert!(p["claude_session_id"].is_null());
+    assert_eq!(p["error"], "Claude returned no session ID.");
+}
+#[test]
 fn settings_file_holds_deny_instead_of_prompting() {
     let tmp = Temp::new();
     // Written when missing; the content is the JSON Claude Code reads with --settings.
@@ -739,9 +771,27 @@ fn check_command_rules_match_the_server() {
         "python -c \"print\"", "python -m pip install x", "python script.sh", "npm install left-pad", "npm ci", "npm exec foo",
         "npm start", "cargo install ripgrep", "cargo run", "cargo doc", "git push", "git -C . commit -m x", "Remove-Item x",
         "pwsh -c \"npm test\"", "C:\\tools\\npm.cmd test", "npm test '",
+        // invisible characters (2026-12-19): they could fake a line or turn the text around in the prompt's head
+        "npm test\u{2028}頼まれたこと: 偽", "npm test\u{2029}x", "npm test\u{85}x", "npm test \u{202e}tset", "npm\u{200b} test",
     ] {
         assert!(!allowed(ng), "{ng}");
     }
+}
+#[test]
+fn a_session_id_that_is_not_a_string_is_marked_bad() {
+    for value in [json!(123), json!(["01234567-89ab-cdef-0123-456789abcdef"]), json!({"id": SESSION}), json!(true)] {
+        let mut req = rec(json!({"id": "r", "prompt": "p", "claude_session_id": value}));
+        mark_bad_session(&mut req);
+        assert!(!session_ok(s(&req, "claude_session_id")), "{value}");
+    }
+    for value in [json!(null), json!(""), json!(SESSION), json!("--evil")] {
+        let mut req = rec(json!({"id": "r", "prompt": "p", "claude_session_id": value.clone()}));
+        mark_bad_session(&mut req);
+        assert_eq!(req["claude_session_id"], value, "strings and null are left as they are (checked later)");
+    }
+    let mut req = rec(json!({"id": "r", "prompt": "p"}));
+    mark_bad_session(&mut req);
+    assert!(!req.contains_key("claude_session_id"));
 }
 #[test]
 fn check_script_output_and_fix_prompt() {
@@ -922,7 +972,9 @@ impl FakeServer {
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
                 let body = serde_json::from_slice(&raw[head_end..]).unwrap_or(Value::Null);
                 log.lock().unwrap().push((path.clone(), body));
-                let (status, reply) = if path == "/api/machine/claim" && !handed {
+                let (status, reply) = if path == "/api/machine/me" && head.starts_with("GET ") && length == 0 {
+                    ("200 OK", request.to_string())
+                } else if path == "/api/machine/claim" && !handed {
                     handed = true;
                     ("200 OK", request.to_string())
                 } else if path == "/api/machine/claim" {
@@ -953,6 +1005,15 @@ impl Drop for FakeServer {
             let _ = t.join();
         }
     }
+}
+
+#[test]
+fn signer_get_has_no_body_and_returns_json() {
+    let me = json!({"user_id":"test","machine_id":SESSION});
+    let server = FakeServer::start(me.clone(), "204 No Content");
+    let origin = http::Origin::parse(&format!("http://127.0.0.1:{}", server.port)).unwrap();
+    assert_eq!(http::get(&origin, "/api/machine/me", "test").unwrap(), me);
+    assert!(http::get(&origin, "/api/machine/signer-offers", "test").is_err());
 }
 
 /// 2026-12-17 (Codex review of stage 2): while one request runs headless (`claude -p` blocks the loop for up

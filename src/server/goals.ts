@@ -5,6 +5,7 @@ import { sessionAuthentication } from './session-auth';
 import { isObject, readGoalPatch, validText } from './goal-validation';
 import { createTodayRoutes } from './today';
 import { createKeyRoutes } from './keys';
+import type { PushRuntime } from './push-routes';
 import { createClaudeRoutes } from './claude-requests';
 import { createConnectGoalRoutes } from './connect-goal';
 import { createTeamRoutes } from './teams';
@@ -12,7 +13,7 @@ import { freeGoalLimit, goalLimitMessage, isSignupOpen, isTrusted } from './acce
 
 const missing = { error: 'ゴールまたはコメントが見つかりません。' };
 
-export function createGoalRoutes(now: () => Date) {
+export function createGoalRoutes(now: () => Date, runtime: PushRuntime = {}) {
   const app = new Hono<AppEnv>();
   const authenticate = sessionAuthentication(now);
   app.use('/goals', authenticate);
@@ -34,9 +35,9 @@ export function createGoalRoutes(now: () => Date) {
   app.use('/invitations/accept', authenticate);
   app.route('/', createTodayRoutes(now));
   app.route('/', createKeyRoutes(now));
-  app.route('/', createClaudeRoutes(now));
+  app.route('/', createClaudeRoutes(now, runtime));
   app.route('/', createConnectGoalRoutes(now));
-  app.route('/', createTeamRoutes(now));
+  app.route('/', createTeamRoutes(now, runtime));
 
   app.get('/goals', async (c) => c.json({ goals: await c.get('stores').goals.listVisible(c.get('goalUser')!.id) }));
 

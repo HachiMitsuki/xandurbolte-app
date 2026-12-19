@@ -185,7 +185,7 @@ describe(`D1 rows_read bench (N=${N})`, () => {
     await measure('GET /goals/:id/claude-requests (15秒ごと・依頼1件)', () => web('GET', `/api/goals/${deepId}/claude-requests`));
     const claimed = await measure('POST /machine/claim (依頼あり)', () => machine('/claim'));
     expect.soft(JSON.parse(claimed.body).id).toBe(requestId);
-    await measure('POST /machine/requests/:id/finish', () => machine(`/requests/${requestId}/finish`, { status: 'done', result: '結果', claude_session_id: 'sess-1' }), 'single', 204);
+    await measure('POST /machine/requests/:id/finish', () => machine(`/requests/${requestId}/finish`, { status: 'done', result: '結果', claude_session_id: '77777777-7777-4777-8777-777777777777' }), 'single', 204);
     await measure('PATCH /goals/:id (状態を変える)', () => web('PATCH', `/api/goals/${deepId}`, { status: 'doing' }));
     await measure('POST /goals/:id/comments', () => web('POST', `/api/goals/${deepId}/comments`, { text: 'こんにちは' }), 'single', 201);
     await measure('MCP get_goal', () => tool('get_goal', { goal_id: deepId }));

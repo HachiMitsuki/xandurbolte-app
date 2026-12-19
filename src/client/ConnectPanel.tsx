@@ -113,7 +113,7 @@ export function ConnectPanel({ onDone }: { onDone?: () => void }) {
       <p role="status">指示文の期限が切れました</p><div className="goal-actions">{copyButton('もう一度コピー')}</div>{desktopButton}</>}
     {view === 'waiting-machine' && <p role="status">パソコン（{name}）を足しました。受け取り役が最初に見に来るのを待っています…</p>}
     {view === 'not-seen' && <p role="status">パソコン（{name}）が見に来ていません。スリープしていないか、受け取り役が止まっていないかを見てください。</p>}
-    {view === 'testing' && <p role="status">つながりました（{name}）。テストの依頼を送りました（1〜2 分で返ります）</p>}
+    {view === 'testing' && <p role="status">つながりました（{name}）。{status.test?.status === 'signing' ? 'テストの依頼は署名待ちです。下の「Claude への依頼」で署名してください。' : 'テストの依頼を送りました（1〜2 分で返ります）'}</p>}
     {view === 'done' && <>
       <p className="connect-ok" role="status">完了。ゴールの画面から Claude に頼めます。</p>
       <p className="muted">別のパソコンもつなぐときは、<a href="#/ai">「AI の口」</a>の「パソコンを足す」から（このゴールの緑はそのまま残ります）。</p></>}

@@ -262,11 +262,17 @@ Claude Code を持たず Codex だけを持つ人も、ゴールから依頼を�
 - **選び方**: `--setup` は、`--runner codex` なら Codex、`--runner claude` なら Claude Code。指定なしは、Claude Code があれば Claude Code（今までどおり）、無ければ Codex、どちらも無ければ `no-claude`。選んだ結果は config.json の `"runner": "codex"` と `"codex_path"` に入る（Codex のときは `claude_path`・`in_app`・`remote_control`・`run_in_desktop` を書かない）。
 - **Codex の探し方**: Windows は PATH の `codex.exe`、無ければ `codex.cmd`（npm で入れた形）、無ければ公式の入れ方の置き場 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`（https://github.com/openai/codex の README の `install.ps1`・2026-12-18 にサンドボックスで codex-cli 0.179.0 がここに入った）。Mac は PATH の `codex`・`~/.local/bin`・`/opt/homebrew/bin`・`/usr/local/bin`。
 - **ログインの確かめ**: `codex login status`（0 でなければ `codex-not-logged-in`）のあと、短い本物の呼び出し（`codex exec --json --skip-git-repo-check --ephemeral`）を 1 回。`turn.completed` が出れば OK。モデルが使えない文は `codex-model-unavailable`、ログインの文は `codex-not-logged-in`、ほかは注意の 1 行を出して続ける。どれもつなぐ鍵を使う前。
-- **依頼の動かし方**: `codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -C <作業フォルダ> [-m <codex_model>] [-c model_reasoning_effort="<effort>"] [-c mcp_servers.xandurbolte.url=… -c mcp_servers.xandurbolte.bearer_token_env_var="XANDURBOLTE_AI_KEY"] [resume <thread_id>] -`。依頼文は標準入力で渡す（引数に入れない）。出力は 1 行 1 つの JSON で、`thread_id`・最後の `agent_message`・`turn.completed`／`turn.failed`／`error` を読む（`item.type == "error"` は警告なので失敗にしない）。
-- **確認なしで動く理由**: 決めたとき（0.2.0）は Claude Code の受け取り役も `bypassPermissions` で動かしていて、同じ扱いにしたため。Windows では Codex のサンドボックスの中で PowerShell・Python・鍵の暗号化が動かない記録があり、サンドボックスありでは多くの依頼が失敗するため。Claude Code の側は 0.2.3 で自動モードに変えた（上の「権限のモード」）が、Codex の側は変えていない（変えるかは別に決める）。
+- **依頼の動かし方**: `codex exec --json --skip-git-repo-check --sandbox workspace-write -C <作業フォルダ> [-m <codex_model>] [-c model_reasoning_effort="<effort>"] [-c mcp_servers.xandurbolte.url=… -c mcp_servers.xandurbolte.bearer_token_env_var="XANDURBOLTE_AI_KEY" -c mcp_servers.xandurbolte.default_tools_approval_mode="approve"] [resume <thread_id>] -`。依頼文は標準入力で渡す（引数に入れない）。出力は 1 行 1 つの JSON で、`thread_id`・最後の `agent_message`・`turn.completed`／`turn.failed`／`error` を読む（`item.type == "error"` は警告なので失敗にしない）。
+- **閉じ込め（2026-12-19 から・ゴール 6d2bebe2）**: 既定は `--sandbox workspace-write`。Codex が動かすコマンドは作業フォルダ（と一時フォルダ）にだけ書け、ネットは閉じる（workspace-write の Codex の既定。https://learn.chatgpt.com/docs/agent-approvals-security ）。`codex exec` は止まって聞かないので、閉じ込めで許されない操作は失敗として Codex に返る。`-C` と `--sandbox` は `resume` の前に置く（公式: 「To override the working directory or sandbox, pass `-C` or `--sandbox` before `resume`.」 https://learn.chatgpt.com/docs/non-interactive-mode ）。変えられるのはこの PC の config.json だけ（サーバーからは変えられない）: `"codex_sandbox": "read-only"` でさらに閉じる、`"off"` で前の動かし方（`--dangerously-bypass-approvals-and-sandbox`・閉じ込めも確認もなし）に戻す。ほかの値と書いていないときは既定。
+  - 理由: サーバー・鍵・ゴールの文への仕込みのどれか 1 つで、閉じ込めなしの Codex はパソコン全体を読み書きし外へ送れた（洗い出し D2・ゴール ba2a22a4）。OpenAI もこのフラグを「サンドボックスなし・承認なし（非推奨）」と書いている。
+  - 口の道具: 閉じ込めありの `codex exec` は、承認の要る MCP の道具（readOnlyHint の無い書く道具。`add_comment` など）を「MCP tool call requires approval, but approval policy is never」で断る（openai/codex issue 24135）。口の道具はパソコンではなくサーバーに働くので、受け取り役が口を渡すときは `default_tools_approval_mode="approve"` も渡す（閉じ込めなしのときと同じく通る）。Codex の設定に自分の xandurbolte の口があり受け取り役が口を渡さない PC は、書く道具が断られる（読む道具は readOnlyHint があるので通る。結果は受け取り役がサーバーへ返すので、依頼そのものは終わる）。書かせたいときは、その節に `default_tools_approval_mode = "approve"` を書く。
+  - **閉じ込めの外で動く物（残っている穴・2026-12-19 の Codex のレビュー）**: 確かめコマンド（段 4）は、Codex の閉じ込めの外で、受け取り役がこの PC のふつうの権限で動かす。閉じ込めの中の Codex が作業フォルダの台本（`package.json` の scripts・テストのファイルなど）を書き換えると、そのあと `npm test` などの確かめが書き換えた中身を外で動かす。前からある道で、Claude Code の自動モードでも同じ。直し方（確かめコマンドも閉じ込めの中で動かす、など）は署名と合わせて決める（ゴール 6d2bebe2）。
+  - 気をつけること: Windows の閉じ込めは、Codex の設定 `[windows] sandbox`（elevated／unelevated）の準備が要る（無指定なら elevated を選ぶ・管理者の許可が要る。https://learn.chatgpt.com/docs/windows/windows-sandbox ）。準備していない PC で `codex exec` がどうなるかは公式に書いてなく、**未確認**（配る前に試す）。前の記録（2026-10-20）では Windows の閉じ込めの中で PowerShell・Python・鍵の暗号化が動かなかった。2026-12-19 に事務所PC（codex-cli 0.179.0・`[windows] sandbox = "elevated"`）で試し、作業フォルダの中への書き込みは通り、外への通信は止まった。作業フォルダの `.git` に書けるかは確かめていない。
+- **前に確認なしで動かしていた理由（0.2.0〜0.3.x）**: 決めたとき（0.2.0）は Claude Code の受け取り役も `bypassPermissions` で動かしていて、同じ扱いにしたため。Windows では Codex のサンドボックスの中で PowerShell・Python・鍵の暗号化が動かない記録があり、サンドボックスありでは多くの依頼が失敗するため。Claude Code の側は 0.2.3 で自動モードに変え、Codex の側は 2026-12-19 に上の閉じ込めに変えた。
 - **モデル**: 依頼のモデル名（haiku・sonnet・opus・fable は Claude の名前）は Codex に渡さず、Codex の設定のモデルで動く。設定のモデルがそのアカウントで使えないときの逃げ道として、config.json に手で `"codex_model": "<名前>"`（英数字と `.` `_` `-` の 64 字まで）を足すと `-m` で渡す（`--setup` は書かない）。
 - **AI の口（xandurbolte）**: Codex に無いときだけ AI の鍵を頼み、設定フォルダの `ai-key.dpapi`（`key.dpapi` と同じ暗号化）に保存する。Codex を動かすときにだけ、`-c` で口の住所と鍵の入れ物の名前を渡し、鍵の値は環境変数 `XANDURBOLTE_AI_KEY` で子にだけ渡す。Codex の設定ファイルは書き換えない（持ち主の設定を壊さない・鍵を平文で置かないため）。`--uninstall --remove-config` で `ai-key.dpapi` も消す。
 - **返事待ちと続き**: 会話の id は Codex の `thread_id`（今の `claude_session_id` の欄にそのまま入る）。続きは `codex exec resume <thread_id>`。
+- **会話の id は UUID の形だけ（2026-12-19・Claude Code も同じ）**: 依頼の `claude_session_id` が空でも UUID でもないときは、AI を起動せずに `The conversation ID is not a UUID, so the reply was not run.` で失敗にする（`util::session_ok`・`util::BAD_SESSION`）。id は `--resume`／`resume` の後ろに置くので、`--dangerously-skip-permissions` のような文字が起動のオプションとして読まれないように（洗い出し B7）。AI が返した id も UUID の形だけ受け取る。サーバーも UUID の形だけ受け取り・渡す（`isSessionId`）。
 - **使わないもの**: Claude のアプリで開く機能・見えない窓（remote_control）・アプリの中の実行（in_app）は Codex では使わない（画面なしで動かすだけ）。
 - **`--check`**: Codex のときは `CHECK codex_path=` と `CHECK mode=headless`。最後に `CHECK runner=claude|codex`（Claude のときも出す）。pwsh は条件にしない。
 - **確かめたこと**: Windows の codex-cli 0.153.4 で、成功・モデルが使えない（終わりの番号 1）・resume の出力を実物で読んだ。ログインが切れた実物の出力は未確認（文の読み取りは既知の形による）。
@@ -386,6 +392,35 @@ xandurbolte-receiver-rs.exe --check [--config-dir <フォルダ>]     読むだ�
 
 既定のフォルダで動かすと PowerShell 版と同じ mutex を使うので、PowerShell 版が動いている間は動きません
 （2 つが同じファイルを取り合わないため）。別のフォルダを `--config-dir` で渡したときだけ、別の mutex になります。
+
+## 依頼の署名
+
+依頼を送る端末の公開鍵を、受け取るパソコンごとに登録します。
+4 種類の操作は端末から実行してください。標準入力がファイルやパイプの場合は断ります。
+試運転では全コマンドに同じ `--config-dir <試運転用の設定フォルダ>` を付けます。
+
+1. Windows のパソコン版で「この端末で署名できるようにする」→「見本をサーバーに届ける」を選び、受け取り側で `xandurbolte-receiver-rs.exe --trust-signers` を実行します。
+   名前・指紋の最初の 12 字（最後の 8 字は ? で伏せる）・届いた時刻が表示されます。署名する端末の画面の指紋と最初の 12 字を見比べ、一致した鍵だけ、端末の画面に出ている指紋の最後の 8 字を入力します（`-` と大文字小文字は問わない）。
+   覚えのない鍵や一致しない鍵は空欄で見送ります。
+2. `--signers` で登録した鍵の名前・指紋・key_id と現在の設定を確認します。
+3. 画面の設定で「依頼に署名を求める」を入れ、署名待ちの依頼に署名して 1 件動くことを確認します。
+   各パソコンで `--signature-mode require` を実行すると、次に取り出す依頼から署名が必須になります。
+   署名が合わない、宛先が違う、時刻の範囲を外れる、同じ署名を再使用した場合は AI を起動せず、失敗の理由を返します。
+4. 鍵を外すには `--untrust-signer <指紋または key_id の先頭 8 字以上>` を使います。
+   複数の鍵に一致したら、より長く指定してください。鍵を外しても署名必須の設定は続きます。
+
+**戻し方**　各パソコンで `--signature-mode allow` を実行し、画面の「依頼に署名を求める」を切ります。画面だけで署名必須を解除することはできません。
+署名を取り除いた依頼も実行できるようになるため、移行中だけ使ってください。署名付きの依頼は引き続き検証します。
+
+| 設定フォルダ内のファイル | 役割 |
+|---|---|
+| `config.json` | `require_signature` が true なら必須、false または省略なら署名なしも受け付ける |
+| `signers.json` | アカウントとパソコンの ID、確認済みの公開鍵 |
+| `signed-seen.json` | 実行前に記録する再使用防止の印。新しい印を付けるときに 8 日を過ぎた分を除く |
+| `signed-sessions.json` | 署名した元の依頼と、このパソコンで得た会話 ID の対応（新しい 500 件） |
+
+署名付きの返事では元の依頼も検証し、手元に記録した会話 ID だけを使います。
+署名必須を解除するときも、再使用防止の印や会話の記録はそのまま残してください。
 
 ## 試運転のしかた（本番と依頼を取り合わない）
 

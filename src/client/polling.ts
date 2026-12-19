@@ -1,7 +1,7 @@
 export type PollReason = 'initial' | 'timer' | 'resume';
 export const isPageHidden = () => document.visibilityState === 'hidden';
 export const requestPollingInterval = (requests: readonly { status: string }[]) =>
-  requests.some(({ status }) => status === 'queued' || status === 'running') ? 15_000 : 60_000;
+  requests.some(({ status }) => status === 'signing' || status === 'queued' || status === 'running') ? 15_000 : 60_000;
 
 // 操作後の再取得は呼び出し元で行う。自動取得だけを可視状態・同時実行・5秒間隔で制御する。
 export function startPolling(options: {

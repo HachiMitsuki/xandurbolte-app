@@ -78,8 +78,13 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
 /// サーバーのページへ差し込む文。合言葉は 16 進だけなので、文字列に入れても壊れない。
 pub fn injection_script(nonce: &str) -> Option<String> {
     is_nonce(nonce).then(|| {
+        let features = if cfg!(windows) {
+            "v: 2, sign: true"
+        } else {
+            "v: 1"
+        };
         format!(
-            "window.__XANDURBOLTE_DESKTOP__ = Object.freeze({{ v: 1, nonce: '{nonce}' }}); window.dispatchEvent(new Event('xandurbolte-desktop'));"
+            "window.__XANDURBOLTE_DESKTOP__ = Object.freeze({{ {features}, nonce: '{nonce}' }}); window.dispatchEvent(new Event('xandurbolte-desktop'));"
         )
     })
 }
@@ -151,8 +156,8 @@ impl ConnectState {
         self.nonce.lock().ok().and_then(|guard| guard.clone())
     }
 
-    /// 合言葉が合えば、鍵を置いて合言葉を作り直す。合わなければ何も変えない。
-    pub fn accept(&self, code: String, nonce: &str) -> bool {
+    /// 接続・署名で共用。照合と交換をまとめて行い、同じ合言葉を二度使わせない。
+    pub fn consume_nonce(&self, nonce: &str) -> bool {
         let Ok(mut guard) = self.nonce.lock() else {
             return false;
         };
@@ -163,7 +168,13 @@ impl ConnectState {
             return false;
         }
         *guard = new_nonce();
-        drop(guard);
+        true
+    }
+
+    pub fn accept(&self, code: String, nonce: &str) -> bool {
+        if !self.consume_nonce(nonce) {
+            return false;
+        }
         self.set_code(Some(code));
         self.no_claude.store(false, Ordering::SeqCst);
         true
@@ -697,6 +708,8 @@ mod tests {
                 && script.contains("xandurbolte-desktop")
         );
         assert!(injection_script("x'; alert(1); '").is_none());
+        assert_eq!(script.contains("v: 2"), cfg!(windows));
+        assert_eq!(script.contains("sign: true"), cfg!(windows));
     }
 
     #[test]

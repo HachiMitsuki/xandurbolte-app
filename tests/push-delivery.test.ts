@@ -7,7 +7,7 @@ import { reminderNo } from '../src/server/push-schedule';
 import { addMinutes } from '../src/server/stores/claude-d1';
 import { createMemoryStores } from '../src/server/stores/memory';
 import type { Stores } from '../src/server/stores/types';
-import type { RequestEventPage, RequestOverview } from '../src/shared/claude-requests';
+import { appAuthor, type RequestEventPage, type RequestOverview } from '../src/shared/claude-requests';
 import { applyMigration, migrationFiles, sqliteStores } from './today-sqlite';
 
 const now = '2026-12-18T00:00:00.000Z';
@@ -32,7 +32,7 @@ async function setup(stores: Stores) {
     last_seen_at: null, paused: 0 as const, revoked_at: null, running_count: 0, capacity: 1 };
   await stores.machines.create(machine);
   async function create(status: 'waiting' | 'done' | 'running' = 'done', time = now) {
-    const req = await createClaudeRequest(stores, user, 'goal', machine.id, '作業', 'opus', '本人', time, null);
+    const req = await createClaudeRequest(stores, user, 'goal', machine.id, '作業', 'opus', appAuthor, time, null);
     await stores.claudeRequests.claim(machine, time, { running: 0, capacity: 1 });
     if (status !== 'running') assert.ok(await stores.claudeRequests.finish(machine, req.id,
       { status, result: '結果', claude_session_id: 's', error: null }, requestComment(user, 'goal', '結果', time, null), '結果'));
@@ -59,8 +59,10 @@ it('表の更新時点の末尾から始める', async () => {
   const db = sqliteStores(migrationFiles.slice(0, migrationFiles.indexOf('0021_push_notify.sql')));
   try {
     const { create, register, p } = await setup(db.stores);
-    await create();
+    // 当時の表へ直接入れる。今の依頼作成は 0022 の署名設定を読む。
+    db.sqlite.prepare("INSERT INTO request_events(user_id, request_id, goal_id, machine_id, kind, summary, created_at) VALUES ('owner','old','goal','machine','done','結果',?)").run(now);
     applyMigration(db.sqlite, '0021_push_notify.sql');
+    applyMigration(db.sqlite, '0022_request_signing.sql');
     await register();
     assert.equal(await p.sweepEvents(now), 0);
     await create();
@@ -164,7 +166,7 @@ for (const kind of ['memory', 'D1 SQL']) describe('スマホ通知 ' + kind, () 
     await tick(1471);
     assert.equal(counters.sent, 2);
     assert.equal(await p.scheduleReminders(at(3000)), 1);
-    await replyClaudeRequest(options.stores, user, id, '続き', '本人', at(3001), null);
+    await replyClaudeRequest(options.stores, user, id, '続き', appAuthor, at(3001), null);
     await tick(3002);
     assert.equal(counters.sent, 2);
   }));

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "手元の main ウィンドウの、アプリの中のページ（local）だけに基本機能と住所の保存と「このパソコンで受け取る」の命令を許可します。サーバーのページ（遠隔）には権限を付与しません。更新・案内の窓の権限も付けません（Rust の側だけで使います）。",
+  "description": "手元の main ウィンドウの、アプリの中のページ（local）だけに基本機能と住所の保存、「このパソコンで受け取る」、「依頼の署名」の命令を許可します。サーバーのページ（遠隔）には権限を付与しません。更新・案内の窓の権限も付けません（Rust の側だけで使います）。",
   "local": true,
   "windows": ["main"],
   "permissions": [
@@ -13,6 +13,12 @@
     "allow-connect-run",
     "allow-connect-install-claude",
     "allow-connect-login",
-    "allow-connect-clear"
+    "allow-connect-clear",
+    "allow-signer-status",
+    "allow-signer-create",
+    "allow-signer-offer",
+    "allow-sign-leave",
+    "allow-sign-pending",
+    "allow-sign-confirm"
   ]
 }

@@ -2,12 +2,14 @@ import type { PublicUser } from '../../shared/auth';
 import type { GrokQuestion } from '../../shared/grok';
 import type { PushDeliveryStatus, PushDevice, PushInbox, PushInboxEvent, PushPlatform, PushStatus } from '../../shared/push';
 import type { ApiKey } from '../../shared/keys';
-import type { Machine, ClaudeRequest, ClaudeRequestView, FinishRequest, OpenRequest, RequestEventPage } from '../../shared/claude-requests';
+import type { SignedRequest, SignerOffer, SigningDraft } from '../../shared/request-signing';
+import type { Machine, ClaudeRequest, ClaudeRequestView, FinishRequest, OpenRequest, RequestAuthor, RequestEventPage } from '../../shared/claude-requests';
 import type { TodayTodo } from '../../shared/today';
 import type { Goal, GoalSummary, GoalUpdate, GoalComment, GoalBodyVersion } from '../../shared/goals';
 import type { InvitationRole, TeamComment, TeamGoal, TeamGoalUpdate, TeamInvitation, TeamListItem, TeamMember, TeamRole } from '../../shared/teams';
 
 export interface UserRecord extends PublicUser {
+  signing_required?: 0 | 1;
   password_hash: string;
   password_salt: string;
   password_iterations: number;
@@ -70,7 +72,18 @@ export interface SessionStore {
   delete(id: string): Promise<void>;
 }
 
+export interface SigningStore {
+  required(userId: string): Promise<boolean>;
+  setRequired(userId: string, required: boolean): Promise<void>;
+  addOffer(userId: string, offer: SignerOffer): Promise<void>;
+  offers(userId: string, now: string): Promise<SignerOffer[]>;
+  deleteOffer(userId: string, id: string): Promise<boolean>;
+  drafts(userId: string): Promise<SigningDraft[]>;
+  accept(request: ClaudeRequest, signed: SignedRequest, comment: GoalComment): Promise<boolean>;
+}
+
 export interface Stores {
+  signing: SigningStore;
   pushes: PushStore;
   grokQuestions: GrokQuestionStore;
   lineNotifications: LineNotificationStore;
@@ -177,7 +190,8 @@ export interface ClaudeRequestStore {
   listOpen(userId: string): Promise<OpenRequest[]>;
   findVisible(userId: string, id: string): Promise<ClaudeRequest | null>;
   create(request: ClaudeRequest, comment: GoalComment): Promise<boolean>;
-  reply(userId: string, id: string, text: string, comment: GoalComment): Promise<boolean>;
+  /** by は返事を書いた人と口（pending_by・pending_via に残す。署名の画面が依頼した人と取り違えないため）。 */
+  reply(userId: string, id: string, text: string, by: RequestAuthor, comment: GoalComment): Promise<boolean>;
   close(userId: string, id: string, comment: GoalComment): Promise<boolean>;
   cancel(userId: string, id: string, now: string): Promise<boolean>;
   /**

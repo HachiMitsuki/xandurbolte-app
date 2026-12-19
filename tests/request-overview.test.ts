@@ -32,7 +32,7 @@ describe.each(['memory', 'D1 SQL'] as const)('見回り get_request_overview (%s
     const response = await machine('claim', load, secret); expect(response.status).toBe(200); return response.json();
   }
   async function finish(id: string, secret: string, data: Partial<FinishRequest> = {}) {
-    expect((await machine(`requests/${id}/finish`, { status: 'done', result: '終えました。', claude_session_id: 'session-1', error: null, ...data }, secret)).status).toBe(204);
+    expect((await machine(`requests/${id}/finish`, { status: 'done', result: '終えました。', claude_session_id: '44444444-4444-4444-8444-444444444444', error: null, ...data }, secret)).status).toBe(204);
   }
   async function call(name: string, args: Record<string, unknown> = {}, secret = key.secret) {
     const response = await app.request(`${origin}/mcp`, { method: 'POST', headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' },

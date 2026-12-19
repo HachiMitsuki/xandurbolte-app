@@ -11,6 +11,7 @@ import { createSession, hashSessionToken, SESSION_COOKIE, SESSION_COOKIE_OPTIONS
 import { createD1Stores } from './stores/d1';
 import type { SignupLimits, Stores, UserRecord, UserStore } from './stores/types';
 import { parseAllowedEmails, readCredentials } from './validation';
+import { createSigningRoutes } from './request-signing';
 import { createGoalRoutes } from './goals';
 import { createUpdateRoutes } from './update';
 import { createMcpRoutes } from './mcp';
@@ -264,13 +265,14 @@ export function createApp(options: PushRuntime & { stores?: Stores; now?: () => 
   app.route('/api/notify', createLineNotifyRoutes(now, options.fetch ?? fetch));
   app.route('/api/push', createPushRoutes(now, options));
   app.route('/api/update', createUpdateRoutes(now, options.fetch ?? fetch));
-  app.route('/api', createGoalRoutes(now));
+  app.route('/api', createSigningRoutes(now));
+  app.route('/api', createGoalRoutes(now, options));
   app.route('/api/machine', createMachineRoutes(now, options));
   // ログインも鍵も要らない（つなぐ鍵がその代わり）。/api/machine/* の鍵の確かめの外に置く。
   app.route('/api/machine-connect', createMachineConnectRoutes(now));
   app.route('/', createMcpRoutes(now, options.stores, {
     fetch: options.fetch ?? ((...args) => globalThis.fetch(...args)), grokWaitMs: options.grokWaitMs ?? GROK_WAIT_MS,
-    grokPollMs: options.grokPollMs,
+    grokPollMs: options.grokPollMs, background: options.background,
   }));
   app.route('/', createOAuthRoutes(now, options.fetch ?? ((...args) => globalThis.fetch(...args))));
   app.notFound((c) => c.json({ error: '指定された窓口が見つかりません。' }, 404));

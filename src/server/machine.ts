@@ -10,6 +10,7 @@ import { heartbeatIdsMax } from './stores/claude-d1';
 import { completeConnectGoalIfTest, createConnectTest } from './connect-goal';
 import type { Stores } from './stores/types';
 import { backgroundPush, type PushRuntime } from './push-routes';
+import { isSessionId } from '../shared/claude-requests';
 
 type MachineEnv = AppEnv & { Variables: AppEnv['Variables'] & { machine: MachineRecord } };
 /**
@@ -50,6 +51,14 @@ export function createMachineRoutes(now: () => Date, runtime: PushRuntime = {}) 
     c.set('machine', machine);
     await next();
   });
+  app.get('/me', (c) => {
+    const { id, user_id, name } = c.get('machine');
+    return c.json({ machine_id: id, user_id, name });
+  });
+  app.get('/signer-offers', async (c) => {
+    const offers = await c.get('stores').signing.offers(c.get('machine').user_id, now().toISOString());
+    return c.json({ offers });
+  });
   // 自分を外す（受け取り役の --uninstall・入れ直しの巻き戻し）。体は読まない。外したあとはこの鍵で claim などが 401。
   app.post('/unregister', async (c) => {
     const machine = c.get('machine');
@@ -70,9 +79,16 @@ export function createMachineRoutes(now: () => Date, runtime: PushRuntime = {}) 
     if (!access) return c.body(null, 204);
     const goal = access.goal;
     const team = access.kind === 'team' ? { id: access.membership.team_id, name: access.membership.team_name } : null;
+    // 会話の ID は UUID の形の物だけ渡す（受け取り役が --resume の後ろに置くため。決まりより前に入った形の違う ID は渡さない）。
+    const session = request.pending_text !== null && isSessionId(request.claude_session_id) ? request.claude_session_id : null;
     return c.json({ id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: machine.name, model: request.model ?? null, effort: request.effort ?? null,
       prompt: buildRequestPrompt(request, machine.name, goal.title, team),
-      claude_session_id: request.pending_text === null ? null : request.claude_session_id, check_command: request.check_command ?? null });
+      // 署名なしの返事（設定を切ってから出した物）には元の依頼の署名も付けない。付けると受け取り役は新しい依頼と見て
+      // 「すでに受け取りました」で断る。署名を求めるパソコンは「署名の無い依頼」として断る（docs §4）。
+      signed_request: request.signed_request === null || (request.pending_text !== null && request.signed_reply === null)
+        ? null : JSON.parse(request.signed_request),
+      signed_reply: request.signed_reply === null ? null : JSON.parse(request.signed_reply),
+      claude_session_id: session, check_command: request.check_command ?? null });
   });
   // 「生きている」知らせ（段 2）。受け取り役が 60 秒ごとの周で、今見張っている依頼の ID と件数・上限を送る。
   // 先取りの期限を 15 分先へ延ばし、最後に見に来た時刻と件数を書く。返事は延ばした件数。

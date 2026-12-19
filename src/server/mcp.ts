@@ -1,3 +1,4 @@
+import { backgroundPush, type PushRuntime } from './push-routes';
 import { Hono } from 'hono';
 import type { AppEnv } from './app';
 import type { Stores } from './stores/types';
@@ -13,7 +14,7 @@ import { GROK_BOT_POLL_MS, GROK_DEFAULT_DAILY_LIMIT, GROK_DEFAULT_MODEL, GROK_WA
 const protocols = ['2025-06-18', '2025-03-26', '2024-11-05'];
 /** ブラウザの ChatGPT から直接来る送信元。 */
 const trustedAiOrigins = ['https://chatgpt.com', 'https://chat.openai.com'];
-export function createMcpRoutes(now: () => Date, injectedStores?: Stores, options: { fetch: typeof fetch; grokWaitMs: number; grokPollMs?: number } = {
+export function createMcpRoutes(now: () => Date, injectedStores?: Stores, options: PushRuntime & { fetch: typeof fetch; grokWaitMs: number; grokPollMs?: number } = {
   fetch: (...args) => globalThis.fetch(...args), grokWaitMs: GROK_WAIT_MS,
 }) {
   const app = new Hono<AppEnv>();
@@ -41,6 +42,7 @@ export function createMcpRoutes(now: () => Date, injectedStores?: Stores, option
     const secret = /^Bearer ((?:xbk|xbo)_[A-Za-z0-9_-]{43})$/i.exec(authorization ?? '')?.[1];
     if (!secret) return unauthorized();
     const stores = injectedStores ?? createD1Stores(c.env.DB);
+    c.set('stores', stores);
     const timestamp = now().toISOString();
     const hash = await hashApiKey(secret);
     const key = /^xbo_/i.test(secret) ? await stores.oauth.findByAccessHash(hash, timestamp) : await stores.apiKeys.findActiveByHash(hash);
@@ -89,7 +91,7 @@ export function createMcpRoutes(now: () => Date, injectedStores?: Stores, option
         waitUntil = (p) => ctx.waitUntil(p);
       } catch { /* app.request のテストには executionCtx が無い。 */ }
       const trusted = isTrusted(c.env, user.email);
-      const result = await callTool(stores, user, key.name, timestamp, name, args, { goalLimit: isSignupOpen(c.env) && !trusted ? freeGoalLimit(c.env) : 0, grok: {
+      const result = await callTool(stores, user, key.name, timestamp, name, args, { onSigning: () => backgroundPush(c, timestamp, options, true), goalLimit: isSignupOpen(c.env) && !trusted ? freeGoalLimit(c.env) : 0, grok: {
         apiAllowed: trusted,
         apiKey: c.env?.XAI_API_KEY, model: /^[a-z0-9][a-z0-9.\-]{0,63}$/.test(model) ? model : GROK_DEFAULT_MODEL,
         botUrl: botUrl?.startsWith('https://') ? botUrl : undefined, botKey: botKey || undefined,

@@ -3,6 +3,8 @@ import type { AuthConfig, SessionUser } from '../shared/auth';
 import type { InvitationPeek } from '../shared/teams';
 import { ApiError, authConfigApi, authRequest, connectApi, invitationApi, keyApi, teamApi, updateApi } from './api';
 import { NoticeInbox } from './NoticeInbox';
+import { SigningSettings } from './SigningSettings';
+import { submitSigningHash, takeSigningHash } from './desktop-signing';
 import { NotificationSettings } from './NotificationSettings';
 import { removeAndroidDevice, useAndroidPush } from './useAndroidPush';
 import { setRequestFocus } from './request-focus';
@@ -48,6 +50,7 @@ export function App() {
   const [displayName, setDisplayName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [signingResult, setSigningResult] = useState('');
   const [section, setSection] = useState<Section>(() => sectionFromHash(window.location.hash));
   const [route, setRoute] = useState<TeamRoute | null>(() => parseTeamHash(window.location.hash));
   const [invite, setInvite] = useState<InviteState | null>(null);
@@ -77,6 +80,26 @@ export function App() {
     window.addEventListener('hashchange', changed);
     return () => window.removeEventListener('hashchange', changed);
   }, []);
+
+  useEffect(() => {
+    if (checking) return;
+    setSigningResult('');
+    let active = true;
+    const receive = () => {
+      const hash = takeSigningHash(window.location, window.history);
+      if (!hash) return;
+      if (!userId) { setError('ログインしてから、もう一度パソコン版から送ってください。'); return; }
+      setSigningResult('パソコン版から届いた内容を確かめています…');
+      void submitSigningHash(hash).then((message) => {
+        if (!active) return;
+        setSigningResult(message);
+        window.dispatchEvent(new Event('notice-inbox-changed'));
+      }).catch((cause) => { if (active) setSigningResult(errorMessage(cause)); });
+    };
+    receive();
+    window.addEventListener('hashchange', receive);
+    return () => { active = false; window.removeEventListener('hashchange', receive); };
+  }, [checking, userId]);
 
   // ログイン前に登録の設定を 1 回だけ読む（読めなければ restricted＝今までの画面）。
   useEffect(() => {
@@ -297,6 +320,8 @@ export function App() {
           if (user.connect_goal_id) window.location.hash = `/goals/${user.connect_goal_id}`;
         }} />}
       <main className={`main-content ${section === 'ゴール' || (section === 'グループ' && route?.kind === 'team') ? 'goals-main' : ''}`} id="main" tabIndex={-1}>
+        {signingResult && <div className="notice-inbox" role="status">{signingResult}{' '}
+          <button className="goal-button" onClick={() => setSigningResult('')}>閉じる</button></div>}
         <NoticeInbox key={user.id} />
         {trusted && latestVersion && shouldShowBanner(appVersion, latestVersion, dismissedVersion) && <UpdateBanner
           key={user.id} canUpdate={updatePermission?.userId === user.id && updatePermission.allowed}
@@ -312,7 +337,7 @@ export function App() {
               : route?.kind === 'join' ? <JoinScreen key={route.token} token={route.token} teams={teams} />
                 : <TeamListScreen teams={teams} />)
           : section === 'AI の口' ? <AiScreen onConnectGoal={(id) => setUser((current) => current ? { ...current, connect_goal_id: id, connect_goal_offered: true } : current)} />
-          : section === '設定' ? <NotificationSettings /> : <section className="empty-state" aria-labelledby="preparing-title">
+          : section === '設定' ? <><SigningSettings /><NotificationSettings /></> : <section className="empty-state" aria-labelledby="preparing-title">
           <span className="empty-mark" aria-hidden="true">X</span>
           <p className="status-label">準備中</p>
           <h2 id="preparing-title">{section}を、ここから。</h2>

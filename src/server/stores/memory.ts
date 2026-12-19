@@ -28,7 +28,7 @@ export function createMemoryStores(): Stores {
     grokQuestions: createMemoryGrokQuestionStore(),
     lineNotifications: createMemoryLineNotificationStore(),
     ...goalStores,
-    ...createMemoryClaudeStores(goalStores, goalState),
+    ...createMemoryClaudeStores(goalStores, goalState, users),
     ...createMemoryTeamStores(goalState, users),
     oauth: {
       async createClient(client, limit) {
@@ -150,7 +150,7 @@ export function createMemoryStores(): Stores {
         if ([...users.values()].some((existing) => existing.email === user.email)) return false;
         if (limits && !withinSignupLimits(users.values(), limits)) return false;
         if (users.has(user.id)) throw new Error('Duplicate user ID');
-        users.set(user.id, { ...user });
+        users.set(user.id, { ...user, signing_required: 0 });
         return true;
       },
       // 足せるかの確かめから goals.create まで await をはさまない（同時に呼んでも 1 件。D1 版の 1 回の batch と同じ）。

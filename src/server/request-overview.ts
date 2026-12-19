@@ -11,7 +11,7 @@ import { staleEventText } from './claude-service';
 /** 2 つの時刻の差（分・切り捨て・負は 0）。 */
 const minutesBetween = (from: string, to: string) => Math.max(0, Math.floor((Date.parse(to) - Date.parse(from)) / 60000));
 /** 知らせの種類を伝える順（急ぐ物から）。 */
-const kindOrder: RequestEventKind[] = ['waiting', 'check_failed', 'failed', 'stale', 'done'];
+const kindOrder: RequestEventKind[] = ['signing', 'waiting', 'check_failed', 'failed', 'stale', 'done'];
 
 /** 上限を書いたパソコンが、その数まで動かしているか。上限なし（capacity が unlimitedCapacity）はいっぱいにならない。 */
 const full = (m: Machine) => m.capacity < unlimitedCapacity && m.running_count >= m.capacity;

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>署名する内容の確認 | Xandurbolte</title>
+    <link rel="stylesheet" href="setup.css">
+    <link rel="stylesheet" href="sign.css">
+  </head>
+  <body>
+    <main class="card">
+      <h1 id="title">依頼に署名する前に</h1>
+      <div id="details" hidden>
+        <p>宛先と内容を最後まで確かめてください。</p>
+        <p id="warning" class="caution" hidden></p>
+        <dl>
+          <dt>宛先のパソコン</dt>
+          <dd id="device"></dd>
+          <dt>ゴール名</dt>
+          <dd id="goal"></dd>
+          <dt id="group-label" hidden>グループ</dt>
+          <dd id="group" hidden></dd>
+          <dt id="origin-author-label" hidden>元の依頼を出した人</dt>
+          <dd id="origin-author" hidden></dd>
+          <dt id="author-label">頼んだ人</dt>
+          <dd id="author"></dd>
+          <dt id="via-label">どこから来たか</dt>
+          <dd id="via"></dd>
+        </dl>
+        <h2 id="prompt-label">依頼文</h2>
+        <p id="prompt" class="current"></p>
+        <section id="answer" hidden>
+          <h2>今回の返事</h2>
+          <p id="reply" class="current"></p>
+          <p>今回署名するのは返事です。元の依頼文は確認のために表示しています。</p>
+        </section>
+        <section id="check" class="caution" hidden>
+          <h2>確かめコマンド</h2>
+          <p>パソコンで直接動くコマンドです。分からないときは「やめる」を選んでください。</p>
+          <pre id="command" class="current"></pre>
+        </section>
+        <dl>
+          <dt>モデル</dt>
+          <dd id="model"></dd>
+          <dt>考える深さ（effort）</dt>
+          <dd id="effort"></dd>
+        </dl>
+      </div>
+      <p id="status" role="status" aria-live="polite">署名する内容を読み込んでいます…</p>
+      <div class="row">
+        <button type="button" id="confirm" hidden>署名する</button>
+        <button type="button" id="leave" class="secondary">やめる</button>
+      </div>
+    </main>
+    <script src="sign.js"></script>
+  </body>
+</html>

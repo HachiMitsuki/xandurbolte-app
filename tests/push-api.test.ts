@@ -61,7 +61,7 @@ async function fixture(sql: boolean, useGlobalFetch = false) {
     const { id } = (await request.json()).request;
     assert.equal((await machine('claim', { running: 0, capacity: 1 })).status, 200);
     if (status !== 'running') assert.equal((await machine('requests/' + id + '/finish',
-      { status, result: '答え😀', claude_session_id: 'session', error: null })).status, 204);
+      { status, result: '答え😀', claude_session_id: '33333333-3333-4333-8333-333333333333', error: null })).status, 204);
     return id;
   }
   return { db, stores, api, other, device, env, run, requests, goal, at: (minutes: number) => { now = new Date(start + minutes * 60000); } };
