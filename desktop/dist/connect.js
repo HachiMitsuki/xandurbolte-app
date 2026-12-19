@@ -58,7 +58,7 @@
 
   function login() {
     invoke('connect_login').catch(function () {
-      render('ログインの窓を開けませんでした。Claude Code が入っているか確かめてください。このパソコン版を開いたあとに Claude Code を入れたときは、画面右下のトレイのアイコンを右クリックして「終了」を選び、パソコン版を開き直してから、もう一度ボタンを押してください。', [['もう一度', loginScreen], ['やめる', leave, true]]);
+      render('ログインの窓を開けませんでした。Claude Code（claude.exe）が見つからないか、動かせませんでした。黒い窓（PowerShell など）を開いて claude auth login と打ち、ログインが終わったら［もう一度］を押してから［続ける］を押してください。', [['もう一度', loginScreen], ['やめる', leave, true]]);
     });
   }
 
