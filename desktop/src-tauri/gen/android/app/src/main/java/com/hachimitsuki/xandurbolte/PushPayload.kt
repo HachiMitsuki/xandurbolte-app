@@ -7,14 +7,25 @@ object PushPayload {
   private val number = Regex("[0-9]{1,15}")
   private val tagPattern = Regex("test|request-$UUID")
 
-  data class Notice(val title: String, val body: String, val tag: String, val target: String)
+  private val kindPattern = Regex("[a-z_]{1,20}")
+
+  /** kind は知らせの種類（signing＝署名待ちなど）。古いサーバーは送らないので空でもよい。 */
+  data class Notice(
+    val title: String, val body: String, val tag: String, val target: String,
+    val type: String = "", val kind: String = "", val requestId: String = "",
+  ) {
+    /** 「署名する」のボタンを付ける知らせか（署名待ちの知らせで、依頼の ID がある物だけ）。 */
+    val signing get() = type == "request_event" && kind == "signing" && uuid.matches(requestId)
+  }
 
   fun parse(data: Map<String, String>): Notice? {
     val target = openTarget(data) ?: return null
     val tag = data["tag"]?.takeIf(tagPattern::matches) ?: return null
     val title = data["title"]?.takeIf { it.isNotBlank() } ?: return null
     val body = data["body"]?.takeIf { it.isNotBlank() } ?: return null
-    return Notice(title.limit(100), body.limit(400), tag, target)
+    // 知らない種類は、ふつうの知らせとして出す（ボタンは付けない）。
+    val kind = data["kind"]?.takeIf(kindPattern::matches).orEmpty()
+    return Notice(title.limit(100), body.limit(400), tag, target, data["type"].orEmpty(), kind, data["request_id"].orEmpty())
   }
 
   private fun String.limit(max: Int): String =

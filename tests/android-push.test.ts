@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { androidBridgeName } from '../src/shared/push';
-import { androidBridge, parseOpenTarget, targetHash } from '../src/client/android-push';
+import { androidBridge, androidSigning, parseOpenTarget, targetHash } from '../src/client/android-push';
+import { signingHint } from '../src/client/desktop-signing';
 import { requestFocus, setRequestFocus, subscribeRequestFocus } from '../src/client/request-focus';
 
 const goal_id = '12345678-1234-1234-1234-123456789abc';
@@ -50,6 +51,54 @@ it('Android 側が例外を出しても画面は使える', () => {
   expect(bridge.notificationsEnabled()).toBe(false);
   bridge.requestNotificationPermission();
   bridge.openNotificationSettings();
+});
+
+describe('Android 版の署名の窓口', () => {
+  it('署名に対応していない版・ほかの環境では使わない', () => {
+    vi.stubGlobal('window', {});
+    expect(androidSigning()).toBeNull();
+    // 通知だけの古い版（署名の 3 つが無い・一部だけ）。
+    vi.stubGlobal('window', { [androidBridgeName]: { pushToken: () => '', signingState: () => 'ready' } });
+    expect(androidSigning()).toBeNull();
+    vi.stubGlobal('window', { [androidBridgeName]: { signingState: () => 'ready', openSign: () => {}, openSigner: 'x' } });
+    expect(androidSigning()).toBeNull();
+  });
+
+  it('様子は 3 つだけ・知らない答えと例外は「できない」', () => {
+    const answers: unknown[] = ['ready', 'nokey', 'unavailable', 'READY', '', null, 1];
+    const expected = ['ready', 'nokey', 'unavailable', 'unavailable', 'unavailable', 'unavailable', 'unavailable'];
+    for (const [index, answer] of answers.entries()) {
+      vi.stubGlobal('window', { [androidBridgeName]: { signingState: () => answer, openSign: () => {}, openSigner: () => {} } });
+      expect(androidSigning()!.signingState()).toBe(expected[index]);
+    }
+    const fail = () => { throw Error(); };
+    vi.stubGlobal('window', { [androidBridgeName]: { signingState: fail, openSign: fail, openSigner: fail } });
+    const bridge = androidSigning()!;
+    expect(bridge.signingState()).toBe('unavailable');
+    bridge.openSign(request_id);
+    bridge.openSigner();
+  });
+
+  it('署名の画面は依頼の ID のときだけ、Android の窓口の物として開く', () => {
+    const opened: string[] = [];
+    const native = {
+      signingState() { return 'ready'; },
+      // Android の窓口は、窓口の物として呼ばないと動かない（取り出して呼ぶと例外）。
+      openSign(this: unknown, id: string) { if (this !== native) throw Error(); opened.push(id); },
+      openSigner() {},
+    };
+    vi.stubGlobal('window', { [androidBridgeName]: native });
+    const bridge = androidSigning()!;
+    bridge.openSign('../other');
+    bridge.openSign(request_id);
+    expect(opened).toEqual([request_id]);
+  });
+});
+
+it('署名のボタンを出せないときの案内', () => {
+  expect(signingHint(null)).toBe('Windows のパソコン版か、Android 版（Pixel など）で署名してください');
+  expect(signingHint('nokey')).toContain('設定の「依頼の署名」で、このスマホを署名の端末に');
+  expect(signingHint('unavailable')).toContain('このスマホでは署名できません');
 });
 
 it('依頼を覚えて消し、変更を知らせる', () => {

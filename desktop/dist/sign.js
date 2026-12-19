@@ -82,12 +82,15 @@
       if (!fromApp) byId('title').textContent = whose + '依頼に署名する前に';
       byId('prompt').textContent = draft.text || '（空）';
     }
-    if (draft.check_command) {
-      byId('command').textContent = draft.check_command;
+    // 確かめコマンド・モデル・effort は、受け取り役が実際に使う物をアプリが取り出した物。
+    // 返事では署名済みの元の依頼の物（返事の署名に入らないので、サーバーの下書きの値は出さない）。
+    var settings = preview.settings;
+    if (settings.check_command) {
+      byId('command').textContent = settings.check_command;
       byId('check').hidden = false;
     }
-    byId('model').textContent = draft.model;
-    byId('effort').textContent = draft.effort || '指定なし';
+    byId('model').textContent = settings.model;
+    byId('effort').textContent = settings.effort || '指定なし';
     previewId = preview.id;
     status.textContent = '';
     byId('details').hidden = confirm.hidden = false;

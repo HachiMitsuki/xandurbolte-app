@@ -1,4 +1,4 @@
-import { androidBridgeName, type AndroidPushBridge, type PushOpenTarget } from '../shared/push';
+import { androidBridgeName, type AndroidPushBridge, type AndroidSigningBridge, type PushOpenTarget } from '../shared/push';
 import { todoHash } from './team-view';
 
 function safely<T>(read: () => T, fallback: T): T {
@@ -18,6 +18,24 @@ export function androidBridge(): AndroidPushBridge | null {
       requestNotificationPermission: () => safely(() => bridge.requestNotificationPermission(), undefined),
       openNotificationSettings: () => safely(() => bridge.openNotificationSettings(), undefined),
       takeOpenTarget: () => safely(() => bridge.takeOpenTarget(), ''),
+    };
+  }, null);
+}
+
+// 署名の窓口は署名に対応した Android 版にだけある（通知の窓口とは別に確かめる）。
+export function androidSigning(): AndroidSigningBridge | null {
+  return safely(() => {
+    const bridge = (window as Window & { [androidBridgeName]?: Partial<AndroidSigningBridge> })[androidBridgeName];
+    if (!bridge || typeof bridge.signingState !== 'function' || typeof bridge.openSign !== 'function'
+      || typeof bridge.openSigner !== 'function') return null;
+    const methods = bridge as AndroidSigningBridge;
+    return {
+      signingState: () => safely(() => {
+        const state: unknown = methods.signingState();
+        return state === 'ready' || state === 'nokey' ? state : 'unavailable';
+      }, 'unavailable'),
+      openSign: (requestId: string) => { if (isPushId(requestId)) safely(() => methods.openSign(requestId), undefined); },
+      openSigner: () => safely(() => methods.openSigner(), undefined),
     };
   }, null);
 }

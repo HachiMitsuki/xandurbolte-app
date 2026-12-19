@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { OfferSummary } from '../shared/request-signing';
 import { ApiError, signingApi } from './api';
+import { androidSigning } from './android-push';
+import { isPageHidden } from './polling';
 
 const message = (cause: unknown) => cause instanceof ApiError ? cause.message : '通信できませんでした。もう一度お試しください。';
 
@@ -10,6 +12,19 @@ export function SigningSettings() {
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState('');
+  // Android 版の署名の様子（署名に対応していない版・ほかの環境は null）。
+  const [phone, setPhone] = useState(() => androidSigning()?.signingState() ?? null);
+  useEffect(() => {
+    if (!androidSigning()) return;
+    // 登録の画面（アプリの中）から戻ったら、鍵の有無と届いた見本を読み直す。
+    const sync = () => {
+      if (isPageHidden()) return;
+      setPhone(androidSigning()?.signingState() ?? null);
+      setRevision((v) => v + 1);
+    };
+    document.addEventListener('visibilitychange', sync);
+    return () => document.removeEventListener('visibilitychange', sync);
+  }, []);
   useEffect(() => {
     let active = true;
     setBusy(true);
@@ -31,7 +46,19 @@ export function SigningSettings() {
 
   return <section className="notification-settings" aria-busy={busy}>
     <h2>依頼の署名</h2>
-    <p>署名を求めると、AI からの依頼も返事も、あなたが Windows のパソコン版で中身を見て署名するまで動きません。</p>
+    <p>署名を求めると、AI からの依頼も返事も、あなたが Windows のパソコン版か Android 版（Pixel など）で中身を見て署名するまで動きません。</p>
+    {phone !== null && <>
+      <h3>このスマホ</h3>
+      {phone === 'unavailable'
+        ? <p className="field-hint">このスマホでは署名できません（鍵を守る専用の部品 StrongBox と、指紋か顔の登録が要ります）。</p>
+        : <>
+          <p>{phone === 'ready'
+            ? 'このスマホは署名の鍵を持っています。指紋を見る・見本を届け直すときは下のボタンから。'
+            : '署名の鍵をこのスマホの中に作り、見本をサーバーに届けます。署名するたびに指紋か顔で確かめます。'}</p>
+          <button className="goal-button primary" onClick={() => androidSigning()?.openSigner()}>
+            {phone === 'ready' ? 'このスマホの署名の鍵を見る' : 'このスマホで署名できるようにする'}</button>
+        </>}
+    </>}
     <label><input type="checkbox" disabled={busy || required === null} checked={required ?? false}
       onChange={(event) => {
         const checked = event.target.checked;

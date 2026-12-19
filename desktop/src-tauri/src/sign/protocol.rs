@@ -76,6 +76,37 @@ impl Draft {
     pub fn original_requested_by(&self) -> Option<String> {
         original(self).and_then(|v| v["requested_by"].as_str().map(str::to_owned))
     }
+    /// 画面に出す確かめコマンド・モデル・effort（受け取り役が実際に使う物）。
+    /// 返事の署名にはこの 3 つが入らず、受け取り役は署名済みの元の依頼の物を使うので、返事では元の依頼から出す
+    /// （サーバーの下書きの値を出すと、乗っ取られたサーバーが、動く物と違うコマンドを見せられるため）。
+    pub fn settings(&self) -> Settings {
+        if self.kind == Kind::Request {
+            return Settings {
+                check_command: self.check_command.clone(),
+                model: self.model.clone(),
+                effort: self.effort.clone(),
+            };
+        }
+        let signed = original(self);
+        let text = |key: &str| {
+            signed
+                .as_ref()
+                .and_then(|v| v[key].as_str().map(str::to_owned))
+        };
+        Settings {
+            check_command: text("check_command"),
+            model: text("model").unwrap_or_else(|| "（不明）".into()),
+            effort: text("effort"),
+        }
+    }
+}
+
+/// 受け取り役が実際に使う確かめコマンド・モデル・effort（Android 版の `SigningDraft.Settings` と同じ決まり）。
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Settings {
+    pub check_command: Option<String>,
+    pub model: String,
+    pub effort: Option<String>,
 }
 
 fn is_uuid(text: &str) -> bool {

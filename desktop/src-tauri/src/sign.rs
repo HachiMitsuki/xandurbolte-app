@@ -134,6 +134,8 @@ pub struct Preview {
     request_text: Option<String>,
     /// 返事のとき、署名済みの元の依頼から取り出した、元の依頼を出した人（返事を書いた人とは別に出す）。
     request_by: Option<String>,
+    /// 画面に出す確かめコマンド・モデル・effort。返事なら署名済みの元の依頼の物（受け取り役が実際に使う物）。
+    settings: protocol::Settings,
 }
 
 struct Pending {
@@ -167,6 +169,7 @@ impl SignState {
                 id: Uuid::new_v4().to_string(),
                 request_text: draft.original_request_text(),
                 request_by: draft.original_requested_by(),
+                settings: draft.settings(),
                 draft,
             },
             server: saved,

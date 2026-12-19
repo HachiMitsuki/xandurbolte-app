@@ -1,4 +1,5 @@
 import { isSessionId } from '../shared/claude-requests';
+import type { AndroidSigningState } from '../shared/push';
 import type { SigningDraft } from '../shared/request-signing';
 import { ApiError, signingApi } from './api';
 import { desktopNonce } from './desktop-connect';
@@ -6,6 +7,13 @@ import { desktopNonce } from './desktop-connect';
 export function signingNonce(target: object | undefined = typeof window === 'undefined' ? undefined : window) {
   const desktop = (target as { __XANDURBOLTE_DESKTOP__?: { sign?: unknown } } | undefined)?.__XANDURBOLTE_DESKTOP__;
   return desktop?.sign === true ? desktopNonce(target) : null;
+}
+
+/** 署名のボタンを出せないときの案内（phone は Android 版の署名の様子・対応していなければ null）。 */
+export function signingHint(phone: AndroidSigningState | null) {
+  if (phone === 'nokey') return '設定の「依頼の署名」で、このスマホを署名の端末にしてから署名してください';
+  if (phone === 'unavailable') return 'このスマホでは署名できません。Windows のパソコン版で署名してください';
+  return 'Windows のパソコン版か、Android 版（Pixel など）で署名してください';
 }
 
 export function desktopSignUrl(origin: string, nonce: string, draft: SigningDraft) {

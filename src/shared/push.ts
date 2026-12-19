@@ -81,6 +81,21 @@ export interface AndroidPushBridge {
   /** 通知を押して開く先（PushOpenTarget の JSON）。無ければ空。読んだら消える。 */
   takeOpenTarget(): string;
 }
+/** スマホで依頼に署名できるか: ready（鍵あり）／nokey（鍵を作れば署名できる）／unavailable（この端末ではできない）。 */
+export type AndroidSigningState = 'ready' | 'nokey' | 'unavailable';
+
+/**
+ * Android 版の依頼の署名の窓口（署名に対応した版だけにある・同じ XandurbolteAndroid の上）。
+ * 署名する中身と鍵はページに渡さない。開いたアプリの画面がサーバーから中身を取り直し、指紋か顔で署名する。
+ */
+export interface AndroidSigningBridge {
+  signingState(): AndroidSigningState;
+  /** 依頼の署名の画面を開く。 */
+  openSign(requestId: string): void;
+  /** この端末の登録（鍵を作る・見本を届ける）の画面を開く。 */
+  openSigner(): void;
+}
+
 export const androidBridgeName = 'XandurbolteAndroid';
 export const androidOpenEvent = 'xandurbolte-open';
 export const androidTokenEvent = 'xandurbolte-token';

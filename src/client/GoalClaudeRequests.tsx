@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { anyMachineLabel, anyMachineValue, isRequestEffort, isRequestModel, requestEffortHints, requestEfforts, requestModelHints, requestModelLabels, requestModels, requestStatusLabels, type ClaudeRequestView, type Machine, type RequestEffort, type RequestModel, type RequestVia } from '../shared/claude-requests';
 import { ApiError, claudeApi, machineApi } from './api';
 import { requestFocus, setRequestFocus, subscribeRequestFocus } from './request-focus';
-import { signingNonce, signOnDesktop } from './desktop-signing';
+import { signingHint, signingNonce, signOnDesktop } from './desktop-signing';
+import { androidSigning } from './android-push';
 import { GoalDialog } from './GoalDialog';
 import { isPageHidden, requestPollingInterval, startPolling } from './polling';
 
@@ -22,11 +23,20 @@ function ReplyForm({ request, busy, onReply }: { request: ClaudeRequestView; bus
 // 依頼と結果は頼んだ本人にだけ見える。teamId を渡すとグループのゴールの窓口を使う（書ける人以上だけが出す）。
 export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalId: string; teamId?: string | null; onChanged: () => Promise<void> }) {
   const [canSign, setCanSign] = useState(() => signingNonce() !== null);
+  // Android 版の署名の様子（署名に対応していない版・ほかの環境は null）。登録の画面から戻ったときに読み直す。
+  const [phoneSign, setPhoneSign] = useState(() => androidSigning()?.signingState() ?? null);
   useEffect(() => {
-    const sync = () => setCanSign(signingNonce() !== null);
+    const sync = () => {
+      setCanSign(signingNonce() !== null);
+      if (!isPageHidden()) setPhoneSign(androidSigning()?.signingState() ?? null);
+    };
     window.addEventListener('xandurbolte-desktop', sync);
+    document.addEventListener('visibilitychange', sync);
     sync();
-    return () => window.removeEventListener('xandurbolte-desktop', sync);
+    return () => {
+      window.removeEventListener('xandurbolte-desktop', sync);
+      document.removeEventListener('visibilitychange', sync);
+    };
   }, []);
   const [requests, setRequests] = useState<ClaudeRequestView[]>([]);
   const [focused, setFocused] = useState<string | null>(null);
@@ -137,7 +147,9 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
       {request.status === 'waiting' && <button className="goal-button" disabled={busy} onClick={() => { void answer(() => claudeApi.close(request.id)); }}>済みにする（アプリで答えた）</button>}
       {request.status === 'signing' && (canSign
         ? <button className="goal-button primary" disabled={busy} onClick={() => void run(() => signOnDesktop(request.id))}>このパソコンで署名</button>
-        : <p className="field-hint">Windows のパソコン版で署名してください</p>)}
+        : phoneSign === 'ready'
+          ? <button className="goal-button primary" disabled={busy} onClick={() => androidSigning()?.openSign(request.id)}>このスマホで署名</button>
+          : <p className="field-hint">{signingHint(phoneSign)}</p>)}
       {(request.status === 'queued' || request.status === 'signing') && <button className="goal-button" disabled={busy}
         onClick={() => void answer(() => claudeApi.cancel(request.id))}>
         {request.status === 'signing' && request.pending_text !== null ? '返事を取り消す' : '依頼を取り消す'}</button>}
