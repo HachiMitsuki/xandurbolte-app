@@ -13,6 +13,7 @@
       <div id="details" hidden>
         <p>宛先と内容を最後まで確かめてください。</p>
         <p id="warning" class="caution" hidden></p>
+        <p id="hidden-chars" class="caution" hidden>見えない字（文字の向きを変える字・幅ゼロの字など）が入っていたので、<span class="mark">[U+202E]</span> のような色の枠の印にして出しています。枠の無い「[U+202E]」は、元から書かれた普通の字です。印の所を確かめ、心当たりが無ければ「やめる」を選んでください。</p>
         <dl>
           <dt>宛先のパソコン</dt>
           <dd id="device"></dd>
@@ -27,17 +28,18 @@
           <dt id="via-label">どこから来たか</dt>
           <dd id="via"></dd>
         </dl>
+        <!-- 確かめコマンドは依頼文より上に出す（長い依頼文の下に隠れないように。Android 版と同じ並び）。 -->
+        <section id="check" class="caution" hidden>
+          <h2>確かめコマンド</h2>
+          <p>パソコンで直接動くコマンドです。分からないときは「やめる」を選んでください。</p>
+          <pre id="command" class="current"></pre>
+        </section>
         <h2 id="prompt-label">依頼文</h2>
         <p id="prompt" class="current"></p>
         <section id="answer" hidden>
           <h2>今回の返事</h2>
           <p id="reply" class="current"></p>
-          <p>今回署名するのは返事です。元の依頼文・確かめコマンド・モデルは、署名済みの元の依頼の物を確認のために表示しています（返事のあとも、この元の依頼の物で動きます）。</p>
-        </section>
-        <section id="check" class="caution" hidden>
-          <h2>確かめコマンド</h2>
-          <p>パソコンで直接動くコマンドです。分からないときは「やめる」を選んでください。</p>
-          <pre id="command" class="current"></pre>
+          <p>今回署名するのは返事です。元の依頼文・ゴール名・グループ・確かめコマンド・モデルは、署名済みの元の依頼の物を確認のために表示しています（返事のあとも、この元の依頼の物で動きます）。</p>
         </section>
         <dl>
           <dt>モデル</dt>

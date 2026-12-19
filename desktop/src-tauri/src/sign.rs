@@ -136,6 +136,21 @@ pub struct Preview {
     request_by: Option<String>,
     /// 画面に出す確かめコマンド・モデル・effort。返事なら署名済みの元の依頼の物（受け取り役が実際に使う物）。
     settings: protocol::Settings,
+    /// 画面に出すゴール名とグループ名。返事なら署名済みの元の依頼の物（受け取り役が依頼文に入れる物）。
+    goal: protocol::Goal,
+    /// 依頼文が空のとき、受け取り役が代わりに使う決まった文（画面に「空」とだけ出さず、実際に動く文を見せる）。
+    default_text: String,
+}
+
+/// 受け取り役（receiver-rs）・サーバーと同じ決まった文の置き場から読む（`src/shared/request-prompt.json`）。
+fn default_request_text() -> String {
+    let template: serde_json::Value =
+        serde_json::from_str(include_str!("../../../src/shared/request-prompt.json"))
+            .unwrap_or_default();
+    template["default_request_text"]
+        .as_str()
+        .unwrap_or("（決まった文を読めませんでした）")
+        .to_owned()
 }
 
 struct Pending {
@@ -170,6 +185,8 @@ impl SignState {
                 request_text: draft.original_request_text(),
                 request_by: draft.original_requested_by(),
                 settings: draft.settings(),
+                goal: draft.goal(),
+                default_text: default_request_text(),
                 draft,
             },
             server: saved,

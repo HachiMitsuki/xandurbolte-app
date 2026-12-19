@@ -58,13 +58,23 @@ fn original(draft: &Draft) -> Option<serde_json::Value> {
         return None;
     }
     let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+    // グループは null か {id: UUID, name: 文字}（受け取り役と同じ形。違えば受け取り役が断るので、署名しても動かない）。
+    let team = &value["team"];
+    let team_ok = value.get("team").is_some()
+        && (team.is_null()
+            || (team["id"].as_str().is_some_and(is_uuid) && team["name"].is_string()));
+    // 元の依頼が「どれでも」なら、そのパソコン名も決まった名前のときだけ。会話を続けられない返事では、
+    // 受け取り役が元の依頼のパソコン名を依頼文に入れ直すため（前の版や Android 版で署名した依頼でも見えない名前を通さない）。
+    let any_ok = value["target"] != "any" || value["machine_name"] == ANY_MACHINE_LABEL;
     (value["v"] == 1
         && value["kind"] == "request"
         && value["request_id"] == draft.request_id.as_str()
         && value["account_id"] == draft.account_id.as_str()
         && value["text"].is_string()
-        && value["requested_by"].is_string())
-    .then_some(value)
+        && value["requested_by"].is_string()
+        && team_ok
+        && any_ok)
+        .then_some(value)
 }
 
 impl Draft {
@@ -109,6 +119,39 @@ pub struct Settings {
     pub effort: Option<String>,
 }
 
+/// 画面に出すゴール名とグループ名（受け取り役が Claude への依頼文に入れる物）。
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Goal {
+    pub title: String,
+    pub team_name: Option<String>,
+}
+
+impl Draft {
+    /// 返事の署名にゴールは入らず、受け取り役は署名済みの元の依頼のゴール名・グループで依頼文を作る。
+    /// 返事でサーバーの下書きの値を出すと、乗っ取られたサーバーが、動く物と違うゴールを見せられるため、元の依頼から出す。
+    pub fn goal(&self) -> Goal {
+        if self.kind == Kind::Request {
+            return Goal {
+                title: self.goal_title.clone(),
+                team_name: self.team.as_ref().map(|team| team.name.clone()),
+            };
+        }
+        let signed = original(self);
+        let signed = signed.as_ref();
+        Goal {
+            title: signed
+                .and_then(|v| v["goal_title"].as_str().map(str::to_owned))
+                .unwrap_or_else(|| "（不明）".into()),
+            team_name: signed.and_then(|v| v["team"]["name"].as_str().map(str::to_owned)),
+        }
+    }
+}
+
+/// 「どのパソコンでもよい」の依頼でサーバーが入れるパソコン名（`src/shared/claude-requests.ts` の anyMachineLabel と同じ字）。
+/// このときの名前は画面に出さないのに署名に入り、受け取り役が Claude への依頼文に入れる。
+/// 乗っ取られたサーバーが見えない名前に文を仕込めないよう、決まった名前のときだけ署名する。
+pub const ANY_MACHINE_LABEL: &str = "どれでも（空いたパソコン）";
+
 fn is_uuid(text: &str) -> bool {
     text.len() == 36 && Uuid::parse_str(text).is_ok()
 }
@@ -122,7 +165,10 @@ pub fn parse_draft(bytes: &[u8]) -> Option<Draft> {
         && is_uuid(&draft.account_id)
         && is_uuid(&draft.goal_id)
         && draft.team.as_ref().is_none_or(|team| is_uuid(&team.id))
-        && (is_uuid(&draft.target) || (draft.kind == Kind::Request && draft.target == "any"))
+        && (is_uuid(&draft.target)
+            || (draft.kind == Kind::Request
+                && draft.target == "any"
+                && draft.machine_name == ANY_MACHINE_LABEL))
         && draft.text.chars().count() <= 4000
         && match &draft.request_text {
             Some(original) => original.chars().count() <= 4000,
