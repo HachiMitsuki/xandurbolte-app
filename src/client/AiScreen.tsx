@@ -92,6 +92,7 @@ export function AiScreen({ onConnectGoal }: { onConnectGoal?: (id: string) => vo
       <button className="goal-button lime" disabled={busy || loading} onClick={() => { setName(''); setError(''); setModal({ kind: 'create' }); }}>＋ 新しい鍵を作る</button>
     </header>
     <p className="ai-intro">鍵を作り、出てきた 1 行を Claude Code に打つと、AI がこのアプリのゴールを読み書きできるようになります。鍵はいつでも取り消せます。</p>
+    <p className="ai-intro">ChatGPT からつなぐときは、鍵を作らずに ChatGPT の『カスタム MCP サーバーを追加』で住所 {window.location.origin}/mcp を入れ、認証を OAuth にします。ログインして許可すると、この一覧に『ChatGPT』の鍵が出ます。取り消すとつながらなくなります。</p>
     {error && !modal && <p className="error-message" role="alert">{error} <button className="goal-button" onClick={() => { setLoading(true); void refresh(); }}>読み直す</button></p>}
     <section className="ai-keys" aria-labelledby="keys-title"><div className="section-heading"><h2 id="keys-title">あなたの鍵</h2><button className="goal-button" disabled={loading || busy} onClick={() => { setLoading(true); void refresh(); }}>更新</button></div>
       {loading && <p className="muted" role="status">鍵を読み込んでいます…</p>}

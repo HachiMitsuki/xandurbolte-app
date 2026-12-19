@@ -11,6 +11,8 @@ import { freeGoalLimit, isSignupOpen, isTrusted } from './access';
 import { GROK_BOT_POLL_MS, GROK_DEFAULT_DAILY_LIMIT, GROK_DEFAULT_MODEL, GROK_WAIT_MS } from './grok';
 
 const protocols = ['2025-06-18', '2025-03-26', '2024-11-05'];
+/** ブラウザの ChatGPT から直接来る送信元。 */
+const trustedAiOrigins = ['https://chatgpt.com', 'https://chat.openai.com'];
 export function createMcpRoutes(now: () => Date, injectedStores?: Stores, options: { fetch: typeof fetch; grokWaitMs: number; grokPollMs?: number } = {
   fetch: (...args) => globalThis.fetch(...args), grokWaitMs: GROK_WAIT_MS,
 }) {
@@ -23,17 +25,28 @@ export function createMcpRoutes(now: () => Date, injectedStores?: Stores, option
       c.header('Allow', 'POST');
       return c.json({ error: 'POST を使用してください。' }, 405);
     }
+    const selfOrigin = new URL(c.req.url).origin;
     const origin = c.req.header('Origin');
-    if (origin !== undefined && origin !== new URL(c.req.url).origin) return c.json({ error: 'この送信元からの操作は許可されていません。' }, 403);
-    const unauthorized = () => { c.header('WWW-Authenticate', 'Bearer'); return c.json({ error: '有効な鍵を指定してください。' }, 401); };
-    const secret = /^Bearer (xbk_[A-Za-z0-9_-]{43})$/i.exec(c.req.header('Authorization') ?? '')?.[1];
+    if (origin !== undefined && origin !== selfOrigin && !trustedAiOrigins.includes(origin)) return c.json({ error: 'この送信元からの操作は許可されていません。' }, 403);
+    const authorization = c.req.header('Authorization');
+    // 既存の鍵（xbk_）の失敗は今までどおり素の `Bearer`。鍵を付けていない呼び出しと、OAuth のトークン（xbo_）の失敗には、
+    // OAuth の入口（resource_metadata）を添える。ChatGPT はこれを見てログイン画面を出す。
+    const oauthChallenge = authorization === undefined || /^Bearer xbo_/i.test(authorization);
+    const unauthorized = () => {
+      c.header('WWW-Authenticate', oauthChallenge
+        ? `Bearer resource_metadata="${selfOrigin}/.well-known/oauth-protected-resource"${authorization !== undefined ? ', error="invalid_token"' : ''}`
+        : 'Bearer');
+      return c.json({ error: '有効な鍵を指定してください。' }, 401);
+    };
+    const secret = /^Bearer ((?:xbk|xbo)_[A-Za-z0-9_-]{43})$/i.exec(authorization ?? '')?.[1];
     if (!secret) return unauthorized();
     const stores = injectedStores ?? createD1Stores(c.env.DB);
-    const key = await stores.apiKeys.findActiveByHash(await hashApiKey(secret));
+    const timestamp = now().toISOString();
+    const hash = await hashApiKey(secret);
+    const key = /^xbo_/i.test(secret) ? await stores.oauth.findByAccessHash(hash, timestamp) : await stores.apiKeys.findActiveByHash(hash);
     if (!key) return unauthorized();
     const user = await stores.users.findById(key.user_id);
     if (!user) return unauthorized();
-    const timestamp = now().toISOString();
     await stores.apiKeys.touch(key.id, timestamp);
     const error = (id: string | number | null, code: number, message: string) => c.json({ jsonrpc: '2.0', id, error: { code, message } });
     let data: unknown;
@@ -55,6 +68,9 @@ export function createMcpRoutes(now: () => Date, injectedStores?: Stores, option
       return success({ protocolVersion: typeof requested === 'string' && protocols.includes(requested) ? requested : protocols[0],
         capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'xandurbolte', version: '1.0.0' } });
     }
+    // 版の確かめは、話し合い（initialize）のあとの呼び出しだけに当てる。initialize に新しい版の名前が付いて来ても、上で受ける版を返して話を進める。
+    const protocolVersion = c.req.header('MCP-Protocol-Version');
+    if (protocolVersion !== undefined && !protocols.includes(protocolVersion)) return c.json({ error: 'この MCP のバージョンには対応していません。' }, 400);
     if (data.method === 'ping') return success({});
     if (data.method === 'tools/list') return success({ tools: mcpTools });
     if (data.method !== 'tools/call') return failure(-32601, 'このmethodはありません。');

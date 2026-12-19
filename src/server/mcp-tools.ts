@@ -58,8 +58,32 @@ const goalFields: Record<string, Field> = {
   status: { type: 'string', enum: ['none', 'doing'], description: '状態。none はまだ、doing は進行中' },
   due_date: { type: ['string', 'null'], description: '期限。実在する日付 YYYY-MM-DD、null で消す' },
 };
-function tool(name: string, description: string, properties: Record<string, Field>, required: string[] = []) {
-  return { name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false } };
+/** ChatGPT など外の AI アプリが、読むだけの道具と書く道具（実行前に確認が出る）を見分けるための注記。 */
+export interface ToolAnnotations { title: string; readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: boolean }
+const readOnly = (title: string): ToolAnnotations => ({ title, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+const writes = (title: string, destructiveHint: boolean, idempotentHint: boolean, openWorldHint: boolean): ToolAnnotations =>
+  ({ title, readOnlyHint: false, destructiveHint, idempotentHint, openWorldHint });
+const toolAnnotations: Record<string, ToolAnnotations> = {
+  list_today_todos: readOnly('今日のToDoを読む'), list_teams: readOnly('グループを読む'), get_goal: readOnly('ゴールを読む'),
+  get_goal_tree: readOnly('ゴールの木を読む'), search_goals: readOnly('ゴールを探す'), list_comments: readOnly('コメントを読む'),
+  list_machines: readOnly('パソコンを読む'), list_claude_requests: readOnly('Claude への依頼を読む'),
+  list_team_messages: readOnly('グループのチャットを読む'), list_team_minutes: readOnly('議事録の一覧を読む'),
+  get_team_minutes: readOnly('議事録を読む'), get_grok_reply: readOnly('Grok の答えを読む'),
+  create_goal: writes('ゴールを作る', false, false, false), update_goal: writes('ゴールを直す', true, true, false),
+  write_goal_body: writes('ゴールの本文を書く', true, false, false), complete_goal: writes('ゴールを完了にする', false, true, false),
+  add_comment: writes('コメントを書く', false, false, false), add_today_todo: writes('今日のToDoに入れる', false, true, false),
+  remove_today_todo: writes('今日のToDoから外す', false, true, false), register_machine: writes('パソコンを足す', false, false, false),
+  create_claude_request: writes('パソコンの Claude に頼む', false, false, true), reply_claude_request: writes('Claude への依頼に返事する', false, false, true),
+  post_team_message: writes('グループのチャットに書く', false, false, false), write_team_minutes: writes('議事録を書く', true, false, false),
+  ask_grok: writes('Grok に調べてもらう', false, false, true), answer_grok_question: writes('Grok の質問に答える', false, false, false),
+  // 知らせ箱を読む 2 つは、読む前に「15 分以上知らせが無い依頼」の知らせ（stale）を足すことがある。
+  // ゴール・依頼・コメントなど本人の中身は変えない後片付けで、同じ状態なら 2 回目は何も足さないので、読むだけとして扱う。
+  list_request_events: readOnly('知らせ箱を読む'), get_request_overview: readOnly('依頼の見回り'),
+  mark_request_events_read: writes('知らせに読んだ印を付ける', false, true, false),
+};
+function tool(name: string, description: string, properties: Record<string, Field>, required: string[] = [], annotations: ToolAnnotations | undefined = toolAnnotations[name]) {
+  if (!annotations) throw new Error(`道具の注記がありません: ${name}`);
+  return { name, title: annotations.title, description, inputSchema: { type: 'object', properties, required, additionalProperties: false }, annotations };
 }
 // 鍵の持ち主の権限で動く。グループのゴールは、メンバーなら読む・コメント・自分の今日のToDo、書ける人以上なら作る・直す・依頼もできる。
 export const mcpTools = [

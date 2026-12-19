@@ -243,7 +243,11 @@ claude mcp add --scope user --transport http xandurbolte https://xandurbolte.pag
 
 鍵管理は通常のログインと `/api` 共通のOrigin・JSON検査を使います。名前は前後の空白を除いて1〜64文字です。`key_hash` は返しません。
 
-`POST /mcp` はBearer認証を使い、セッションを持たないMCP Streamable HTTPのJSON応答だけを実装します。MCP SDKや追加パッケージは使いません。`Mcp-Session-Id` は返さず、SSE・GET・DELETEは扱いません（405、`Allow: POST`）。鍵なし・間違い・取消済みは401と `WWW-Authenticate: Bearer`。OriginがあればリクエストURLのoriginと一致する必要があります（違えば403）。認証に成功したリクエストごとに `last_used_at` を更新します。
+`POST /mcp` はBearer認証を使い、セッションを持たないMCP Streamable HTTPのJSON応答だけを実装します。MCP SDKや追加パッケージは使いません。`Mcp-Session-Id` は返さず、SSE・GET・DELETEは扱いません（405、`Allow: POST`）。`xbk_` の鍵なし・間違い・取消済みは401と `WWW-Authenticate: Bearer`。Authorization が無いときと OAuth のトークン（`xbo_`）が通らないときは、`resource_metadata`（OAuth の入口）も添えます。OriginがあればリクエストURLのorigin・`https://chatgpt.com`・`https://chat.openai.com` のどれかである必要があります（違えば403）。`MCP-Protocol-Version` が受ける版でなければ、initialize 以外は 400。認証に成功したリクエストごとに `last_used_at` を更新します。
+
+### ChatGPT からつなぐ（OAuth）
+
+ChatGPT は鍵（`xbk_`）を使えないので、OAuth（ブラウザでログインして許可）でつなぎます。使う人の手順と仕組みは [CHATGPT.md](CHATGPT.md)。窓口は `/.well-known/oauth-protected-resource`・`/.well-known/oauth-authorization-server`・`/oauth/authorize`・`/oauth/token`、表は `0020_oauth`。ChatGPT は CIMD（`https://chatgpt.com/oauth/client.json`）で名乗るので、自動の登録 `/oauth/register` は既定で閉じています（`OAUTH_REGISTRATION=open` で開き、開いたときは同じ回線から 1 時間 10 件まで・使われない古い登録は 24 時間で消す）。サーバーが読みに行く CIMD の住所は許可リスト `OAUTH_CIMD_ALLOWED`（既定は ChatGPT の 1 つ）だけです。自動の登録で来たアプリは、許可の画面で「確かめられていないアプリ」と出し、鍵が送られる住所を大きく出します（設定の表は CHATGPT.md）。許可すると鍵の一覧に「ChatGPT」の行ができ、取り消すと止まります。道具には `readOnlyHint` などの注記（annotations）を付けています（読むだけ 14 個。注記の無い道具は ChatGPT が書き込み扱いにして実行前に確認を出す）。
 
 JSON-RPC 2.0を1件ずつ送ります。`initialize` は `2025-06-18`・`2025-03-26`・`2024-11-05` を受理し、それ以外は `2025-06-18` を返します。`ping` は空object、`notifications/*` は202で本文なし、`tools/list` は道具のJSON Schemaを返します。`tools/call` の例:
 

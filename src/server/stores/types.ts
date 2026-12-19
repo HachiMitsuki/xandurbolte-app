@@ -79,6 +79,7 @@ export interface Stores {
   claudeRequests: ClaudeRequestStore;
   requestEvents: RequestEventStore;
   apiKeys: ApiKeyStore;
+  oauth: OAuthStore;
   users: UserStore;
   sessions: SessionStore;
   goals: GoalStore;
@@ -263,6 +264,47 @@ export interface ApiKeyStore {
   create(key: ApiKeyRecord): Promise<void>;
   touch(id: string, now: string): Promise<void>;
   revoke(userId: string, id: string, now: string): Promise<boolean>;
+}
+
+export type OAuthAuthMethod = 'none' | 'client_secret_post' | 'client_secret_basic';
+export interface OAuthClientRecord {
+  id: string; client_name: string; redirect_uris: string[]; token_endpoint_auth_method: OAuthAuthMethod;
+  /** client_secret の SHA-256 の16進。none なら null。 */
+  secret_hash: string | null; registration_ip_hash: string | null; created_at: string;
+}
+export interface OAuthCodeRecord {
+  /** 生のコードではなく SHA-256 の16進表現。 */
+  code_hash: string; client_id: string; client_name: string; user_id: string; redirect_uri: string;
+  code_challenge: string; resource: string; created_at: string; expires_at: string; used_at: string | null;
+  /** コードを使用済みにしたときに決める oauth_tokens.id と、最初に再使用を検出した時刻。 */
+  grant_token_id: string | null; reused_at: string | null;
+}
+export interface OAuthTokenRecord {
+  id: string; api_key_id: string; client_id: string;
+  access_hash: string; access_expires_at: string; refresh_hash: string; refresh_expires_at: string;
+  created_at: string; revoked_at: string | null;
+}
+export interface OAuthStore {
+  /** 回線ごとの上限の確認と登録を一度に行う。上限なら登録せず false。 */
+  createClient(client: OAuthClientRecord, limit: { hourly: number; hourlySince: string; countHashes: string[] }): Promise<boolean>;
+  deleteUnusedClients(before: string, now: string): Promise<number>;
+  findClient(id: string): Promise<OAuthClientRecord | null>;
+  createCode(code: OAuthCodeRecord): Promise<void>;
+  findCode(hash: string): Promise<OAuthCodeRecord | null>;
+  /** 未使用で期限内のときだけ、使用時刻と発行予定のトークンの ID を一緒に記録して true。 */
+  consumeCode(hash: string, now: string, tokenId: string): Promise<boolean>;
+  /** コードの再使用を記録し、発行済みならその許可と API 鍵を止める。 */
+  revokeReusedCode(codeHash: string, now: string): Promise<void>;
+  /** API 鍵とトークンを一度に作る。コードの再使用が記録済みならどちらも作らず false。 */
+  createGrant(key: ApiKeyRecord, token: OAuthTokenRecord, codeHash: string): Promise<boolean>;
+  /** token が未取り消し・access が期限内・鍵が取り消されていないときだけ鍵を返す。 */
+  findByAccessHash(hash: string, now: string): Promise<ApiKeyRecord | null>;
+  /** refresh 側の同じ確かめ。 */
+  findByRefreshHash(hash: string, now: string): Promise<OAuthTokenRecord | null>;
+  /** 古い refresh_hash を元の期限まで記録し、同じ許可の鍵を一度だけ取り替える。 */
+  rotate(id: string, oldRefreshHash: string, next: Pick<OAuthTokenRecord, 'access_hash' | 'access_expires_at' | 'refresh_hash' | 'refresh_expires_at'>, now: string): Promise<boolean>;
+  /** 期限内の使い回しなら、その許可と API 鍵を止める。別のアプリからの要求は除く。 */
+  revokeReusedRefresh(hash: string, now: string, clientId?: string): Promise<boolean>;
 }
 
 export interface TodayTodoStore {
