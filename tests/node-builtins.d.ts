@@ -31,6 +31,11 @@ declare module 'node:url' {
   export function fileURLToPath(url: URL | string): string;
 }
 
+// theme.test.ts で初期描画用のスクリプトを試すために使う。
+declare module 'node:vm' {
+  export function runInNewContext(code: string, contextObject?: object): unknown;
+}
+
 declare module 'node:sqlite' {
   export type SQLInputValue = string | number | bigint | null | Uint8Array;
   interface StatementSync {

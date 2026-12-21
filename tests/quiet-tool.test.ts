@@ -38,9 +38,9 @@ describe('文字と形の決まり', () => {
     expect(css).toMatch(/\.request-card\.card-done \{[^}]*border-left-color: var\(--lime\);/);
   });
 
-  it('広い画面で選択中の行は件数を白地に鋼青の字で出す', () => {
+  it('広い画面で選択中の行は件数の地と字で鋼青とその上の文字色を入れ替える', () => {
     const wide = [...css.matchAll(/@media \(min-width: 769px\) \{([\s\S]*?)\n\}/g)].map((match) => match[1]).join('\n');
-    expect(wide).toMatch(/\.nav-button\.active \.nav-count \{[^}]*background: var\(--white\);[^}]*color: var\(--steel\);/);
+    expect(wide).toMatch(/\.nav-button\.active \.nav-count \{[^}]*background: var\(--on-steel\);[^}]*color: var\(--steel\);/);
   });
 
   it('ログインと確認窓のカードに影を付けない', () => {

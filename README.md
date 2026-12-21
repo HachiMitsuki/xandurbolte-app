@@ -245,7 +245,7 @@ claude mcp add --scope user --transport http xandurbolte https://xandurbolte.pag
 
 鍵管理は通常のログインと `/api` 共通のOrigin・JSON検査を使います。名前は前後の空白を除いて1〜64文字です。`key_hash` は返しません。
 
-`POST /mcp` はBearer認証を使い、セッションを持たないMCP Streamable HTTPのJSON応答だけを実装します。MCP SDKや追加パッケージは使いません。`Mcp-Session-Id` は返さず、SSE・GET・DELETEは扱いません（405、`Allow: POST`）。`xbk_` の鍵なし・間違い・取消済みは401と `WWW-Authenticate: Bearer`。Authorization が無いときと OAuth のトークン（`xbo_`）が通らないときは、`resource_metadata`（OAuth の入口）も添えます。OriginがあればリクエストURLのorigin・`https://chatgpt.com`・`https://chat.openai.com` のどれかである必要があります（違えば403）。`MCP-Protocol-Version` が受ける版でなければ、initialize 以外は 400。認証に成功したリクエストごとに `last_used_at` を更新します。
+`POST /mcp` はBearer認証を使い、セッションを持たないMCP Streamable HTTPのJSON応答だけを実装します。MCP SDKや追加パッケージは使いません。`Mcp-Session-Id` は返さず、SSE・GET・DELETEは扱いません（405、`Allow: POST`）。`xbk_` の鍵なし・間違い・取消済みは401と `WWW-Authenticate: Bearer`。Authorization が無いときと OAuth のトークン（`xbo_`）が通らないときは、`resource_metadata`（OAuth の入口）も添えます。OriginがあればリクエストURLのorigin・`https://chatgpt.com`・`https://chat.openai.com` のどれかである必要があります（違えば403）。`MCP-Protocol-Version` が受ける版でなければ、initialize 以外は 400。認証に成功したリクエストごとに `last_used_at` を更新します。認証の手前で断ったとき（405・403・401）は、理由と Authorization の形（`xbk`・`xbo`・`none` など）・送信元のホスト名・User-Agent の先頭だけを `console.warn` に 1 回出します。`/oauth/token` の失敗も、理由と client のホスト名・grant_type だけを出します。どちらも鍵・トークン・コードの値は出さず、`wrangler pages deployment tail` で見られます。
 
 ### ChatGPT からつなぐ（OAuth）
 
