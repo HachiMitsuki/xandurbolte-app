@@ -16,6 +16,10 @@ import { readRequestOverview } from './request-overview';
 export type GoalWriteResult = GoalSummary & { ideal_length: number; body_length: number };
 
 export interface McpContext {
+  /** 認証した api_keys.id。MCP で足すパソコンをこの鍵に結ぶ。 */
+  keyId?: string;
+  /** ChatGPT などの OAuth 接続ではパソコンを足せない。 */
+  viaOAuth?: boolean;
   onSigning?: () => void;
   grok?: {
     apiKey?: string; botUrl?: string; botKey?: string; botOwnerUserId?: string;
@@ -120,7 +124,7 @@ export const mcpTools = [
   tool('add_today_todo', 'ゴールを自分の今日のToDoの最後に入れる。グループのゴールもメンバーなら入れられる。登録済みなら並びを変えない。', { goal_id: goalId }, ['goal_id']),
   tool('remove_today_todo', '自分の今日のToDoから外す。ゴールは残る。', { goal_id: goalId }, ['goal_id']),
   tool('list_machines', 'パソコンの名前・止めているか・最後に見に来た時刻・今動かしている件数（running_count）・同時に動かす上限（capacity）を読む。件数と上限は新しい受け取り役が送る値（古い受け取り役は 0 と 1 のまま）。capacity の 3 は「3 件以上・上限なし」（受け取り役 0.3.0 から、上限を書いていないパソコンは 3）。', {}),
-  tool('register_machine', 'パソコンを足す。鍵は 1 回だけ返る。会話・記録・コメントに書かない。', {
+  tool('register_machine', 'パソコンを足す。鍵は 1 回だけ返る。会話・記録・コメントに書かない。足したパソコンは、この AI の鍵を取り消すと一緒に外れる。', {
     name: string('パソコンの名前（前後の空白を除いて1〜64文字）', 1, 64),
   }, ['name']),
   tool('create_claude_request', `自分のパソコンの Claude にゴールの作業を頼む（グループは書ける人以上）。machine を省くと「どのパソコンでもよい」になり、空いているパソコンが先に取る（取ったパソコンに固定され、返事の続きもそのパソコンで動く）。そのパソコンにしか無いデータ・道具を使う依頼（NAS・ComfyUI・片方の PC にだけある作業ファイル・Thunderbird・Excel の画面操作など）は machine を名指しする。頼む内容から、進める Claude のモデル（model）を必ず決めて入れる。目安: ${requestModelGuide}。model が無いと依頼は入らない。考える深さ（effort）は決めてもよい（決めないと Claude Code の今の設定のまま）。目安: ${requestEffortGuide}。依頼と結果は頼んだ本人にだけ見える。頼んだ人には鍵の名前を残す。`, {
@@ -435,7 +439,8 @@ export async function callTool(stores: Stores, user: PublicUser, keyName: string
     return { minutes: { ...short, body_length: [...body].length } };
   }
   if (name === 'register_machine') {
-    try { return await registerMachine(stores, userId, args.name as string, now); }
+    if (context.viaOAuth) throw new ToolFailure('ChatGPT などの接続（OAuth）からはパソコンを足せません。サンダーボルトの画面の「パソコンを足す」から足してください。');
+    try { return await registerMachine(stores, userId, args.name as string, now, context.keyId ?? null); }
     catch (cause) { if (cause instanceof RequestFailure) throw new ToolFailure(cause.message); throw cause; }
   }
   if (name === 'list_claude_requests') {

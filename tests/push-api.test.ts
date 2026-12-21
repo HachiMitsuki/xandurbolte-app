@@ -82,9 +82,19 @@ for (const kind of ['memory', 'D1 SQL']) describe('通知 API ' + kind, () => {
     assert.equal((await api('push/devices/remove', { token: device.token })).status, 204);
     const status = async (cookie?: string) => (await api('push/status', undefined, cookie)).json();
     assert.equal((await status()).devices[0].disabled_reason, 'removed');
-    await api('push/devices', device);
-    assert.equal((await status()).devices[0].disabled_at, null);
-    await api('push/devices', device, other);
+    assert.equal((await api('push/devices', device)).status, 201);
+    const active = (await status()).devices[0];
+    assert.equal(active.disabled_at, null);
+    assert.equal((await api('push/devices', device)).status, 201);
+    const conflict = await api('push/devices', device, other);
+    assert.equal(conflict.status, 409);
+    assert.deepEqual(await conflict.json(), {
+      error: 'この端末の通知は、別のアカウントで受け取っています。そのアカウントでログアウトしてから、もう一度ためしてください。',
+    });
+    assert.deepEqual((await status()).devices, [active]);
+    assert.deepEqual((await status(other)).devices, []);
+    assert.equal((await api('push/devices/remove', { token: device.token })).status, 204);
+    assert.equal((await api('push/devices', device, other)).status, 201);
     await api('push/devices/remove', device);
     assert.equal((await status()).devices.length, 0);
     const theirs = await status(other);

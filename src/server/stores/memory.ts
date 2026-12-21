@@ -1,4 +1,4 @@
-import type { ApiKeyRecord, OAuthClientRecord, OAuthCodeRecord, OAuthTokenRecord, SessionRecord, Stores, UserRecord } from './types';
+import type { ApiKeyRecord, MachineRecord, OAuthClientRecord, OAuthCodeRecord, OAuthTokenRecord, SessionRecord, Stores, UserRecord } from './types';
 import { createMemoryGrokQuestionStore } from './grok-memory';
 import { createMemoryGoalState, createMemoryGoalStores } from './goals-memory';
 import { createMemoryClaudeStores } from './claude-memory';
@@ -11,6 +11,7 @@ export function createMemoryStores(): Stores {
   const users = new Map<string, UserRecord>();
   const sessions = new Map<string, SessionRecord>();
   const keys = new Map<string, ApiKeyRecord>();
+  const machines = new Map<string, MachineRecord>();
   const oauthClients = new Map<string, OAuthClientRecord>();
   const oauthCodes = new Map<string, OAuthCodeRecord>();
   const oauthTokens = new Map<string, OAuthTokenRecord>();
@@ -28,7 +29,7 @@ export function createMemoryStores(): Stores {
     grokQuestions: createMemoryGrokQuestionStore(),
     lineNotifications: createMemoryLineNotificationStore(),
     ...goalStores,
-    ...createMemoryClaudeStores(goalStores, goalState, users),
+    ...createMemoryClaudeStores(goalStores, goalState, users, keys, machines),
     ...createMemoryTeamStores(goalState, users),
     oauth: {
       async createClient(client, limit) {
@@ -137,6 +138,9 @@ export function createMemoryStores(): Stores {
         const key = keys.get(id);
         if (!key || key.user_id !== userId || key.revoked_at !== null) return false;
         key.revoked_at = now;
+        for (const machine of machines.values()) {
+          if (machine.user_id === userId && machine.created_by_key_id === id && machine.revoked_at === null) machine.revoked_at = now;
+        }
         return true;
       },
     },

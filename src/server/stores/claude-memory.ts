@@ -2,7 +2,7 @@ import { offerCutoff, signingDraft } from './signing';
 import type { SignerOffer } from '../../shared/request-signing';
 import { anyMachineLabel, freeMachineWindowMinutes, overviewRequestsMax, requestLeaseMinutes, type ClaudeRequest, type RequestEvent } from '../../shared/claude-requests';
 import type { GoalComment } from '../../shared/goals';
-import type { MachineConnectCodeRecord, MachineRecord, Stores, UserRecord } from './types';
+import type { ApiKeyRecord, MachineConnectCodeRecord, MachineRecord, Stores, UserRecord } from './types';
 import { memoryGoalAccessible, type MemoryGoalState } from './goals-memory';
 import { requestEventPage } from './request-events';
 import { addMinutes, finishEventKind, heartbeatIdsMax } from './claude-d1';
@@ -10,13 +10,13 @@ import { createMemoryPushStore } from './push-memory';
 
 export type MemoryRequestEvent = Omit<RequestEvent, 'goal_title' | 'machine_name' | 'push'> & { user_id: string; machine_id: string };
 
-export function publicMachine({ user_id: _user, key_hash: _hash, ...machine }: MachineRecord) { return machine; }
+export function publicMachine({ user_id: _user, key_hash: _hash, created_by_key_id: _keyId, ...machine }: MachineRecord) { return machine; }
 
 /** 依頼の対象は、頼んだ本人の個人のゴールか、本人がメンバーのグループのゴール（D1版と同じ決まり）。 */
-export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, state: MemoryGoalState, users: Map<string, UserRecord>): Pick<Stores, 'signing' | 'machines' | 'machineConnectCodes' | 'claudeRequests' | 'requestEvents' | 'pushes'> {
+export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, state: MemoryGoalState, users: Map<string, UserRecord>,
+  keys: Map<string, ApiKeyRecord>, machines: Map<string, MachineRecord>): Pick<Stores, 'signing' | 'machines' | 'machineConnectCodes' | 'claudeRequests' | 'requestEvents' | 'pushes'> {
   const required = (userId: string) => users.get(userId)?.signing_required === 1;
   const offers = new Map<string, SignerOffer[]>();
-  const machines = new Map<string, MachineRecord>();
   const requests = new Map<string, ClaudeRequest>();
   const events: MemoryRequestEvent[] = [];
   const pushes = createMemoryPushStore(state, events, requests, machines);
@@ -132,7 +132,14 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
       async listActive(userId) { return [...machines.values()].filter((m) => m.user_id === userId && m.revoked_at === null)
         .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)).map(publicMachine); },
       async find(userId, id) { const m = machines.get(id); return m?.user_id === userId ? copy(m) : null; },
-      async findActiveByHash(hash) { return copy([...machines.values()].find((m) => m.key_hash === hash && m.revoked_at === null)); },
+      async findActiveByHash(hash) {
+        const machine = [...machines.values()].find((m) => m.key_hash === hash && m.revoked_at === null);
+        if (machine?.created_by_key_id != null) {
+          const key = keys.get(machine.created_by_key_id);
+          if (!key || key.user_id !== machine.user_id || key.revoked_at !== null) return null;
+        }
+        return copy(machine);
+      },
       async create(machine) {
         if ([...machines.values()].some((m) => m.user_id === machine.user_id && m.name === machine.name)) return false;
         if (machines.has(machine.id) || [...machines.values()].some((m) => m.key_hash === machine.key_hash)) throw new Error('Duplicate machine');

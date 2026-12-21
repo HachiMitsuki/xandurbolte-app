@@ -66,6 +66,7 @@ impl Log {
                 | "Desktop app open failed."
                 | "Heartbeat failed."
                 | "At capacity."
+                | "Already watched; not started again."
                 | "Check passed."
                 | "Check failed; asking for a fix."
                 | "Check failed."
@@ -134,6 +135,82 @@ pub fn beat_ids(watched: &[String], blocking: &str) -> Vec<String> {
     }
     ids
 }
+/// True while a run waits to be told apart by its new conversation in a way that needs every other new
+/// conversation to belong to someone else: a desktop or in-app run takes the first new conversation of its folder
+/// (`runs::find_session`), so no request is claimed meanwhile. A run in a hidden console is told apart by the
+/// process tree of its own console (`update_remote`), so it does not hold claims back (2026-12-21: before, each
+/// new run held the next claim for a minute).
+pub fn waits_for_session(running: &[Record]) -> bool {
+    running.iter().any(|r| s(r, "session").is_empty() && s(r, "kind") != "remote")
+}
+/// One answer of the server to a claim.
+pub enum Claimed {
+    /// 204: no request waits.
+    Nothing,
+    /// Any other status than 200 and 204.
+    Rejected,
+    /// 200: a request (it has a string id).
+    Request(Record),
+}
+/// What `claim_while_room` needs from the receiver. A trait so the loop is tested without a server or a Claude.
+pub trait Claims {
+    /// Asks the server for one request; `running` (the requests this PC watches now) goes with the claim.
+    fn claim(&mut self, running: usize) -> Result<Claimed>;
+    /// Starts a claimed request (its signature is checked first). Ok(false) ends the cycle (a result could not be sent).
+    fn start(&mut self, request: Record, watched: &[String]) -> Result<bool>;
+    /// The requests this PC watches now (desktop-runs.json).
+    fn watched(&mut self) -> Result<Vec<Record>>;
+    /// Keeps the leases of the watched requests alive (at most every 50 seconds).
+    fn beat(&mut self, running: &[Record]);
+    /// Writes a line of receiver.log.
+    fn note(&mut self, line: &'static str);
+}
+/// The claims of one cycle: one request after another while this PC has room (2026-12-21, goal
+/// 9e3aec3a-8f06-4864-b52e-1bb6cde63d71). Before, a cycle claimed one request and the next claim came 60 seconds
+/// after the last log line (`wait`), so requests sent together started a minute apart each. The claims stop when
+/// - this PC watches as many requests as its `max_parallel` (`At capacity.`) or nothing waits (`No request.`);
+///   the log line keeps the one-minute rhythm of `wait` (it waits 60 seconds after the last log line);
+/// - the server hands out a request this PC already watches: it is never started a second time;
+/// - the request just started is not watched afterwards (it ran headless and is done, its signature was refused,
+///   it could not start): a headless run blocked the loop, so the watched runs are looked at first;
+/// - a run waits for its conversation in a way that needs the others to be told apart first (`waits_for_session`);
+/// - the claims went on past `until` (worktrees made slowly on a busy disk): the finished runs are looked at first.
+///
+/// Between claims the leases are kept alive, and every claim carries the count of the watched runs as it is now.
+/// Ok(false): the cycle ends as failed (the claim was rejected, or a result could not be sent).
+pub fn claim_while_room(r: &mut impl Claims, max: Option<u64>, mut running: Vec<Record>, until: Instant) -> Result<bool> {
+    loop {
+        if at_capacity(running.len(), max) {
+            r.note("At capacity.");
+            return Ok(true);
+        }
+        let request = match r.claim(running.len())? {
+            Claimed::Nothing => {
+                r.note("No request.");
+                return Ok(true);
+            }
+            Claimed::Rejected => {
+                r.note("Claim rejected.");
+                return Ok(false);
+            }
+            Claimed::Request(request) => request,
+        };
+        let id = s(&request, "id").to_owned();
+        let watched: Vec<String> = running.iter().map(|w| s(w, "id").to_owned()).collect();
+        if watched.contains(&id) {
+            r.note("Already watched; not started again.");
+            return Ok(true);
+        }
+        if !r.start(request, &watched)? {
+            return Ok(false);
+        }
+        running = r.watched()?;
+        if !running.iter().any(|w| s(w, "id") == id) || waits_for_session(&running) || Instant::now() >= until {
+            return Ok(true);
+        }
+        r.beat(&running);
+    }
+}
 pub struct Receiver {
     pub dir: PathBuf,
     pub home: PathBuf,
@@ -146,6 +223,9 @@ pub struct Receiver {
     beat: Option<Instant>,
     /// How often the side thread of `beat_while` sends a heartbeat: 60 seconds (tests shorten it).
     pub beat_every: Duration,
+    /// How long the claims of one cycle may go on (`claim_while_room`): 2 minutes. Making a worktree takes 3 to
+    /// 18 seconds; on a busy disk up to 5 minutes, and the finished runs must not wait for a whole row of them.
+    pub claim_for: Duration,
 }
 pub enum Outcome {
     Pending,
@@ -161,7 +241,17 @@ impl Receiver {
             return Err(());
         }
         let log = Log::new(&dir);
-        Ok(Self { dir, home, config, origin, key, log, beat: None, beat_every: Duration::from_secs(60) })
+        Ok(Self {
+            dir,
+            home,
+            config,
+            origin,
+            key,
+            log,
+            beat: None,
+            beat_every: Duration::from_secs(60),
+            claim_for: Duration::from_secs(120),
+        })
     }
     fn path(&self, name: &str) -> PathBuf {
         self.dir.join(name)
@@ -788,46 +878,19 @@ impl Receiver {
                 return false;
             }
         };
-        if running.iter().any(|r| s(r, "session").is_empty()) {
+        if waits_for_session(&running) {
             return true;
         }
-        let count = running.len();
         let watched: Vec<String> = running.iter().map(|r| s(r, "id").to_owned()).collect();
-        drop(running);
         let _ = self.update_kept();
         // Worktrees nothing runs in any more are merged (what changed later) and removed (worktree.rs).
         for log in worktree::sweep(&self.dir, &self.home, &self.config, &watched) {
             self.log.write(log);
         }
-        // The log line keeps the one-minute rhythm of wait() (it waits 60 s after the last log line).
-        if at_capacity(count, limit(&self.config)) {
-            self.log.write("At capacity.");
-            return true;
-        }
-        let result = (|| -> Result<bool> {
-            let (status, body) =
-                http::post(&self.origin, "/api/machine/claim", &self.key.0, &claim_body(count, capacity(&self.config)))?;
-            if status == 204 {
-                self.log.write("No request.");
-                return Ok(true);
-            }
-            if status != 200 {
-                self.log.write("Claim rejected.");
-                return Ok(false);
-            }
-            let request = record(serde_json::from_slice(&body).map_err(|_| ())?)?;
-            let id = request.get("id").and_then(Value::as_str).ok_or(())?.to_owned();
-            let dir = self.dir.clone();
-            match signing::dispatch(&dir, request, |r| self.start_request(r, &watched)) {
-                Ok(result) => result,
-                Err(failure) => {
-                    self.save_outbox(&record(json!({"id":id}))?, &failure)?;
-                    self.log.write("Claim rejected.");
-                    Ok(self.send_outbox())
-                }
-            }
-        })();
-        match result {
+        // One request after another while there is room (claim_while_room), not one a minute.
+        let max = limit(&self.config);
+        let until = Instant::now() + self.claim_for;
+        match claim_while_room(self, max, running, until) {
             Ok(ok) => ok,
             Err(()) => {
                 self.log.write("Cycle failed.");
@@ -935,5 +998,41 @@ impl Receiver {
                 break;
             }
         }
+    }
+}
+impl Claims for Receiver {
+    fn claim(&mut self, running: usize) -> Result<Claimed> {
+        let (status, body) =
+            http::post(&self.origin, "/api/machine/claim", &self.key.0, &claim_body(running, capacity(&self.config)))?;
+        match status {
+            204 => Ok(Claimed::Nothing),
+            200 => {
+                let request = record(serde_json::from_slice(&body).map_err(|_| ())?)?;
+                request.get("id").and_then(Value::as_str).ok_or(())?;
+                Ok(Claimed::Request(request))
+            }
+            _ => Ok(Claimed::Rejected),
+        }
+    }
+    fn start(&mut self, request: Record, watched: &[String]) -> Result<bool> {
+        let id = s(&request, "id").to_owned();
+        let dir = self.dir.clone();
+        match signing::dispatch(&dir, request, |r| self.start_request(r, watched)) {
+            Ok(result) => result,
+            Err(failure) => {
+                self.save_outbox(&record(json!({"id":id}))?, &failure)?;
+                self.log.write("Claim rejected.");
+                Ok(self.send_outbox())
+            }
+        }
+    }
+    fn watched(&mut self) -> Result<Vec<Record>> {
+        self.read_runs()
+    }
+    fn beat(&mut self, running: &[Record]) {
+        self.keep_alive(running);
+    }
+    fn note(&mut self, line: &'static str) {
+        self.log.write(line);
     }
 }

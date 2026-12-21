@@ -64,7 +64,7 @@ export function createSigningRoutes(now: () => Date) {
     const time = now(), signed = readSignature(data, request, time, original);
     if (!signed) return c.json({ error: '署名待ちの内容や時刻と合いません。もう一度、内容を確かめて署名してください。' }, 400);
     const fingerprint = signerFingerprint(signed.key_id);
-    const comment = requestComment(user, request.goal_id, `署名しました（端末 ${fingerprint}）`, time.toISOString(), null);
+    const comment = requestComment(user, request.goal_id, `署名を受け取りました（端末 ${fingerprint}・パソコンで確かめます）`, time.toISOString(), null);
     if (!await stores.signing.accept(request, signed, comment)) return c.json({ error: '依頼が変わりました。開き直してください。' }, 400);
     return c.json({ fingerprint });
   });

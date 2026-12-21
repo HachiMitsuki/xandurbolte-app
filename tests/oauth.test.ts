@@ -65,10 +65,19 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
     for (const [key, value] of Object.entries(fields)) form.set(key, value);
     return app.request(`${origin}/oauth/authorize`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: origin, ...headers }, body: form.toString() }, env);
   }
+  async function readReturnUrl(response: Response) {
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Location')).toBeNull();
+    const html = await response.text();
+    const href = html.match(/<meta http-equiv="refresh" content="0;url=([^"]+)">/)?.[1];
+    if (!href) throw new Error('戻る画面に meta refresh の URL がありません');
+    expect(html).toContain(`<a href="${href}">`);
+    return new URL(href.replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+      .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'));
+  }
   async function getCode(clientId: string, extra: Record<string, string | undefined> = {}) {
     const response = await postAuthorize(clientId, { decision: 'allow' }, extra, { Cookie: ownerCookie });
-    expect(response.status).toBe(302);
-    const location = new URL(response.headers.get('Location')!);
+    const location = await readReturnUrl(response);
     expect(location.origin + location.pathname).toBe(redirect);
     expect(location.searchParams.get('iss')).toBe(origin);
     expect(location.searchParams.get('state')).toBe('st1');
@@ -121,8 +130,7 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
     expect((await getAuthorize(chatgptId, extra)).status).toBe(200);
     expect(calls).toEqual([chatgptId]);
     const allowed = await postAuthorize(chatgptId, { decision: 'allow' }, extra, { Cookie: ownerCookie });
-    expect(allowed.status).toBe(302);
-    const code = new URL(allowed.headers.get('Location')!).searchParams.get('code')!;
+    const code = (await readReturnUrl(allowed)).searchParams.get('code')!;
     const exchanged = await exchange(chatgptId, code, extra);
     expect(exchanged.status).toBe(200);
     expect((await rpc((await exchanged.json()).access_token, 'ping')).status).toBe(200);
@@ -341,6 +349,20 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
     expect(loggedIn).toContain('value="allow"');
   });
 
+  it('OAuth では register_machine を一覧に出さず、直接呼んでもパソコンを足せない', async () => {
+    const issued = await tokens((await registered()).client_id);
+    const list = await (await rpc(issued.access_token, 'tools/list')).json();
+    const names = list.result.tools.map((tool: { name: string }) => tool.name);
+    expect(names).toContain('list_machines');
+    expect(names).not.toContain('register_machine');
+    const called = await (await rpc(issued.access_token, 'tools/call', { name: 'register_machine', arguments: { name: 'PC' } })).json();
+    expect(called.result.isError).toBe(true);
+    expect(JSON.parse(called.result.content[0].text)).toEqual({
+      error: 'ChatGPT などの接続（OAuth）からはパソコンを足せません。サンダーボルトの画面の「パソコンを足す」から足してください。',
+    });
+    expect(await stores.machines.listActive('owner')).toEqual([]);
+  });
+
   it('(d) 許可 → トークン → 道具が使え、鍵の一覧に出て、取り消すと使えない', async () => {
     const client = await registered();
     const issued = await tokens(client.client_id);
@@ -376,9 +398,8 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
     const unknown = await postAuthorize(client.client_id, { decision: 'allow', email: 'nobody@example.com', password: 'correct-password-1' });
     expect(unknown.status).toBe(401);
     const right = await postAuthorize(client.client_id, { decision: 'allow', email: 'login@example.com', password: 'correct-password-1' });
-    expect(right.status).toBe(302);
     expect(right.headers.get('Set-Cookie')).toContain('xb_session=');
-    expect(new URL(right.headers.get('Location')!).searchParams.get('code')).toBeTruthy();
+    expect((await readReturnUrl(right)).searchParams.get('code')).toBeTruthy();
     const noLogin = await postAuthorize(client.client_id, { decision: 'allow' });
     expect(noLogin.status).toBe(401);
     expect(await noLogin.text()).toContain('type="password"');
@@ -387,8 +408,7 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
   it('(f) やめると access_denied で戻る', async () => {
     const client = await registered();
     const response = await postAuthorize(client.client_id, { decision: 'deny' });
-    expect(response.status).toBe(302);
-    const location = new URL(response.headers.get('Location')!);
+    const location = await readReturnUrl(response);
     expect(location.searchParams.get('error')).toBe('access_denied');
     expect(location.searchParams.get('state')).toBe('st1');
     expect(location.searchParams.get('iss')).toBe(origin);
@@ -647,8 +667,7 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
     expect((await getAuthorize(chatgptId, { redirect_uri: redirect })).status).toBe(400);
     expect((await getAuthorize(cimdId)).status).toBe(400);
     const allowed = await postAuthorize(chatgptId, { decision: 'allow' }, { redirect_uri: chatgptRedirect }, { Cookie: ownerCookie });
-    expect(allowed.status).toBe(302);
-    const location = new URL(allowed.headers.get('Location')!);
+    const location = await readReturnUrl(allowed);
     expect(location.origin + location.pathname).toBe(chatgptRedirect);
     const exchanged = await token({ grant_type: 'authorization_code', client_id: chatgptId, code: location.searchParams.get('code')!,
       redirect_uri: chatgptRedirect, code_verifier: verifier, resource: origin });
@@ -662,37 +681,52 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
     expect(response.headers.get('Location')).toBeNull();
   });
 
-  it('(k2) 許可画面は Referrer-Policy: same-origin、戻り先への 302 は no-referrer', async () => {
+  it('(k2) 許可画面は same-origin、戻る画面は no-referrer', async () => {
     const page = await getAuthorize(chatgptId, { redirect_uri: chatgptRedirect });
     expect(page.status).toBe(200);
     // no-referrer だとブラウザはこの画面からの POST に Origin: null を付ける（2026-12-19 の 403 の原因）。
     expect(page.headers.get('Referrer-Policy')).toBe('same-origin');
     const denied = await postAuthorize(chatgptId, { decision: 'deny' }, { redirect_uri: chatgptRedirect },
       { Origin: origin, 'Sec-Fetch-Site': 'same-origin' });
-    expect(denied.status).toBe(302);
     expect(denied.headers.get('Referrer-Policy')).toBe('no-referrer');
-    const location = new URL(denied.headers.get('Location')!);
+    const csp = denied.headers.get('Content-Security-Policy');
+    expect(csp).toContain("form-action 'none'");
+    expect(csp).toContain("default-src 'none'");
+    const location = await readReturnUrl(denied);
     expect(location.origin + location.pathname).toBe(chatgptRedirect);
     expect(location.searchParams.get('error')).toBe('access_denied');
+  });
+
+  it('POST の戻る画面は特殊文字を含む state を保ち、入力エラーも同じ画面で返す', async () => {
+    const client = await registered();
+    const state = `a&b"c'<d>;e`;
+    const allowed = await postAuthorize(client.client_id, { decision: 'allow' }, { state }, { Cookie: ownerCookie });
+    expect(await allowed.clone().text()).not.toContain('<d>');
+    const location = await readReturnUrl(allowed);
+    expect([...location.searchParams.keys()]).toEqual(['code', 'state', 'iss']);
+    expect(location.searchParams.get('state')).toBe(state);
+    expect(location.searchParams.get('code')).toHaveLength(43);
+
+    const bad = await postAuthorize(client.client_id, { decision: 'allow' }, { code_challenge: 'short', state });
+    const errorUrl = await readReturnUrl(bad);
+    expect(errorUrl.searchParams.get('error')).toBe('invalid_request');
+    expect(errorUrl.searchParams.get('state')).toBe(state);
   });
 
   it('(k3) ブラウザと同じ見出し（Origin と Sec-Fetch-Site）の送信は通る', async () => {
     const client = await registered();
     const browser = { Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' };
     const denied = await postAuthorize(client.client_id, { decision: 'deny' }, {}, browser);
-    expect(denied.status).toBe(302);
-    expect(new URL(denied.headers.get('Location')!).searchParams.get('error')).toBe('access_denied');
+    expect((await readReturnUrl(denied)).searchParams.get('error')).toBe('access_denied');
     const allowed = await postAuthorize(client.client_id, { decision: 'allow' }, {}, { ...browser, Cookie: ownerCookie });
-    expect(allowed.status).toBe(302);
-    expect(new URL(allowed.headers.get('Location')!).searchParams.get('code')).toBeTruthy();
+    expect((await readReturnUrl(allowed)).searchParams.get('code')).toBeTruthy();
   });
 
   it('(k4) Origin: null は Sec-Fetch-Site: same-origin のときだけ通し、それ以外は 403', async () => {
     const client = await registered();
     // 直す前の許可画面（no-referrer）を開いたままの人の送信。ブラウザは Origin: null と Sec-Fetch-Site: same-origin を付ける。
     const sameOrigin = await postAuthorize(client.client_id, { decision: 'allow' }, {}, { Origin: 'null', 'Sec-Fetch-Site': 'same-origin', Cookie: ownerCookie });
-    expect(sameOrigin.status).toBe(302);
-    expect(new URL(sameOrigin.headers.get('Location')!).searchParams.get('code')).toBeTruthy();
+    expect((await readReturnUrl(sameOrigin)).searchParams.get('code')).toBeTruthy();
     // null だけ・よそのサイトの印つきの null は通さない（サンドボックスの iframe などからの送信も null になる）。
     const refused: Record<string, string>[] = [
       { Origin: 'null' },
@@ -740,8 +774,7 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
     }
     // Origin も Sec-Fetch-Site も無い送信（ブラウザ以外）は今までどおり通す。
     const plain = await send({}, 'deny');
-    expect(plain.status).toBe(302);
-    expect(new URL(plain.headers.get('Location')!).searchParams.get('error')).toBe('access_denied');
+    expect((await readReturnUrl(plain)).searchParams.get('error')).toBe('access_denied');
   });
 
   it('(l) client_secret_basic のクライアントは secret が要る', async () => {

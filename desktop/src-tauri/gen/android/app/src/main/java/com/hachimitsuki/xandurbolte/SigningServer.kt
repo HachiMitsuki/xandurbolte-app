@@ -24,6 +24,8 @@ class SigningServer(private val cookie: String, private val timeoutMs: Int = 20_
 
   companion object {
     const val LOGIN = "ログインが切れています。サンダーボルトのアプリでログインし直してから、もう一度お試しください。"
+    const val NETWORK = "サーバーにつなげませんでした。ネットワークを確かめて、もう一度お試しください。"
+    const val OFFER_CUT = "通信が途中で切れたので、見本が届いたか分かりません。サンダーボルトのアプリの設定「依頼の署名」で、届いた見本の一覧を確かめてください。"
 
     /** アプリのログインのクッキー（無ければ null）。WebView のクッキーは画面の糸（UI スレッド）で読む。 */
     fun cookie(): String? {
@@ -38,8 +40,11 @@ class SigningServer(private val cookie: String, private val timeoutMs: Int = 20_
     }
   }
 
-  private fun call(method: String, path: String, body: String?): String {
+  /** cut: 書き込みを送り始めたあとに通信が切れたときの知らせ（届いたか分からないので、窓口ごとに案内を変える）。 */
+  private fun call(method: String, path: String, body: String?, cut: () -> SigningProblem = { SigningProblem(NETWORK) }): String {
     val connection = URL(origin + path).openConnection() as HttpURLConnection
+    // 書き込みを送り始めたか。送り始めたあとに通信が切れたら、サーバーが受け取ったかどうか分からない。
+    var sending = false
     try {
       connection.requestMethod = method
       connection.instanceFollowRedirects = false
@@ -53,6 +58,7 @@ class SigningServer(private val cookie: String, private val timeoutMs: Int = 20_
         connection.setRequestProperty("Origin", origin)
         connection.setRequestProperty("Content-Type", "application/json")
         connection.doOutput = true
+        sending = true
         connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
       }
       val status = connection.responseCode
@@ -63,7 +69,9 @@ class SigningServer(private val cookie: String, private val timeoutMs: Int = 20_
       val message = (Json.parse(text).getOrNull() as? Map<*, *>)?.get("error") as? String
       throw SigningProblem(message?.take(300) ?: "サーバーが受け付けませんでした（$status）。")
     } catch (_: IOException) {
-      throw SigningProblem("サーバーにつなげませんでした。ネットワークを確かめて、もう一度お試しください。")
+      // 送り始めたあとに切れたときは「やり直せる」と言わない（届いていれば、もう署名は済んでいる）。
+      if (sending) throw cut()
+      throw SigningProblem(NETWORK)
     } finally {
       connection.disconnect()
     }
@@ -71,16 +79,16 @@ class SigningServer(private val cookie: String, private val timeoutMs: Int = 20_
 
   fun draft(requestId: String): SigningDraft = SigningProtocol.findDraft(call("GET", "/api/signing/drafts", null), requestId)
 
-  /** 署名を届ける。答えは端末の指紋。 */
+  /** 署名を届ける。答えは端末の指紋（受け取った答えの形でなければ、届いたか分からない扱い）。 */
   fun sign(requestId: String, body: String): String {
     require(SigningProtocol.isUuid(requestId))
-    val answer = Json.parse(call("POST", "/api/claude-requests/$requestId/signature", body)).getOrNull() as? Map<*, *>
-    return answer?.get("fingerprint") as? String ?: ""
+    val answer = Json.parse(call("POST", "/api/claude-requests/$requestId/signature", body) { SigningUnsure() }).getOrNull() as? Map<*, *>
+    return SigningProtocol.acceptedFingerprint(answer) ?: throw SigningUnsure()
   }
 
   /** 見本（公開鍵）を届ける。答えは指紋。 */
   fun offer(body: String): String {
-    val answer = Json.parse(call("POST", "/api/signer-offers", body)).getOrNull() as? Map<*, *>
+    val answer = Json.parse(call("POST", "/api/signer-offers", body) { SigningProblem(OFFER_CUT) }).getOrNull() as? Map<*, *>
     return (answer?.get("offer") as? Map<*, *>)?.get("fingerprint") as? String ?: ""
   }
 }

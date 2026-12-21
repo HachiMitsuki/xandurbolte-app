@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState, type DragEvent, type ReactNode } from 'react';
 import type { GoalSummary } from '../shared/goals';
+import { GoalStatusBadge } from './StatusBadge';
 
-export const goalMark = (goal: GoalSummary) => goal.completed_at ? '●' : goal.status === 'doing' ? '◐' : '○';
-export const goalState = (goal: GoalSummary) => goal.completed_at ? '完了' : goal.status === 'doing' ? '進行中' : 'まだ';
 export function goalPath(goals: GoalSummary[], id: string): GoalSummary[] {
   const byId = new Map(goals.map((goal) => [goal.id, goal]));
   const path: GoalSummary[] = [];
@@ -120,7 +119,6 @@ export function GoalTree({ goals, selected, busy, onSelect, onCreate, onMove, ca
     <label htmlFor="goal-search" className="visually-hidden">ゴール名で絞る</label>
     <input id="goal-search" type="search" placeholder="名前で絞る" value={query} onChange={(event) => setQuery(event.target.value)} />
     {canEdit && <button className="goal-button add-root" onClick={onCreate} disabled={busy}>＋ 上のゴール</button>}
-    <p className="tree-hint">○ まだ　◐ 進行中　● 完了</p>
     <ul className="tree-list" aria-label="ゴール一覧">
       {rows.map(({ goal, depth }) => <li key={goal.id}>
         <div className={`drop-gap ${over === `before-${goal.id}` ? 'drop-active' : ''}`} {...dropProps(`before-${goal.id}`, goal.parent_id, goal.id)} />
@@ -135,7 +133,7 @@ export function GoalTree({ goals, selected, busy, onSelect, onCreate, onMove, ca
             onClick={() => setClosed((current) => { const next = new Set(current); if (next.has(goal.id)) next.delete(goal.id); else next.add(goal.id); return next; })}>
             {visible || !closed.has(goal.id) ? '▾' : '▸'}</button> : <span className="tree-toggle" />}
           <button className={rowExtra ? 'tree-select has-extra' : 'tree-select'} onClick={() => onSelect(goal.id)} disabled={busy} aria-current={selected === goal.id ? 'page' : undefined}>
-            <span className="goal-status-mark" aria-label={goalState(goal)}>{goalMark(goal)}</span><span>{goal.title}</span>{rowExtra?.(goal)}
+            <GoalStatusBadge goal={goal} /><span>{goal.title}</span>{rowExtra?.(goal)}
           </button>
         </div>
         <div className={`drop-gap ${over === `after-${goal.id}` ? 'drop-active' : ''}`} {...dropProps(`after-${goal.id}`, goal.parent_id, goal.id, true)} />

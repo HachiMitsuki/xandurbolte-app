@@ -132,7 +132,12 @@ export interface LineNotificationStore {
   finish(eventKey: string, status: 'sent' | 'failed'): Promise<void>;
 }
 
-export interface MachineRecord extends Machine { user_id: string; key_hash: string }
+export interface MachineRecord extends Machine {
+  user_id: string;
+  key_hash: string;
+  /** MCP でパソコンを足した AI の鍵の api_keys.id。それ以外は null か未設定。 */
+  created_by_key_id?: string | null;
+}
 /**
  * 受け取り役が取り出し・「生きている」知らせのたびに送る、今動かしている件数と同時に動かす上限（段 2）。
  * null は送ってこない古い受け取り役（件数・上限を書き換えず、先取りの期限も付けない＝今までどおり）。
@@ -231,7 +236,8 @@ export interface DeliveryResult {
   error?: PushError;
 }
 export interface PushStore {
-  registerDevice(userId: string, platform: PushPlatform, token: string, now: string): Promise<PushDevice>;
+  /** 別の人がこの宛先で通知を受け取っているときは null。 */
+  registerDevice(userId: string, platform: PushPlatform, token: string, now: string): Promise<PushDevice | null>;
   removeDevice(userId: string, token: string, now: string): Promise<void>;
   listDevices(userId: string): Promise<PushDevice[]>;
   /** 送る直前だけ宛先を取り出す。画面や MCP には渡さない。 */

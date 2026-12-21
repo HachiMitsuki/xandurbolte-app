@@ -6,6 +6,8 @@ declare module 'node:assert/strict' {
     equal(actual: unknown, expected: unknown, message?: string): void;
     deepEqual(actual: unknown, expected: unknown, message?: string): void;
     ok(value: unknown, message?: string): asserts value;
+    // security-headers.test.ts（2026-12-21 の PR #135）が使う。足すまで main の型の確かめ（npm run build）が落ちていた。
+    match(value: string, regExp: RegExp, message?: string): void;
   }
   const assert: Assert;
   export default assert;
@@ -13,7 +15,8 @@ declare module 'node:assert/strict' {
 
 declare module 'node:fs' {
   export function readFileSync(path: URL, encoding: 'utf8'): string;
-  export function readdirSync(path: URL, options?: { recursive: boolean }): string[];
+  // update.test.ts は encoding: 'utf8' も渡す（名前を文字で受け取るため）。
+  export function readdirSync(path: URL, options?: { recursive?: boolean; encoding?: 'utf8' }): string[];
 }
 
 declare module 'node:child_process' {

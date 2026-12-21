@@ -217,7 +217,7 @@ describe('1押しの更新 API', () => {
 
 it('Workers は error モードに未対応なので、src の TypeScript に redirect: error を入れない', () => {
   const directory = new URL('../src/', import.meta.url);
-  const files = readdirSync(directory, { recursive: true }).filter((file) => file.endsWith('.ts'));
+  const files = readdirSync(directory, { recursive: true, encoding: 'utf8' }).filter((file) => file.endsWith('.ts'));
   expect(files.length).toBeGreaterThan(0);
   const violations = files.filter((file) => {
     const source = readFileSync(new URL(file.replaceAll('\\', '/'), directory), 'utf8');

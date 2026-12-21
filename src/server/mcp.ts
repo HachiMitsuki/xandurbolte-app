@@ -45,7 +45,8 @@ export function createMcpRoutes(now: () => Date, injectedStores?: Stores, option
     c.set('stores', stores);
     const timestamp = now().toISOString();
     const hash = await hashApiKey(secret);
-    const key = /^xbo_/i.test(secret) ? await stores.oauth.findByAccessHash(hash, timestamp) : await stores.apiKeys.findActiveByHash(hash);
+    const viaOAuth = /^xbo_/i.test(secret);
+    const key = viaOAuth ? await stores.oauth.findByAccessHash(hash, timestamp) : await stores.apiKeys.findActiveByHash(hash);
     if (!key) return unauthorized();
     const user = await stores.users.findById(key.user_id);
     if (!user) return unauthorized();
@@ -74,7 +75,7 @@ export function createMcpRoutes(now: () => Date, injectedStores?: Stores, option
     const protocolVersion = c.req.header('MCP-Protocol-Version');
     if (protocolVersion !== undefined && !protocols.includes(protocolVersion)) return c.json({ error: 'この MCP のバージョンには対応していません。' }, 400);
     if (data.method === 'ping') return success({});
-    if (data.method === 'tools/list') return success({ tools: mcpTools });
+    if (data.method === 'tools/list') return success({ tools: viaOAuth ? mcpTools.filter((tool) => tool.name !== 'register_machine') : mcpTools });
     if (data.method !== 'tools/call') return failure(-32601, 'このmethodはありません。');
     try {
       const { name, args } = readToolCall(data.params);
@@ -91,13 +92,18 @@ export function createMcpRoutes(now: () => Date, injectedStores?: Stores, option
         waitUntil = (p) => ctx.waitUntil(p);
       } catch { /* app.request のテストには executionCtx が無い。 */ }
       const trusted = isTrusted(c.env, user.email);
-      const result = await callTool(stores, user, key.name, timestamp, name, args, { onSigning: () => backgroundPush(c, timestamp, options, true), goalLimit: isSignupOpen(c.env) && !trusted ? freeGoalLimit(c.env) : 0, grok: {
-        apiAllowed: trusted,
-        apiKey: c.env?.XAI_API_KEY, model: /^[a-z0-9][a-z0-9.\-]{0,63}$/.test(model) ? model : GROK_DEFAULT_MODEL,
-        botUrl: botUrl?.startsWith('https://') ? botUrl : undefined, botKey: botKey || undefined,
-        botOwnerUserId: botOwnerUserId || undefined,
-        dailyLimit, fetch: options.fetch, waitMs: options.grokWaitMs, pollMs: options.grokPollMs ?? GROK_BOT_POLL_MS, waitUntil,
-      } });
+      const result = await callTool(stores, user, key.name, timestamp, name, args, {
+        keyId: key.id, viaOAuth,
+        onSigning: () => backgroundPush(c, timestamp, options, true),
+        goalLimit: isSignupOpen(c.env) && !trusted ? freeGoalLimit(c.env) : 0,
+        grok: {
+          apiAllowed: trusted,
+          apiKey: c.env?.XAI_API_KEY, model: /^[a-z0-9][a-z0-9.\-]{0,63}$/.test(model) ? model : GROK_DEFAULT_MODEL,
+          botUrl: botUrl?.startsWith('https://') ? botUrl : undefined, botKey: botKey || undefined,
+          botOwnerUserId: botOwnerUserId || undefined,
+          dailyLimit, fetch: options.fetch, waitMs: options.grokWaitMs, pollMs: options.grokPollMs ?? GROK_BOT_POLL_MS, waitUntil,
+        },
+      });
       return success({ content: [{ type: 'text', text: JSON.stringify(result) }] });
     } catch (cause) {
       if (cause instanceof InvalidToolArguments) return failure(-32602, cause.message);

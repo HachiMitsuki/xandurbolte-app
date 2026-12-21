@@ -1,6 +1,6 @@
 {
   "name": "xandurbolte",
-  "version": "1.16.1",
+  "version": "1.17.0",
   "description": "Addness と同じ機能の自作アプリ（v1 は自分用・Cloudflare）",
   "scripts": {
     "dev": "vite",
@@ -37,8 +37,8 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.2",
     "typescript": "^7.0.2",
-    "vite": "^8.3.5",
+    "vite": "^8.4.4",
     "vitest": "^5.0.5",
-    "wrangler": "^4.156.1"
+    "wrangler": "^4.176.0"
   }
 }

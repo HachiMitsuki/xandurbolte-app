@@ -171,11 +171,13 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
           WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at, id`).bind(userId).all<Machine>()).results;
       },
       find: (userId, id) => db.prepare('SELECT * FROM machines WHERE user_id = ? AND id = ?').bind(userId, id).first<MachineRecord>(),
-      findActiveByHash: (hash) => db.prepare('SELECT * FROM machines WHERE key_hash = ? AND revoked_at IS NULL').bind(hash).first<MachineRecord>(),
+      findActiveByHash: (hash) => db.prepare(`SELECT * FROM machines m WHERE m.key_hash = ? AND m.revoked_at IS NULL
+        AND (m.created_by_key_id IS NULL OR EXISTS (SELECT 1 FROM api_keys k
+          WHERE k.id = m.created_by_key_id AND k.user_id = m.user_id AND k.revoked_at IS NULL))`).bind(hash).first<MachineRecord>(),
       async create(machine) {
-        return (await db.prepare(`INSERT INTO machines (id, user_id, name, key_hash, created_at, paused)
-          VALUES (?, ?, ?, ?, ?, 0) ON CONFLICT(user_id, name) DO NOTHING`)
-          .bind(machine.id, machine.user_id, machine.name, machine.key_hash, machine.created_at).run()).meta.changes === 1;
+        return (await db.prepare(`INSERT INTO machines (id, user_id, name, key_hash, created_at, paused, created_by_key_id)
+          VALUES (?, ?, ?, ?, ?, 0, ?) ON CONFLICT(user_id, name) DO NOTHING`)
+          .bind(machine.id, machine.user_id, machine.name, machine.key_hash, machine.created_at, machine.created_by_key_id ?? null).run()).meta.changes === 1;
       },
       async touch(id, now, load = null) {
         await db.prepare(`UPDATE machines SET last_seen_at = ?, running_count = COALESCE(?, running_count), capacity = COALESCE(?, capacity)

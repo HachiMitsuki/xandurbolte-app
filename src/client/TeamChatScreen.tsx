@@ -169,7 +169,7 @@ export function TeamChatScreen({ user, teamId, teams }: { user: PublicUser; team
       <blockquote className="delete-comment-preview">{removing.text}</blockquote>
       {error && <p className="error-message" role="alert">{error}</p>}
       <div className="goal-actions dialog-actions"><button type="button" className="goal-button" disabled={busy} onClick={() => { setRemoving(null); setError(''); }}>やめる</button>
-        <button className="goal-button primary" disabled={busy} onClick={() => { void remove(); }}>{busy ? '消しています…' : '消す'}</button></div>
+        <button className="goal-button danger" disabled={busy} onClick={() => { void remove(); }}>{busy ? '消しています…' : '消す'}</button></div>
     </GoalDialog>}
   </div>;
 }

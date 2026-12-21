@@ -1,6 +1,12 @@
 package com.hachimitsuki.xandurbolte
 
+import androidx.annotation.RequiresApi
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.math.BigInteger
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -11,7 +17,165 @@ import java.util.TimeZone
 // パソコン版（desktop/src-tauri/src/sign/protocol.rs）と同じ確かめ方・同じ文字列にする。
 // Android の JSON 実装（org.json）は端末なしのテストで動かないので、小さな読み書きを自分で持つ。
 
-class SigningProblem(message: String) : Exception(message)
+open class SigningProblem(message: String) : Exception(message)
+
+/** 署名を送り始めたあとに通信が切れた（サーバーが受け取ったかどうか分からない）。 */
+class SigningUnsure : SigningProblem(
+  "通信が途中で切れたので、署名が届いたか分かりません。サンダーボルトのアプリで、この依頼がまだ「署名待ち」かを確かめてください。" +
+    "署名待ちのままなら、もう一度「署名する」を押してください（同じ番号で署名し直すので、届いていてもパソコンで 2 回は動きません）。" +
+    "署名待ちでなくなっていれば、署名が届いたか、依頼が取り消されています。",
+)
+
+/** 端末に残す小さな置き場。put と remove は、書いた結果を読み返して確かめられたら true。 */
+interface SmallStore {
+  fun get(key: String): String?
+  fun put(key: String, value: String): Boolean
+  fun remove(key: String): Boolean
+}
+
+/**
+ * 1 つの値を 1 つのファイルに置く SmallStore（毎回ファイルから読む）。
+ * SharedPreferences は書き込みに失敗してもメモリの上の値だけ変わることがあり、書けたと思って送ると、
+ * アプリを開き直したときに別の番号になりうるので使わない。書いたら sync して名前を替え、読み返して同じかを確かめる。
+ * 読めないファイルは "?"（ReplyIds は読めない値として扱う）。前の値は、新しい値に 1 回で置き換わるまで消さない
+ * （置き換えが途中で失敗しても前の記録が残る）。java.nio.file は Android 8 以降（署名は Android 12 以降でしか使わない）。
+ */
+@RequiresApi(26)
+class FileStore(private val dir: File) : SmallStore {
+  private fun file(key: String) = File(dir, key.replace(Regex("[^A-Za-z0-9-]"), "_"))
+
+  override fun get(key: String): String? {
+    val file = file(key)
+    if (!file.exists()) return null
+    return try { file.readText(Charsets.UTF_8) } catch (_: IOException) { "?" }
+  }
+
+  override fun put(key: String, value: String): Boolean = try {
+    if (!dir.isDirectory && !dir.mkdirs()) false
+    else {
+      val target = file(key)
+      val temp = File(dir, target.name + ".tmp")
+      FileOutputStream(temp).use { out -> out.write(value.toByteArray(Charsets.UTF_8)); out.fd.sync() }
+      // 前の値を先に消さず、1 回の名前替えで置き換える（Android〈Linux〉も端末なしのテスト〈Windows〉も上書きできる）。
+      Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+      target.readText(Charsets.UTF_8) == value
+    }
+  } catch (_: IOException) {
+    false
+  } catch (_: UnsupportedOperationException) {
+    false
+  }
+
+  override fun remove(key: String): Boolean {
+    val file = file(key)
+    return (!file.exists() || file.delete()) && !file.exists()
+  }
+}
+
+/**
+ * 返事の reply_id を、届いたと分かるまで同じ依頼で使い回す（受け取り役は reply_id ごとに 1 回しか動かさない・receiver-rs の mark_seen）。
+ * 通信が途中で切れて署名し直したとき、乗っ取られたサーバーが前の署名を取っておいて両方を渡しても、パソコンで 2 回動かないようにするため。
+ *
+ * 時間の決まり（受け取り役: 署名は時刻から 7 日〈と先の 10 分〉使え、見た印は署名の時刻から 8 日で忘れる）:
+ * - 最初の署名から前後 REUSE_MS（12 時間）のうちは、同じ番号で署名し直す。同じ番号の署名どうしの時刻の差は 24 時間より短いので、
+ *   どれが先に届いても、ほかの署名が使えなくなる（その署名＋7 日）前に印を忘れる（先に届いた署名＋8 日）ことがない。
+ * - それを過ぎてから EXPIRE_MS（8 日）までは、署名し直さない（同じ番号では印が先に消えうる・別の番号では 2 回動きうる）。
+ *   8 日は、最後に署名し直せる時刻（最初＋12 時間）の署名が使えなくなる時刻（最初＋7 日 12 時間＋先の 10 分）より後。
+ * - それを過ぎれば、前の番号の署名はもう受け取り役で使えないので、新しい番号でよい。
+ * 置き場の値が読めないときは、前の署名の時刻が分からないので、読めなかった時刻を書いて、そこから待つ。
+ */
+class ReplyIds(private val store: SmallStore, private val newId: () -> String) {
+  companion object {
+    const val REUSE_MS = 12L * 60 * 60 * 1000
+    const val EXPIRE_MS = 8L * 24 * 60 * 60 * 1000
+    // 同じ依頼を 2 つの画面から送っても、読みと書きが混ざらないように（画面の糸からは呼ばない）。
+    private val lock = Any()
+  }
+
+  /** 次の署名に使う番号（fresh なら新しく作った物で、まだ置き場に書いていない）か、署名し直せない期限。 */
+  sealed class Next {
+    data class Use(val id: String, val fresh: Boolean) : Next()
+    data class Wait(val untilMs: Long) : Next()
+  }
+
+  private fun key(requestId: String) = "reply-id:$requestId"
+
+  /** 置き場の値を「番号（または -）と時刻」として読む。無ければ null、読めなければ Unreadable。 */
+  private sealed class Saved {
+    object Unreadable : Saved()
+    data class Entry(val id: String, val at: Long) : Saved()
+  }
+
+  private fun read(requestId: String): Saved? {
+    val parts = (store.get(key(requestId)) ?: return null).split(' ')
+    val at = parts.getOrNull(1)?.toLongOrNull()
+    val id = parts[0]
+    return if (parts.size != 2 || at == null || !(id == "-" || SigningProtocol.isUuid(id))) Saved.Unreadable else Saved.Entry(id, at)
+  }
+
+  /**
+   * 次にどうなるかを見る（本人確認を出す前に、画面の糸の外で呼ぶ）。読めない値は、ここで読めなかった時刻を書いて、
+   * そこから待つ（毎回「今から」待たせて、ずっと署名できなくならないように）。
+   */
+  fun check(requestId: String, now: Long): Next {
+    synchronized(lock) {
+      val saved = when (val read = read(requestId)) {
+        null -> return Next.Use(newId(), true)
+        Saved.Unreadable -> {
+          // 待ち始めの時刻を書けなければ、開くたびに期限が延びるので、書けなかったと出す。
+          if (!store.put(key(requestId), "- $now")) throw SigningProblem(STORE_FAILED)
+          Saved.Entry("-", now)
+        }
+        is Saved.Entry -> read
+      }
+      val age = now - saved.at
+      return when {
+        saved.id != "-" && age > -REUSE_MS && age < REUSE_MS -> Next.Use(saved.id, false)
+        // 時計が大きく戻ったとき（差が負）も、前の署名がまだ使えるかもしれないので待つ。
+        age < EXPIRE_MS -> Next.Wait(saved.at + EXPIRE_MS)
+        else -> Next.Use(newId(), true)
+      }
+    }
+  }
+
+  /**
+   * 署名する直前に呼ぶ（画面の糸の外で）。使う番号を返し、新しい番号なら送る前に置き場に書いて読み返す（書けなければ送らない）。
+   * 署名し直せないときは SigningProblem を投げる。
+   */
+  fun take(requestId: String, now: Long, waitText: (Long) -> String): String {
+    synchronized(lock) {
+      when (val next = check(requestId, now)) {
+        is Next.Use -> {
+          if (next.fresh) {
+            require(SigningProtocol.isUuid(next.id))
+            if (!store.put(key(requestId), "${next.id} $now")) throw SigningProblem(STORE_FAILED)
+          }
+          return next.id
+        }
+        is Next.Wait -> throw SigningProblem(waitText(next.untilMs))
+      }
+    }
+  }
+
+  /**
+   * サーバーが受け取ったと答えたら呼ぶ。送った番号がまだ残っているときだけ消す（あとの返事の新しい番号を消さない）。
+   * 消せなかったとき・記録が読めず確かめられないときは false（次の返事が同じ番号になったり待たされたりして、
+   * 受け取り役で動かないことがあるので、画面で知らせる）。記録が無い・別の番号が入っている（あとの返事）ときは true。
+   */
+  fun delivered(requestId: String, id: String): Boolean {
+    synchronized(lock) {
+      return when (val saved = read(requestId)) {
+        null -> true
+        Saved.Unreadable -> false
+        is Saved.Entry -> saved.id != id || store.remove(key(requestId))
+      }
+    }
+  }
+}
+
+const val STORE_FAILED = "この端末に書き込めなかったので、署名を送りませんでした。空き容量を確かめて、もう一度お試しください。"
+
+const val FORGET_FAILED = "ただし、この端末の記録を消せませんでした。この依頼に次の返事を署名すると、パソコンで動かないことがあります（空き容量を確かめてください）。"
 
 /** JSON の数（文字のまま持つ。「1」と「1.0」を区別するため）。 */
 data class JsonNumber(val text: String)
@@ -236,13 +400,20 @@ data class SigningDraft(
   val isReply get() = kind == "reply"
   val fromApp get() = writtenVia == "app"
 
-  /** 返事の元の依頼（署名済みの payload）。同じ依頼・同じ持ち主の物だけ。 */
+  /** 返事の元の依頼（署名済みの payload）。同じ依頼・同じ持ち主の物だけ（パソコン版の protocol.rs の original と同じ確かめ）。 */
   private fun original(): Map<String, Any?>? {
     val payload = requestPayload ?: return null
     if (payload.codePointCount(0, payload.length) > 20_000) return null
     val value = Json.parse(payload).getOrNull() as? Map<*, *> ?: return null
     if (value["v"] != JsonNumber("1") || value["kind"] != "request" || value["request_id"] != requestId ||
       value["account_id"] != accountId || value["text"] !is String || value["requested_by"] !is String) return null
+    // グループは null か {id: UUID, name: 文字}（受け取り役と同じ形。違えば受け取り役が断るので、署名しても動かない）。
+    val team = value["team"]
+    if (!value.containsKey("team") ||
+      !(team == null || (team is Map<*, *> && SigningProtocol.isUuid(team["id"] as? String) && team["name"] is String))) return null
+    // 元の依頼が「どれでも」なら、そのパソコン名も決まった名前のときだけ。会話を続けられない返事では、
+    // 受け取り役が元の依頼のパソコン名を依頼文に入れ直すため（前の版で署名した依頼でも、画面に出ない名前を通さない）。
+    if (value["target"] == "any" && value["machine_name"] != SigningProtocol.ANY_MACHINE_LABEL) return null
     @Suppress("UNCHECKED_CAST")
     return value as Map<String, Any?>
   }
@@ -267,6 +438,34 @@ data class SigningDraft(
     val signed = original()
     return Settings(signed?.get("check_command") as? String, signed?.get("model") as? String ?: "（不明）", signed?.get("effort") as? String)
   }
+
+  /** 画面に出すゴール名とグループ名（受け取り役が Claude への依頼文に入れる物。パソコン版の Draft::goal と同じ決まり）。 */
+  data class Goal(val title: String, val teamName: String?)
+
+  /**
+   * 返事の署名にゴールは入らず、受け取り役は署名済みの元の依頼のゴール名・グループで依頼文を作る。
+   * 返事でサーバーの下書きの値を出すと、乗っ取られたサーバーが、動く物と違うゴールを見せられるため、元の依頼から出す。
+   */
+  fun goal(): Goal {
+    if (!isReply) return Goal(goalTitle, team?.name)
+    val signed = original()
+    return Goal(signed?.get("goal_title") as? String ?: "（不明）", (signed?.get("team") as? Map<*, *>)?.get("name") as? String)
+  }
+
+  /**
+   * 画面に出す中身の指紋（SHA-256）。知らせを出したときと署名の画面を開いたときで中身が変わっていないかを見る。
+   * 変わっていれば、知らせのボタンから開いても本人確認をすぐには出さない（最後まで読んでから押してもらう）。
+   */
+  fun shownDigest(): String {
+    val goal = goal()
+    val settings = settings()
+    val parts = listOf(
+      kind, target, machineName, goal.title, goal.teamName, writtenBy, writtenVia, text,
+      if (isReply) originalRequestText() else null, if (isReply) originalRequestedBy() else null,
+      settings.checkCommand, settings.model, settings.effort,
+    )
+    return SigningProtocol.sha256Hex(parts.joinToString(",") { Json.quoteOrNull(it) }.toByteArray(Charsets.UTF_8))
+  }
 }
 
 object SigningProtocol {
@@ -276,6 +475,19 @@ object SigningProtocol {
   private val efforts = setOf("low", "medium", "high", "xhigh")
   private val requestVias = setOf("app", "ai", "auto")
   private val replyVias = requestVias + "unknown"
+
+  /**
+   * 「どのパソコンでもよい」の依頼でサーバーが入れるパソコン名（`src/shared/claude-requests.ts` の anyMachineLabel・
+   * パソコン版の ANY_MACHINE_LABEL と同じ字。テストで突き合わせる）。このときの名前は画面に出さないのに署名に入り、
+   * 受け取り役が Claude への依頼文に入れる。乗っ取られたサーバーが見えない名前に文を仕込めないよう、決まった名前のときだけ署名する。
+   */
+  const val ANY_MACHINE_LABEL = "どれでも（空いたパソコン）"
+
+  /** 依頼文が空のとき、受け取り役が代わりに使う決まった文（`src/shared/request-prompt.json` の default_request_text と同じ字。テストで突き合わせる）。 */
+  const val DEFAULT_REQUEST_TEXT = "このゴールの理想と現状の差から、次の 1 手を進めてください。"
+
+  /** 依頼文が空のときに画面に出す文（「空」とだけ出さず、実際に動く文を見せる。パソコン版の sign.js と同じ）。 */
+  const val EMPTY_REQUEST_TEXT = "（空。次の決まった文で動きます）\n$DEFAULT_REQUEST_TEXT"
 
   fun isUuid(text: String?) = text != null && uuid.matches(text)
 
@@ -295,13 +507,18 @@ object SigningProtocol {
 
   private val bidi = setOf(0x061C, 0x200E, 0x200F) + (0x202A..0x202E) + (0x2066..0x2069)
 
+  /** 画面に出す文の一切れ。mark が true なら見えない字の印（[U+202E] の形）で、画面では色の枠にする。 */
+  data class Piece(val text: String, val mark: Boolean)
+
   /**
-   * 画面に出すための形。見えない字・向きを変える字を [U+202E] の形にする（署名する字は変えない）。
+   * 画面に出すための形。見えない字・向きを変える字を [U+202E] の形の印にする（署名する字は変えない）。
    * strict（確かめコマンド）は、改行とタブ以外の制御文字・書式の字（幅ゼロの字を含む）・行と段落の区切りを全部見せる。
    * そうでない所（名前・本文）は、絵文字のつなぎ（U+200D）などを残し、制御文字と向きを変える字と区切りだけ見せる。
+   * 印は別の切れにして返す（画面は色の枠にして、サーバーの文に元から書かれた「[U+202E]」という字と見分けられるようにする）。
    */
-  fun visible(text: String, strict: Boolean): String {
-    val out = StringBuilder(text.length)
+  fun pieces(text: String, strict: Boolean): List<Piece> {
+    val out = ArrayList<Piece>()
+    val plain = StringBuilder()
     var i = 0
     while (i < text.length) {
       val cp = text.codePointAt(i)
@@ -314,11 +531,19 @@ object SigningProtocol {
         strict && type == Character.FORMAT.toInt() -> true
         else -> false
       }
-      if (hidden) out.append("[U+").append(String.format(Locale.ROOT, "%04X", cp)).append(']') else out.appendCodePoint(cp)
+      if (hidden) {
+        if (plain.isNotEmpty()) out.add(Piece(plain.toString(), false))
+        plain.setLength(0)
+        out.add(Piece("[U+" + String.format(Locale.ROOT, "%04X", cp) + "]", true))
+      } else plain.appendCodePoint(cp)
       i += Character.charCount(cp)
     }
-    return out.toString()
+    if (plain.isNotEmpty()) out.add(Piece(plain.toString(), false))
+    return out
   }
+
+  /** 印を字のままつないだ形（知らせ・本人確認の窓など、色の枠を付けられない所に出す）。 */
+  fun visible(text: String, strict: Boolean): String = pieces(text, strict).joinToString("") { it.text }
 
   private fun String.points() = codePointCount(0, length)
 
@@ -364,7 +589,8 @@ object SigningProtocol {
     val reply = draft.isReply
     val valid = isUuid(draft.requestId) && isUuid(draft.accountId) && isUuid(draft.goalId) &&
       (draft.team == null || isUuid(draft.team.id)) &&
-      (isUuid(draft.target) || (!reply && draft.target == "any")) &&
+      // 「どのパソコンでもよい」は、画面に出ないパソコン名が決まった名前のときだけ（名指しのパソコンの名前は画面に出す）。
+      (isUuid(draft.target) || (!reply && draft.target == "any" && draft.machineName == ANY_MACHINE_LABEL)) &&
       draft.text.points() <= 4000 &&
       (if (draft.requestText != null) draft.requestText.points() <= 4000 else !reply) &&
       (if (reply) draft.hasOriginal() else draft.requestPayload == null) &&
@@ -467,6 +693,11 @@ object SigningProtocol {
 
   fun fingerprint(keyId: String) = (0 until 20 step 4).joinToString("-") { keyId.substring(it, it + 4).uppercase(Locale.ROOT) }
 
+  private val fingerprintShape = Regex("[0-9A-F]{4}(-[0-9A-F]{4}){4}")
+
+  /** 署名を受け取ったときのサーバーの答え（{"fingerprint":"FE22-D40D-…"}）から指紋を出す。形が違えば null（届いたか分からない扱い）。 */
+  fun acceptedFingerprint(answer: Map<*, *>?): String? = (answer?.get("fingerprint") as? String)?.takeIf(fingerprintShape::matches)
+
   /** POST /api/claude-requests/:id/signature に送る形（docs §2 の運ぶ形）。 */
   fun signatureBody(payload: String, signature: ByteArray, keyId: String) =
     "{\"payload\":${Json.quote(payload)},\"signature\":${Json.quote(base64Url(signature))},\"key_id\":${Json.quote(keyId)}}"
@@ -517,15 +748,31 @@ object SigningProtocol {
     if (draft.target == "any") "どのパソコンでもよい（サーバーが乗っ取られると、信頼したパソコンそれぞれで 1 回ずつ動くことがあります）"
     else draft.machineName
 
-  private fun head(text: String, max: Int): String =
+  /** 頭の max 字（字は UTF-16 でなく文字で数える）。長ければ「…」を付ける。 */
+  fun head(text: String, max: Int): String =
     if (text.points() <= max) text else text.substring(0, text.offsetByCodePoints(0, max)) + "…"
+
+  /** 返事を署名し直せないときの文（ReplyIds の Wait）。 */
+  fun replyWaitText(untilMs: Long, zone: TimeZone = TimeZone.getDefault()): String {
+    val until = SimpleDateFormat("M月d日 H:mm", Locale.JAPAN).apply { timeZone = zone }.format(Date(untilMs))
+    return "前にこの依頼へ署名した返事が届いたか分からないまま 12 時間を過ぎたので、$until まで、このスマホではこの依頼の返事に署名できません" +
+      "（前の署名が受け取り役でまだ使えるうちに署名し直すと、パソコンで 2 回動くことがあるため）。サンダーボルトのアプリで依頼の状態を確かめてください。"
+  }
+
+  /** 本人確認の窓の副題（ゴール名。窓は色の枠を付けられないので、見えない字は字の印のまま出す）。 */
+  fun promptSubtitle(draft: SigningDraft) = "ゴール: " + head(visible(draft.goal().title, false), 60)
+
+  /** 署名待ちの知らせの題（サーバーの題でなく、受け取り役が使うゴール名＝返事なら元の依頼の物を出す）。 */
+  fun noticeTitle(draft: SigningDraft) = "署名待ち: " + head(visible(draft.goal().title, false), 60)
 
   /** 署名待ちの知らせの本文（書いた人と口・文の頭・確かめコマンド）。AI の文なら頭に出す。 */
   fun noticeText(draft: SigningDraft): String {
     val lines = ArrayList<String>()
     if (draft.writtenVia == "ai") lines.add("AI が書いた${if (draft.isReply) "返事" else "依頼"}です。")
     lines.add("${if (draft.isReply) "返事を書いた人" else "頼んだ人"}: ${visible(draft.writtenBy, false)}（${shortVia(draft.writtenVia)}）")
-    lines.add("${if (draft.isReply) "返事" else "依頼"}: ${head(visible(draft.text.ifEmpty { "（空）" }, false), 120)}")
+    // 空の依頼文は受け取り役が決まった文で動く。空の返事は受け取り役が「（空）」と書いて渡す。
+    val empty = if (draft.isReply) "（空）" else EMPTY_REQUEST_TEXT
+    lines.add("${if (draft.isReply) "返事" else "依頼"}: ${if (draft.text.isEmpty()) empty else head(visible(draft.text, false), 120)}")
     draft.settings().checkCommand?.let { lines.add("確かめコマンド: ${head(visible(it, true), 120)}") }
     lines.add("宛先: ${if (draft.target == "any") "どのパソコンでもよい" else visible(draft.machineName, false)}")
     return lines.joinToString("\n")

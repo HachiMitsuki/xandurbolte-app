@@ -11,6 +11,10 @@ export const sectionIcons: Record<Section, string> = {
 /** スマホの下のタブは幅が狭いので、長い名前だけ縮める。 */
 export const mobileLabel = (section: Section) => section === '今日のToDo' ? '今日' : section;
 
+/** 初めての人の案内（GUIDE.md）を開く住所。ログインしていなくても開ける。 */
+export const guideHash = '#/guide';
+export const isGuideHash = (hash: string) => /^#\/guide\/?$/.test(hash);
+
 export function sectionFromHash(hash: string): Section {
   if (/^#\/goals(?:\/|$)/.test(hash)) return 'ゴール';
   // 招待を受ける画面（#/join/…）もグループの欄で開く。

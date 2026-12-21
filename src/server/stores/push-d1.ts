@@ -18,15 +18,14 @@ export function createD1PushStore(db: D1Database): PushStore {
     async registerDevice(userId, platform, token, now) {
       // 持ち主が変わったときは前の人の送信履歴を引き継がない。登録し直した場合も以前の送信結果で止まらないよう ID を変える。
       const keep = 'push_devices.user_id = excluded.user_id AND push_devices.disabled_at IS NULL';
-      const device = await db.prepare(`INSERT INTO push_devices (id, user_id, platform, token, created_at, updated_at)
+      return db.prepare(`INSERT INTO push_devices (id, user_id, platform, token, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(token) DO UPDATE SET
         id = CASE WHEN ${keep} THEN id ELSE excluded.id END,
         created_at = CASE WHEN ${keep} THEN created_at ELSE excluded.created_at END,
         last_sent_at = CASE WHEN ${keep} THEN last_sent_at END,
         user_id = excluded.user_id, updated_at = excluded.updated_at, disabled_at = NULL, disabled_reason = NULL
+        WHERE push_devices.user_id = excluded.user_id OR push_devices.disabled_at IS NOT NULL
         RETURNING ${deviceFields}`).bind(crypto.randomUUID(), userId, platform, token, now, now).first<PushDevice>();
-      if (!device) throw new Error('Device registration failed');
-      return device;
     },
     async removeDevice(userId, token, now) {
       await db.prepare(`UPDATE push_devices SET disabled_at = ?, disabled_reason = 'removed', updated_at = ?

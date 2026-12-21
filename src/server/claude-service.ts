@@ -15,11 +15,11 @@ export function newMachineSecret(): string {
   return 'xbm_' + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
-export async function registerMachine(stores: Stores, userId: string, name: string, now: string) {
+export async function registerMachine(stores: Stores, userId: string, name: string, now: string, createdByKeyId: string | null = null) {
   const secret = newMachineSecret();
   const machine: Machine = { id: crypto.randomUUID(), name: name.trim(), created_at: now, last_seen_at: null, paused: 0, revoked_at: null,
     running_count: 0, capacity: 1 };
-  const created = await stores.machines.create({ ...machine, user_id: userId, key_hash: await hashApiKey(secret) });
+  const created = await stores.machines.create({ ...machine, user_id: userId, key_hash: await hashApiKey(secret), created_by_key_id: createdByKeyId });
   if (!created) throw new RequestFailure('この名前は使われています。別の名前を付けてください。', 400);
   return { machine, secret };
 }
