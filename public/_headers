@@ -1,0 +1,6 @@
+# style の 'unsafe-inline' は public/legal.html の <style>、img-src の https: はゴール本文の Markdown 画像に必要。
+# connect-src の raw.githubusercontent.com は更新の帯（src/client/update-check.ts）で使う。
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://raw.githubusercontent.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; frame-src 'none'; worker-src 'self'; manifest-src 'self'
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff

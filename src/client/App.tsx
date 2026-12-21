@@ -28,7 +28,8 @@ import { appVersion, appVersionText, updateBranch, updateRepoUrl, updateUpstream
 import { checkForUpdate } from './update-check';
 import { readDismissedVersion, saveDismissedVersion, shouldShowBanner } from './update-view';
 import { readSetup, saveSetup, setupStorage, shouldCheckSetup, shouldOfferSetup } from './setup-view';
-import { mobileLabel, sectionFromHash, sectionIcons, sectionPaths, sections, type Section } from './nav-view';
+import { guideHash, isGuideHash, mobileLabel, sectionFromHash, sectionIcons, sectionPaths, sections, type Section } from './nav-view';
+import { GuideScreen } from './GuideScreen';
 import { invalidInvitationText, invitationPeekText, parseTeamHash, teamHash, teamListHash, validTeamText, type TeamRoute } from './team-view';
 
 function Logo() {
@@ -53,6 +54,7 @@ export function App() {
   const [signingResult, setSigningResult] = useState('');
   const [section, setSection] = useState<Section>(() => sectionFromHash(window.location.hash));
   const [route, setRoute] = useState<TeamRoute | null>(() => parseTeamHash(window.location.hash));
+  const [guideOpen, setGuideOpen] = useState(() => isGuideHash(window.location.hash));
   const [invite, setInvite] = useState<InviteState | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
@@ -75,6 +77,7 @@ export function App() {
       if (!window.location.hash || window.location.hash === '#') window.location.replace('#/today');
       setSection(sectionFromHash(window.location.hash));
       setRoute(parseTeamHash(window.location.hash));
+      setGuideOpen(isGuideHash(window.location.hash));
     };
     changed();
     window.addEventListener('hashchange', changed);
@@ -236,6 +239,9 @@ export function App() {
     finally { setBusy(false); }
   }
 
+  // 案内はログインの確かめを待たずに出す（登録の前に読む人がいるため）。
+  if (guideOpen) return <GuideScreen />;
+
   if (checking) return <main className="loading" role="status"><Logo /><p>ログイン情報を確認しています…</p></main>;
 
   if (!user) return (
@@ -278,6 +284,8 @@ export function App() {
         <button className="switch-button" type="button" disabled={busy} onClick={() => {
           setMode(mode === 'login' ? 'register' : 'login'); setError(''); setPassword('');
         }}>{mode === 'login' ? 'はじめての方は登録する' : '登録済みの方はログイン'}</button>
+        {/* 別のタブ（パソコン版ではいつものブラウザ）で開き、手を動かしながら読めるようにする。 */}
+        <a className="guide-link" href={guideHash} target="_blank" rel="noopener noreferrer">はじめての方へ：使い方の案内</a>
       </section>
       {!isDesktopApp() && <DesktopDownload variant="card" id="login-download" />}
       {authConfig.signup === 'open' && <p className="auth-footer terms-link"><a href={authConfig.terms_url} target="_blank" rel="noopener noreferrer">利用規約・プライバシー</a></p>}

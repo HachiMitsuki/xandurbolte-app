@@ -224,7 +224,7 @@ describe.each(['memory', 'D1 SQL'] as const)('依頼の署名 (%s)', (kind) => {
     assert.equal((await accepted.json()).fingerprint, fingerprint);
     assert.equal((await stored(r.id))?.status, 'queued');
     assert.equal((await sign(r.id, first)).status, 400);
-    assert.equal((await stores.goalComments.list(goal)).filter((c) => c.text === '署名しました（端末 ' + fingerprint + '）').length, 1);
+    assert.equal((await stores.goalComments.list(goal)).filter((c) => c.text === `署名を受け取りました（端末 ${fingerprint}・パソコンで確かめます）`).length, 1);
     const claimed = await machine('claim', { running: 0 });
     assert.deepEqual(claimed.signed_request, first);
     assert.equal(claimed.signed_reply, null);
@@ -270,7 +270,7 @@ describe.each(['memory', 'D1 SQL'] as const)('依頼の署名 (%s)', (kind) => {
     await reply(r.id, '別の返事');
     assert.equal((await sign(r.id, late)).status, 400);
     assert.equal((await stored(r.id))?.pending_text, '別の返事');
-    assert.equal((await stores.goalComments.list(goal)).filter((c) => c.text.startsWith('署名しました')).length, 1);
+    assert.equal((await stores.goalComments.list(goal)).filter((c) => c.text === `署名を受け取りました（端末 ${fingerprint}・パソコンで確かめます）`).length, 1);
     assert.equal(await machine('claim', {}), null);
   });
 

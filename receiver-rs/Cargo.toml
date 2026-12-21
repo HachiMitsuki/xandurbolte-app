@@ -14,7 +14,7 @@ path = "src/main.rs"
 # HTTPS goes through the WinHTTP built into Windows (no TLS crate).
 [dependencies]
 ring = "=0.17.14"
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "=0.61.2"

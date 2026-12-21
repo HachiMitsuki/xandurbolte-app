@@ -205,7 +205,8 @@ export interface FinishRequest {
   check?: CheckResult | null;
 }
 export const requestStatusLabels: Record<RequestStatus, string> = {
-  signing: '署名待ち', queued: '待ち', running: '動いている', waiting: '返事待ち', done: '終わった', failed: '失敗', canceled: '取り消し',
+  // queued は「待ち」だと何を待っているか分からないため「順番待ち」（2026-12-21・パソコンが受け取るのを待っている）。
+  signing: '署名待ち', queued: '順番待ち', running: '動いている', waiting: '返事待ち', done: '終わった', failed: '失敗', canceled: '取り消し',
 };
 // 知らせ箱（段 1）。依頼が終わった・返事待ちになった・失敗したときに、パソコンが結果を返したのと同じ書き込みで 1 件入る。
 // stale（段 2）は、動いている依頼の先取りの期限（15 分）が過ぎたとき（パソコンから知らせが無い）に 1 回だけ入る。

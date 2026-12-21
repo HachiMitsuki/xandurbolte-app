@@ -179,13 +179,39 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
   const errorPage = (c: Context<AppEnv>, status: 400 | 403, title: string, text: string) => html(c,
     `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(text)}</p>`, status, `'none'`);
 
-  const redirectBack = (c: Context<AppEnv>, redirectUri: string, params: Record<string, string | undefined>) => {
+  type ReturnParams = Record<string, string | undefined>;
+  const returnUrl = (c: Context<AppEnv>, redirectUri: string, params: ReturnParams) => {
     const url = new URL(redirectUri);
     for (const [name, value] of Object.entries(params)) if (value !== undefined) url.searchParams.set(name, value);
     url.searchParams.set('iss', originOf(c));
+    return url;
+  };
+
+  const redirectBack = (c: Context<AppEnv>, redirectUri: string, params: ReturnParams) => {
+    const url = returnUrl(c, redirectUri, params);
     // 戻り先（よその住所）へは参照元を送らない。許可画面の住所には state などが入っているため。
     c.header('Referrer-Policy', 'no-referrer');
     return c.redirect(url.toString(), 302);
+  };
+
+  // Chrome・Edge はフォーム送信後の転送の先の先まで form-action を適用する。
+  // 2026-12-21 に Grok Bot の戻り先 www.cursor.com → cursor.com の 308 で止まった。
+  // POST はここで終え、フォーム送信に当たらない meta refresh で移動する。
+  // 自動で移動しないときのためにリンクも置き、どちらでも参照元を送らない。
+  const returnPage = (c: Context<AppEnv>, redirectUri: string, params: ReturnParams) => {
+    const url = returnUrl(c, redirectUri, params);
+    const href = escapeHtml(url.toString());
+    const host = escapeHtml(url.host);
+    return c.body(
+      `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">`
+      + `<meta http-equiv="refresh" content="0;url=${href}">`
+      + `<title>サンダーボルト</title><style>${pageStyle}</style></head><body>`
+      + `<h1>${host} に戻ります</h1><p>画面が切り替わらないときは、次のリンクを押してください。</p>`
+      + `<a href="${href}">${host} に戻る</a></body></html>`, 200, {
+        'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
+      });
   };
 
   /**
@@ -205,13 +231,13 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
   };
 
   /** 同意ページの前に、client と redirect_uri、その他の入力を確かめる。 */
-  async function check(c: Context<AppEnv>, request: AuthRequest) {
+  async function check(c: Context<AppEnv>, request: AuthRequest, sendBack: typeof redirectBack | typeof returnPage) {
     const origin = originOf(c);
     const client = await resolveClient(c.get('stores'), fetcher, request.client_id, allowedCimdClients(c.env));
     if (!client || !client.redirectUris.includes(request.redirect_uri)) {
       return { response: errorPage(c, 400, 'この AI アプリを確かめられませんでした', 'つなぎ方が正しくないか、このアプリを確認できませんでした。AI アプリの画面から、もう一度やり直してください。') };
     }
-    const fail = (error: string) => ({ response: redirectBack(c, request.redirect_uri, { error, state: request.state }) });
+    const fail = (error: string) => ({ response: sendBack(c, request.redirect_uri, { error, state: request.state }) });
     if (request.response_type !== 'code') return fail('unsupported_response_type');
     if (!/^[A-Za-z0-9_-]{43}$/.test(request.code_challenge) || request.code_challenge_method !== 'S256'
       || (request.state !== undefined && request.state.length > 1000)) return fail('invalid_request');
@@ -335,7 +361,7 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
   // ---- 認可 ----
   app.get('/oauth/authorize', async (c) => {
     const request = readAuthRequest((name) => c.req.query(name));
-    const checked = await check(c, request);
+    const checked = await check(c, request, redirectBack);
     if ('response' in checked) return checked.response;
     return consentPage(c, checked.client, request, await sessionUser(c), 200);
   });
@@ -346,10 +372,10 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
     const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
     const text = (name: string) => { const value = form[name]; return typeof value === 'string' ? value : undefined; };
     const request = readAuthRequest(text);
-    const checked = await check(c, request);
+    const checked = await check(c, request, returnPage);
     if ('response' in checked) return checked.response;
     const { client } = checked;
-    if (text('decision') !== 'allow') return redirectBack(c, request.redirect_uri, { error: 'access_denied', state: request.state });
+    if (text('decision') !== 'allow') return returnPage(c, request.redirect_uri, { error: 'access_denied', state: request.state });
 
     const stores = c.get('stores');
     let user: UserRecord | null;
@@ -380,7 +406,7 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
       created_at: created.toISOString(), expires_at: new Date(created.getTime() + CODE_SECONDS * 1000).toISOString(), used_at: null,
       grant_token_id: null, reused_at: null,
     });
-    return redirectBack(c, request.redirect_uri, { code, state: request.state });
+    return returnPage(c, request.redirect_uri, { code, state: request.state });
   });
 
   // ---- トークン ----

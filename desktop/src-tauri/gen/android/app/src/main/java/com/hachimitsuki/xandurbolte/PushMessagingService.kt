@@ -41,21 +41,23 @@ class PushMessagingService : FirebaseMessagingService() {
     )
     val signing = push.signing && runCatching { SigningKey.unavailableReason(this) == null }.getOrDefault(false)
     // 署名待ちは、書いた人と口・文の頭・確かめコマンドを、署名の画面と同じ下書きから出す（取れなければサーバーの文のまま）。
-    val body = if (signing) signingNotice(push.requestId) ?: push.body else push.body
+    val notice = if (signing) signingNotice(push.requestId) else null
+    val body = notice?.text ?: push.body
     val builder = NotificationCompat.Builder(this, REQUEST_CHANNEL)
       .setSmallIcon(R.drawable.ic_stat_xandurbolte)
       .setColor(Color.parseColor("#172A37"))
-      .setContentTitle(push.title)
+      .setContentTitle(notice?.title ?: push.title)
       .setContentText(body)
       .setStyle(NotificationCompat.BigTextStyle().bigText(body))
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setContentIntent(tap)
       .setAutoCancel(true)
     if (signing) {
-      // ボタン 1 回で署名の画面（全文と確かめコマンド）が開き、1 画面に収まればその上にすぐ指紋か顔の確認が出る。
+      // ボタン 1 回で署名の画面（全文と確かめコマンド）が開き、中身が知らせのときと同じで 1 画面に収まれば、
+      // その上にすぐ指紋か顔の確認が出る（中身の指紋で見る。知らせが中身を出せなかったときは出さない）。
       // 知らせのボタンだけで署名が終わる形は作らない（確かめコマンドを見ないまま押さないため）。
       val sign = PendingIntent.getActivity(
-        this, ("sign-" + push.tag).hashCode(), SignActivity.intent(this, push.requestId, fromNotice = true),
+        this, ("sign-" + push.tag).hashCode(), SignActivity.intent(this, push.requestId, notice?.digest),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
       )
       builder.addAction(0, "署名する", sign)
@@ -73,10 +75,13 @@ class PushMessagingService : FirebaseMessagingService() {
     NotificationManagerCompat.from(this).notify(push.tag, 1, builder.build())
   }
 
+  private class SigningNotice(val title: String, val text: String, val digest: String)
+
   /** 知らせを出すまでの時間は限られている（FCM はおよそ 20 秒）ので、短く待って、だめならサーバーの文を使う。 */
-  private fun signingNotice(requestId: String): String? = try {
+  private fun signingNotice(requestId: String): SigningNotice? = try {
     SigningServer.cookie()?.let { cookie ->
-      SigningProtocol.noticeText(SigningServer(cookie, timeoutMs = 4_000).draft(requestId)).take(400)
+      val draft = SigningServer(cookie, timeoutMs = 4_000).draft(requestId)
+      SigningNotice(SigningProtocol.noticeTitle(draft), SigningProtocol.noticeText(draft).take(400), draft.shownDigest())
     }
   } catch (_: Exception) {
     null

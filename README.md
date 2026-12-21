@@ -1,5 +1,7 @@
 # Xandurbolte
 
+はじめて使う人（Windows のパソコン版）は [GUIDE.md](GUIDE.md) を読んでください。同じ文は、サイトのログインの画面の「はじめての方へ：使い方の案内」（`#/guide`）でも読めます。
+
 ほかの人が自分用に動かすときは [SETUP.md](SETUP.md) を読んでください。
 
 Addness と同じ機能を目指す、持ち主1人のためのアプリです。メール＋パスワードの認証と、ゴールの木・理想・Markdown本文・子ゴール・コメント・今日のToDo・AI の口を実装しています。何人かで同じゴールの木を使う「グループ」は、サーバー側と画面があります（下の「グループ」と「グループの画面」）。AI の口（MCP の道具）・今日のToDo・Claude に頼む も、グループのゴールをその人の権限の範囲で扱えます。Google ログインは表示しません。設定は準備中です。
@@ -281,7 +283,7 @@ JSON-RPC 2.0を1件ずつ送ります。`initialize` は `2025-06-18`・`2025-03
 | `add_today_todo` | `{goal_id}` → `{todo}`。登録済みなら並びを変えない。グループのゴールもメンバーなら入れられる |
 | `remove_today_todo` | `{goal_id}` → `{removed:true}`。ゴールは残す。未登録はisError |
 | `list_machines` | `{}` → `{machines}`。外していない自分のパソコンの名前・停止状態・最後の受付時刻・今動かしている件数（`running_count`）・同時に動かす上限（`capacity`）。件数と上限は新しい受付役（Rust 版・2026-12-17 以降）が送る値で、古い受付役は 0 と 1 のまま。上限の 3 は「3 件以上・上限なし」（受付役 0.3.0 から、`max_parallel` を書いていないパソコンは 3） |
-| `register_machine` | `{name}` → `{machine,secret}`。パソコンを足す。名前は前後の空白を除いて1〜64文字、同じ名前（外した物も含む）はisError。鍵は1回だけ返る |
+| `register_machine` | `{name}` → `{machine,secret}`。パソコンを足す。名前は前後の空白を除いて1〜64文字、同じ名前（外した物も含む）はisError。鍵は1回だけ返る。パソコンは登録に使った AI の鍵に結ばれ、その鍵を取り消すと一緒に外れる。ChatGPT などの OAuth 接続からは足せない |
 | `create_claude_request` | `{goal_id,machine?,text,model,effort?,check?}` → `{request}`。check は任意の完成の確かめコマンド（下の「完成の確かめコマンド」）。machineは自分のパソコンの名前かID。省くと「どのパソコンでもよい」（`target:"any"`）になり、空いているパソコンが先に取る（下の「空いたパソコンが拾う」）。textは0〜4000文字、modelは `haiku`・`sonnet`・`opus`・`fable`（無いと依頼を入れず、目安つきで決め直しを返す）、effortは任意で `low`・`medium`・`high`・`xhigh`（決めないと Claude Code の今の設定のまま・ほかの値は入力の誤り）。頼んだ人は鍵の名前。グループのゴールは書ける人以上 |
 | `list_claude_requests` | `{goal_id?}` → `{requests}`。自分が頼んだ依頼だけ。省略すると最近20件、指定するとそのゴールの全件 |
 | `list_team_messages` | `{team_id,after_seq?,limit?}` → `{messages,last_seq,read_seq,has_more}`。グループのチャット。after_seq を省くと最新の分、渡すとそれより新しい分（新しい分が無ければ発言の表を読まない）。limit は既定50、1〜50。読んだ所は進めない |
@@ -403,6 +405,8 @@ MCP では `effort` に大文字や前後の空白を入れても小文字で受
 #### 古い入れ方（PowerShell 版の受付役・今使っている人のための記録）
 
 下は 2026-12-17 までの PowerShell 版（`receiver/`）の入れ方です。新しく入れる人は上の入れ方を使ってください（画面の「パソコンを足す」も、2026-12-18 から上の形に替わりました）。鍵だけを作って入れる窓口（API の `POST /api/goals/machines`・MCP の `register_machine`）は、今の受付役のために残しています。
+
+`register_machine` で足したパソコンは、登録に使った AI の鍵に結ばれ、その鍵を取り消すと一緒に外れます。ChatGPT などの OAuth 接続からはパソコンを足せません。
 
 1. 使うWindowsのユーザーでPowerShell 7とClaude Codeを準備し、Claudeへのログインを済ませます。指定する作業フォルダで、CLAUDE.mdとXandurbolteのMCP接続（上の「AI の口をつなぐ」）を使える状態にします。受付用の `xbm_` 鍵と、MCP用の `xbk_` 鍵は別です。
 2. パソコンの鍵（`xbm_`）を作ります（2026-12-18 までは「AI の口」→「パソコンを足す」で名前を付けて作りました。今は MCP の `register_machine` で作ります）。同じ人のパソコン名は、外した物も含めて重複できません。鍵は 1 回だけ返ります。

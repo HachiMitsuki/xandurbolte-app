@@ -4,6 +4,7 @@ import type { TeamListItem } from '../shared/teams';
 import type { TodayTodo } from '../shared/today';
 import { ApiError, goalApi, teamApi, todayApi } from './api';
 import { GoalDialog } from './GoalDialog';
+import { GoalStatusBadge } from './StatusBadge';
 import { goalPath, goalsInTreeOrder } from './GoalTree';
 import type { TodayState } from './useTodayTodos';
 import { localDate, todayMoveIndex, todayRows } from './today-view';
@@ -83,8 +84,7 @@ export function TodayScreen({ today, teams = [] }: { today: TodayState; teams?: 
           {row.team_id ? <a className="team-badge" href={todoHash(row)} aria-label={`グループ「${row.team_name}」でこのゴールを開く`}>◇ {row.team_name}</a>
             : row.parent_id && <span className="today-parent">{goals.find((goal) => goal.id === row.parent_id)?.title}</span>}
         </div>
-        <div className="today-meta"><span className={`today-status ${row.status === 'doing' ? 'doing' : ''}`}>
-          {row.completed_at ? '● 完了' : row.status === 'doing' ? '◐ 進行中' : '○ まだ'}</span>
+        <div className="today-meta"><GoalStatusBadge goal={row} />
           {row.due_date && <time className={`today-due ${!row.completed_at && row.due_date < localDate(date) ? 'overdue' : ''}`} dateTime={row.due_date}>期限 {row.due_date}</time>}
         </div>
         <div className="today-actions">

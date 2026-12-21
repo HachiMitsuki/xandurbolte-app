@@ -73,7 +73,7 @@ function MinutesList({ teamId, canEdit, onMissing }: { teamId: string; canEdit: 
   }
   return <section className="minutes-list-screen" aria-labelledby="minutes-title" aria-busy={busy || loading}>
     <header className="ai-heading"><div><p className="eyebrow">ミーティングの記録</p><h1 id="minutes-title">議事録</h1></div>
-      {canEdit && <button className="goal-button lime" disabled={busy} onClick={() => { setTitle(''); setHeldOn(today()); setError(''); setCreating(true); }}>＋ 議事録を作る</button>}
+      {canEdit && <button className="goal-button primary" disabled={busy} onClick={() => { setTitle(''); setHeldOn(today()); setError(''); setCreating(true); }}>＋ 議事録を作る</button>}
     </header>
     <p className="ai-intro">録音・録画のファイルや、その場の録音から文字起こしができます。決めたことは、グループのゴールにできます。</p>
     {loading && <p className="muted" role="status">議事録を読み込んでいます…</p>}
@@ -219,13 +219,13 @@ function MinutesDetail({ userId, teamId, minutesId, canEdit, isAdmin }: { userId
     {error && !modal && <p className="error-message" role="alert">{error}</p>}
     {notice && <p className="muted" role="status">{notice}</p>}
     {canEdit && <div className="goal-actions main-actions">
-      <button className="goal-button lime" disabled={busy} onClick={() => { setNotice(''); void openGoals(); }}>決めたことをゴールにする</button>
+      <button className="goal-button primary" disabled={busy} onClick={() => { setNotice(''); void openGoals(); }}>決めたことをゴールにする</button>
       {goals === null
         ? <button className="goal-button" disabled={busy} onClick={() => { void loadGoals().catch((cause: unknown) => setError(message(cause))); }}>ゴールをつなぐ</button>
         : <label className="goal-chip">つなぐゴール <select aria-label="つなぐゴール" value={minutes.goal_id ?? ''} disabled={busy} onChange={(event) => { void linkGoal(event.target.value); }}>
           <option value="">なし</option>{goalsInTreeOrder(goals).map((goal) => <option key={goal.id} value={goal.id}>{goalPath(goals, goal.id).map((g) => g.title).join(' › ')}</option>)}
         </select></label>}
-      {canDelete && <button className="goal-button" disabled={busy} onClick={() => { setError(''); setModal({ kind: 'delete' }); }}>消す</button>}
+      {canDelete && <button className="goal-button danger" disabled={busy} onClick={() => { setError(''); setModal({ kind: 'delete' }); }}>消す</button>}
     </div>}
     <section className="goal-section" aria-labelledby="attendees-title"><h2 id="attendees-title">出た人</h2>
       <GoalEditor label="出た人" value={minutes.attendees} max={MINUTES_ATTENDEES_MAX} busy={busy} readOnly={!canEdit} onSave={(attendees) => patch({ attendees })}>
@@ -242,7 +242,7 @@ function MinutesDetail({ userId, teamId, minutesId, canEdit, isAdmin }: { userId
       <p>「{minutes.title}」を消します。メンバー全員から見えなくなります。</p>
       {error && <p className="error-message" role="alert">{error}</p>}
       <div className="goal-actions dialog-actions"><button type="button" className="goal-button" disabled={busy} onClick={() => { setModal(null); setError(''); }}>やめる</button>
-        <button className="goal-button primary" disabled={busy} onClick={() => { void remove(); }}>{busy ? '消しています…' : '消す'}</button></div>
+        <button className="goal-button danger" disabled={busy} onClick={() => { void remove(); }}>{busy ? '消しています…' : '消す'}</button></div>
     </GoalDialog>}
     {modal?.kind === 'goals' && <GoalDialog title="決めたことをゴールにする" busy={busy} onClose={() => { setModal(null); setError(''); }}>
       <form onSubmit={(event) => { void makeGoals(event); }}>

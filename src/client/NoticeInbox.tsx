@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { requestEventKindLabels, requestStatusLabels } from '../shared/claude-requests';
+import { requestEventKindLabels } from '../shared/claude-requests';
+import { RequestStatusBadge } from './StatusBadge';
 import type { PushInbox } from '../shared/push';
 import { pushApi } from './api';
 import { isPageHidden, startPolling } from './polling';
@@ -51,8 +52,8 @@ export function NoticeInbox() {
   if (!events.length) return null;
   return <aside className="notice-inbox" aria-label="見ていない知らせ">
     <div className="notice-actions">
-      <button className="goal-button lime" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-        見ていない知らせ {events.length} 件{more && '以上'} {expanded ? '▴' : '▾'}
+      <button className="goal-button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        見ていない知らせ <span className="turn-tag">{events.length} 件{more && '以上'}</span> {expanded ? '▴' : '▾'}
       </button>
       {expanded && <button className="goal-button" disabled={busy} onClick={() => void mark(events.map((row) => row.seq))}>すべて見た</button>}
     </div>
@@ -62,12 +63,12 @@ export function NoticeInbox() {
       <ul>{events.map((row) => <li key={row.seq}>
         <strong>{requestEventKindLabels[row.kind]} · {row.goal_title}</strong>
         <div>{row.machine_name} · <time dateTime={row.created_at}>{new Date(row.created_at).toLocaleString('ja-JP')}</time></div>
-        <span className={row.request_status === 'waiting' ? 'request-status status-waiting' : ''}>
-          今の状態　{row.request_status ? requestStatusLabels[row.request_status] : '不明'}
+        <span className="notice-status">
+          今の状態　{row.request_status ? <RequestStatusBadge request={{ status: row.request_status, stale_notified_at: null }} /> : '不明'}
         </span>
         {row.summary && <p>{row.summary}</p>}
         <div className="notice-actions">
-          <button className="goal-button primary" disabled={busy} onClick={() => {
+          <button className="goal-button" disabled={busy} onClick={() => {
             setExpanded(false);
             openRequest({ goal_id: row.goal_id, team_id: row.team_id ?? '', request_id: row.request_id, seq: String(row.seq) });
             void mark([row.seq]);

@@ -45,7 +45,9 @@ export function SigningSettings() {
   }
 
   return <section className="notification-settings" aria-busy={busy}>
-    <h2>依頼の署名</h2>
+    <div className="section-heading"><h2>依頼の署名</h2>
+      <button className="goal-button" disabled={busy} onClick={() => setRevision((v) => v + 1)}>更新</button>
+    </div>
     <p>署名を求めると、AI からの依頼も返事も、あなたが Windows のパソコン版か Android 版（Pixel など）で中身を見て署名するまで動きません。</p>
     {phone !== null && <>
       <h3>このスマホ</h3>
@@ -59,7 +61,7 @@ export function SigningSettings() {
             {phone === 'ready' ? 'このスマホの署名の鍵を見る' : 'このスマホで署名できるようにする'}</button>
         </>}
     </>}
-    <label><input type="checkbox" disabled={busy || required === null} checked={required ?? false}
+    <label className="check-row"><input type="checkbox" disabled={busy || required === null} checked={required ?? false}
       onChange={(event) => {
         const checked = event.target.checked;
         void change(async () => setRequired((await signingApi.set(checked)).required));
@@ -71,12 +73,11 @@ export function SigningSettings() {
     {required !== null && (offers.length === 0 ? <p>見本はまだありません。</p> :
       <ul>{offers.map((offer) => <li key={offer.id}>
         <strong>{offer.name}</strong><p>指紋　<code>{offer.fingerprint}</code></p>
-        <button className="goal-button" disabled={busy} aria-label={offer.name + 'の見本を消す'}
+        <button className="goal-button danger" disabled={busy} aria-label={offer.name + 'の見本を消す'}
           onClick={() => void change(async () => {
             await signingApi.remove(offer.id);
             setOffers((rows) => rows.filter((row) => row.id !== offer.id));
           })}>見本を消す</button>
       </li>)}</ul>)}
-    <button className="goal-button" disabled={busy} onClick={() => setRevision((v) => v + 1)}>更新</button>
   </section>;
 }

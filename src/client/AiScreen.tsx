@@ -19,7 +19,7 @@ function ConnectGoalRestore({ onCreated }: { onCreated: (id: string) => void }) 
     <h2 id="connect-restore-title">PCとつなぐ</h2>
     <p className="muted">「PCとつなぐ」ゴールがありません。作ると、そのゴールの画面から、このパソコンに受け取り役を入れられます。</p>
     {error && <p className="error-message" role="alert">{error}</p>}
-    <div className="goal-actions"><button className="goal-button lime" disabled={busy} onClick={() => {
+    <div className="goal-actions"><button className="goal-button primary" disabled={busy} onClick={() => {
       setBusy(true); setError('');
       void connectApi.offer(true).then((result) => {
         if (!mounted.current) return;
@@ -89,7 +89,7 @@ export function AiScreen({ onConnectGoal }: { onConnectGoal?: (id: string) => vo
 
   return <div className="ai-screen" aria-busy={busy}>
     <header className="ai-heading"><div><p className="eyebrow">Claude Code からつなぐ</p><h1>AI の口</h1></div>
-      <button className="goal-button lime" disabled={busy || loading} onClick={() => { setName(''); setError(''); setModal({ kind: 'create' }); }}>＋ 新しい鍵を作る</button>
+      <button className="goal-button primary" disabled={busy || loading} onClick={() => { setName(''); setError(''); setModal({ kind: 'create' }); }}>＋ 新しい鍵を作る</button>
     </header>
     <p className="ai-intro">鍵を作り、出てきた 1 行を Claude Code に打つと、AI がこのアプリのゴールを読み書きできるようになります。鍵はいつでも取り消せます。</p>
     <p className="ai-intro">ChatGPT からつなぐときは、鍵を作らずに ChatGPT の『カスタム MCP サーバーを追加』で住所 {window.location.origin}/mcp を入れ、認証を OAuth にします。ログインして許可すると、この一覧に『ChatGPT』の鍵が出ます。取り消すとつながらなくなります。</p>
@@ -101,7 +101,7 @@ export function AiScreen({ onConnectGoal }: { onConnectGoal?: (id: string) => vo
         <tbody>{keys.map((key) => <tr key={key.id}>
           <th scope="row">{key.name}</th><td data-label="作った日"><time dateTime={key.created_at}>{new Date(key.created_at).toLocaleDateString('ja-JP')}</time></td>
           <td data-label="最後に使った"><time dateTime={key.last_used_at ?? undefined} title={key.last_used_at ? new Date(key.last_used_at).toLocaleString('ja-JP') : undefined}>{lastUsedLabel(key.last_used_at, date)}</time></td>
-          <td><button className="goal-button" disabled={busy} aria-label={`${key.name}を取り消す`} onClick={() => { setError(''); setModal({ kind: 'revoke', key }); }}>取り消す</button></td>
+          <td><button className="goal-button danger" disabled={busy} aria-label={`${key.name}を取り消す`} onClick={() => { setError(''); setModal({ kind: 'revoke', key }); }}>取り消す</button></td>
         </tr>)}</tbody></table>}
     </section>
     <ConnectGoalRestore onCreated={(id) => onConnectGoal?.(id)} />
@@ -119,13 +119,13 @@ export function AiScreen({ onConnectGoal }: { onConnectGoal?: (id: string) => vo
         <div className="section-heading"><h3>Claude Code に打つ 1 行</h3><button className="goal-button" onClick={() => { void copy(command, '1 行'); }}>コピー</button></div>
         <pre tabIndex={0} aria-label="Claude Code に打つ1行"><code>{command}</code></pre>
         <p className="muted">鍵を持つ AI は、あなたのゴールを読み書きできます。鍵は他の人に渡さないでください。</p>
-        <p role="status">{copied}</p><div className="goal-actions dialog-actions"><button className="goal-button primary" onClick={close}>閉じる</button></div>
+        <p role="status">{copied}</p><div className="goal-actions dialog-actions"><button className="goal-button" onClick={close}>閉じる</button></div>
       </div> : <form onSubmit={(event) => { void submit(event); }}>
         {modal.kind === 'create' ? <><label htmlFor="key-name">鍵の名前<input id="key-name" autoFocus required value={name} disabled={busy} onChange={(event) => setName(event.target.value)} placeholder="事務所PC の Claude Code" /></label><p className="field-hint">どの AI の鍵か分かる名前を、1〜64文字で付けてください。</p></>
           : <p>「{modal.key.name}」を取り消します。この鍵でつないだ AI は、ゴールを読み書きできなくなります。</p>}
         {error && <p className="error-message" role="alert">{error}</p>}
         <div className="goal-actions dialog-actions"><button className="goal-button" type="button" disabled={busy} onClick={close}>やめる</button>
-          <button className="goal-button primary" disabled={busy || (modal.kind === 'create' && (!name.trim() || [...name.trim()].length > 64))}>{busy ? '処理しています…' : modal.kind === 'create' ? '作る' : '取り消す'}</button></div>
+          <button className={modal.kind === 'create' ? "goal-button primary" : "goal-button danger"} disabled={busy || (modal.kind === 'create' && (!name.trim() || [...name.trim()].length > 64))}>{busy ? '処理しています…' : modal.kind === 'create' ? '作る' : '取り消す'}</button></div>
       </form>}
     </GoalDialog>}
   </div>;
