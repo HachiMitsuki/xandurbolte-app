@@ -131,7 +131,7 @@ describe('ゴールの状態の札（言葉入り）', () => {
     const css = readFileSync(new URL('../src/client/styles.css', import.meta.url), 'utf8');
     expect(css).toMatch(/\.goal-pill \{[^}]*\bwidth: 5\.8em;/);
     expect(css).not.toMatch(/\.goal-pill-(none|doing|done) \{[^}]*\bwidth:/);
-    expect(css).toMatch(/\.goal-pill-done \+ span \{ color: rgb\(23 42 55 \/ 68%\); \}/);
+    expect(css).toMatch(/\.goal-pill-done \+ span \{ color: var\(--done-title\); \}/);
   });
 });
 

@@ -1,3 +1,4 @@
+import { describeClient, describeGrant } from './auth-diagnostics';
 import { Hono, type Context } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import type { AppEnv, Bindings } from './app';
@@ -414,45 +415,50 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
     const stores = c.get('stores');
     const origin = originOf(c);
     const reply = (status: 200 | 400 | 401, data: unknown, headers: Record<string, string> = {}) => c.json(data, status, { ...jsonHeaders, ...headers });
-    const fail = (error: string, description: string, status: 400 | 401 = 400, headers: Record<string, string> = {}) =>
-      reply(status, { error, error_description: description }, headers);
+    let clientId = '';
+    let grantType: string | null = null;
+    const fail = (reason: string, error: string, description: string, status: 400 | 401 = 400, headers: Record<string, string> = {}) => {
+      console.warn({ oauth_token: 'rejected', error, reason, client: describeClient(clientId), grant_type: describeGrant(grantType) });
+      return reply(status, { error, error_description: description }, headers);
+    };
     if (c.req.header('Content-Type')?.split(';')[0]?.trim().toLowerCase() !== 'application/x-www-form-urlencoded') {
-      return fail('invalid_request', 'Content-Type は application/x-www-form-urlencoded にしてください。');
+      return fail('content_type', 'invalid_request', 'Content-Type は application/x-www-form-urlencoded にしてください。');
     }
     const form = new URLSearchParams(await c.req.text().catch(() => ''));
 
+    clientId = form.get('client_id') ?? '';
+    grantType = form.get('grant_type');
     // クライアント認証
     const basic = /^Basic ([A-Za-z0-9+/=_-]+)$/i.exec(c.req.header('Authorization') ?? '')?.[1];
-    const invalidClient = () => fail('invalid_client', 'クライアントを確かめられませんでした。', 401, basic ? { 'WWW-Authenticate': 'Basic realm="oauth"' } : {});
-    if (form.has('client_assertion') || form.has('client_assertion_type')) return invalidClient();
-    let clientId = form.get('client_id') ?? '';
+    const invalidClient = (reason: string) => fail(reason, 'invalid_client', 'クライアントを確かめられませんでした。', 401, basic ? { 'WWW-Authenticate': 'Basic realm="oauth"' } : {});
+    if (form.has('client_assertion') || form.has('client_assertion_type')) return invalidClient('client_assertion');
     let clientSecret: string | undefined = form.get('client_secret') ?? undefined;
     if (basic) {
       try {
         const decoded = new TextDecoder().decode(Uint8Array.from(atob(basic.replace(/-/g, '+').replace(/_/g, '/')), (ch) => ch.charCodeAt(0)));
         const index = decoded.indexOf(':');
-        if (index < 0) return invalidClient();
+        if (index < 0) return invalidClient('basic_malformed');
         const id = decodeURIComponent(decoded.slice(0, index).replace(/\+/g, '%20'));
-        if (clientId && clientId !== id) return invalidClient();
+        if (clientId && clientId !== id) return invalidClient('client_id_mismatch');
         clientId = id;
         clientSecret = decodeURIComponent(decoded.slice(index + 1).replace(/\+/g, '%20'));
-      } catch { return invalidClient(); }
+      } catch { return invalidClient('basic_malformed'); }
     }
     if (clientSecret === '') clientSecret = undefined;
-    if (!clientId) return invalidClient();
+    if (!clientId) return invalidClient('client_missing');
     if (clientId.startsWith('https://')) {
-      if (clientSecret !== undefined || !allowedCimdClients(c.env).includes(clientId)) return invalidClient();
+      if (clientSecret !== undefined) return invalidClient('cimd_secret_present');
+      if (!allowedCimdClients(c.env).includes(clientId)) return invalidClient('cimd_not_allowed');
     } else {
       const client = await stores.oauth.findClient(clientId);
-      if (!client) return invalidClient();
+      if (!client) return invalidClient('client_not_registered');
       if (client.token_endpoint_auth_method === 'none') {
-        if (clientSecret !== undefined) return invalidClient();
+        if (clientSecret !== undefined) return invalidClient('secret_unexpected');
       } else if (clientSecret === undefined || !client.secret_hash || await hashApiKey(clientSecret) !== client.secret_hash) {
-        return invalidClient();
+        return invalidClient('secret_mismatch');
       }
     }
 
-    const grantType = form.get('grant_type');
     const resource = form.get('resource') || undefined;
     const issue = async () => {
       const issued = now();
@@ -474,55 +480,58 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
       const code = form.get('code');
       const redirectUri = form.get('redirect_uri');
       const verifier = form.get('code_verifier');
-      if (!code || !redirectUri || !verifier) return fail('invalid_request', 'code・redirect_uri・code_verifier が必要です。');
-      if (!/^[A-Za-z0-9\-._~]{43,128}$/.test(verifier)) return fail('invalid_request', 'code_verifier の形が正しくありません。');
-      const invalidGrant = () => fail('invalid_grant', '認可コードが正しくないか、期限切れです。');
-      if (!/^[A-Za-z0-9_-]{43}$/.test(code)) return invalidGrant();
+      if (!code || !redirectUri || !verifier) return fail('params_missing', 'invalid_request', 'code・redirect_uri・code_verifier が必要です。');
+      if (!/^[A-Za-z0-9\-._~]{43,128}$/.test(verifier)) return fail('verifier_malformed', 'invalid_request', 'code_verifier の形が正しくありません。');
+      const invalidGrant = (reason: string) => fail(reason, 'invalid_grant', '認可コードが正しくないか、期限切れです。');
+      if (!/^[A-Za-z0-9_-]{43}$/.test(code)) return invalidGrant('code_malformed');
       const codeHash = await hashApiKey(code);
       const record = await stores.oauth.findCode(codeHash);
-      if (!record || record.client_id !== clientId || record.redirect_uri !== redirectUri) return invalidGrant();
+      if (!record) return invalidGrant('code_not_found');
+      if (record.client_id !== clientId) return invalidGrant('code_client_mismatch');
+      if (record.redirect_uri !== redirectUri) return invalidGrant('code_redirect_mismatch');
       const challenge = base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
-      if (challenge !== record.code_challenge) return invalidGrant();
+      if (challenge !== record.code_challenge) return invalidGrant('pkce_mismatch');
       // コードだけを入手した人が許可を止められないよう、再使用の判定は PKCE の確認後に行う。
       const timestamp = now().toISOString();
-      const rejectReuse = async () => {
+      const rejectReuse = async (reason: string) => {
         await stores.oauth.revokeReusedCode(codeHash, timestamp);
-        return invalidGrant();
+        return invalidGrant(reason);
       };
-      if (record.used_at !== null) return rejectReuse();
-      if (!(record.expires_at > timestamp) || (resource !== undefined && !resourceAllowed(resource, origin))) return invalidGrant();
+      if (record.used_at !== null) return rejectReuse('code_reused');
+      if (!(record.expires_at > timestamp)) return invalidGrant('code_expired');
+      if (resource !== undefined && !resourceAllowed(resource, origin)) return invalidGrant('resource_mismatch');
       const tokenId = crypto.randomUUID();
-      if (!await stores.oauth.consumeCode(codeHash, timestamp, tokenId)) return rejectReuse();
+      if (!await stores.oauth.consumeCode(codeHash, timestamp, tokenId)) return rejectReuse('consume_failed');
       const { access, refresh, record: hashes } = await issue();
       const keyId = crypto.randomUUID();
       const granted = await stores.oauth.createGrant({
         id: keyId, user_id: record.user_id, name: tidyClientName(record.client_name), key_hash: await hashApiKey(`unused_${randomToken(32)}`),
         created_at: timestamp, last_used_at: null, revoked_at: null,
       }, { id: tokenId, api_key_id: keyId, client_id: clientId, ...hashes, created_at: timestamp, revoked_at: null } satisfies OAuthTokenRecord, codeHash);
-      if (!granted) return invalidGrant();
+      if (!granted) return invalidGrant('grant_failed');
       return reply(200, tokenBody(access, refresh));
     }
 
     if (grantType === 'refresh_token') {
       const refreshToken = form.get('refresh_token') ?? '';
-      const invalidGrant = () => fail('invalid_grant', 'リフレッシュトークンが正しくないか、期限切れです。');
-      if (!/^xbr_[A-Za-z0-9_-]{43}$/.test(refreshToken)) return invalidGrant();
-      if (resource !== undefined && !resourceAllowed(resource, origin)) return invalidGrant();
+      const invalidGrant = (reason: string) => fail(reason, 'invalid_grant', 'リフレッシュトークンが正しくないか、期限切れです。');
+      if (!/^xbr_[A-Za-z0-9_-]{43}$/.test(refreshToken)) return invalidGrant('refresh_malformed');
+      if (resource !== undefined && !resourceAllowed(resource, origin)) return invalidGrant('resource_mismatch');
       const oldHash = await hashApiKey(refreshToken);
       const timestamp = now().toISOString();
-      const rejectReuse = async () => {
+      const rejectReuse = async (reason: string) => {
         await stores.oauth.revokeReusedRefresh(oldHash, timestamp, clientId);
-        return invalidGrant();
+        return invalidGrant(reason);
       };
       const token = await stores.oauth.findByRefreshHash(oldHash, timestamp);
-      if (!token) return rejectReuse();
-      if (token.client_id !== clientId) return invalidGrant();
+      if (!token) return rejectReuse('refresh_not_found_or_reused');
+      if (token.client_id !== clientId) return invalidGrant('refresh_client_mismatch');
       const { access, refresh, record } = await issue();
-      if (!await stores.oauth.rotate(token.id, oldHash, record, timestamp)) return rejectReuse();
+      if (!await stores.oauth.rotate(token.id, oldHash, record, timestamp)) return rejectReuse('rotate_failed');
       return reply(200, tokenBody(access, refresh));
     }
 
-    return fail('unsupported_grant_type', 'authorization_code と refresh_token だけに対応しています。');
+    return fail('grant_type_unsupported', 'unsupported_grant_type', 'authorization_code と refresh_token だけに対応しています。');
   });
 
   return app;

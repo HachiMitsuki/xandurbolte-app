@@ -1,3 +1,4 @@
+import { describeCredential, originHost, safeUserAgent } from './auth-diagnostics';
 import { backgroundPush, type PushRuntime } from './push-routes';
 import { Hono } from 'hono';
 import type { AppEnv } from './app';
@@ -22,34 +23,43 @@ export function createMcpRoutes(now: () => Date, injectedStores?: Stores, option
     c.header('Content-Type', 'application/json');
     c.header('Cache-Control', 'no-store');
     c.header('X-Content-Type-Options', 'nosniff');
+    const authorization = c.req.header('Authorization');
+    const origin = c.req.header('Origin');
+    const warn = (status: 405 | 403 | 401, reason: string) => console.warn({
+      mcp_auth: 'rejected', status, reason, credential: describeCredential(authorization),
+      origin_host: originHost(origin), ua: safeUserAgent(c.req.header('User-Agent')),
+    });
     if (c.req.method !== 'POST') {
       c.header('Allow', 'POST');
+      warn(405, 'method_not_allowed');
       return c.json({ error: 'POST を使用してください。' }, 405);
     }
     const selfOrigin = new URL(c.req.url).origin;
-    const origin = c.req.header('Origin');
-    if (origin !== undefined && origin !== selfOrigin && !trustedAiOrigins.includes(origin)) return c.json({ error: 'この送信元からの操作は許可されていません。' }, 403);
-    const authorization = c.req.header('Authorization');
+    if (origin !== undefined && origin !== selfOrigin && !trustedAiOrigins.includes(origin)) {
+      warn(403, 'origin_not_allowed');
+      return c.json({ error: 'この送信元からの操作は許可されていません。' }, 403);
+    }
     // 既存の鍵（xbk_）の失敗は今までどおり素の `Bearer`。鍵を付けていない呼び出しと、OAuth のトークン（xbo_）の失敗には、
     // OAuth の入口（resource_metadata）を添える。ChatGPT はこれを見てログイン画面を出す。
     const oauthChallenge = authorization === undefined || /^Bearer xbo_/i.test(authorization);
-    const unauthorized = () => {
+    const unauthorized = (reason: string) => {
       c.header('WWW-Authenticate', oauthChallenge
         ? `Bearer resource_metadata="${selfOrigin}/.well-known/oauth-protected-resource"${authorization !== undefined ? ', error="invalid_token"' : ''}`
         : 'Bearer');
+      warn(401, reason);
       return c.json({ error: '有効な鍵を指定してください。' }, 401);
     };
     const secret = /^Bearer ((?:xbk|xbo)_[A-Za-z0-9_-]{43})$/i.exec(authorization ?? '')?.[1];
-    if (!secret) return unauthorized();
+    if (!secret) return unauthorized(authorization === undefined ? 'no_authorization' : 'malformed_authorization');
     const stores = injectedStores ?? createD1Stores(c.env.DB);
     c.set('stores', stores);
     const timestamp = now().toISOString();
     const hash = await hashApiKey(secret);
     const viaOAuth = /^xbo_/i.test(secret);
     const key = viaOAuth ? await stores.oauth.findByAccessHash(hash, timestamp) : await stores.apiKeys.findActiveByHash(hash);
-    if (!key) return unauthorized();
+    if (!key) return unauthorized(viaOAuth ? 'oauth_token_not_valid' : 'unknown_key');
     const user = await stores.users.findById(key.user_id);
-    if (!user) return unauthorized();
+    if (!user) return unauthorized('user_missing');
     await stores.apiKeys.touch(key.id, timestamp);
     const error = (id: string | number | null, code: number, message: string) => c.json({ jsonrpc: '2.0', id, error: { code, message } });
     let data: unknown;
