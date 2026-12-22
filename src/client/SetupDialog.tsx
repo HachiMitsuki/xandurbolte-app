@@ -4,6 +4,7 @@ import type { CreatedApiKey } from '../shared/keys';
 import { ApiError, keyApi } from './api';
 import { GoalDialog } from './GoalDialog';
 import { mcpAddCommand } from './ai-view';
+import { guideHash } from './nav-view';
 
 const message = (cause: unknown) => cause instanceof ApiError ? cause.message : '処理に失敗しました。もう一度お試しください。';
 
@@ -48,6 +49,7 @@ export function SetupDialog({ onConnected, onLater, onClose, connectGoalId = nul
     {!created && connectGoalId && onOpenConnect && !keyOnly ? <div className="setup-flow">
       <p><strong>はじめは「PCとつなぐ」ゴールから。</strong>ゴールの木のいちばん上にあります。開いて「指示文をコピー」を押し、自分の Claude Code に貼るだけで、このパソコンで依頼を受け取る準備と AI の口（AI からゴールを読み書きする設定）が一緒に終わります。PowerShell を自分で開く必要はありません。</p>
       <p className="muted">パソコン版（Windows）を使っているなら、同じゴールの「{desktopButtonLabel}」でも入れられます。Codex を使う人は、こちらだけです（{codexPasteStopped}）。{codexMacNote}</p>
+      <p className="muted">順を追った手順は、<a href={guideHash} target="_blank" rel="noopener noreferrer">はじめての方への使い方の案内</a>にあります。</p>
       <div className="goal-actions dialog-actions">
         <button className="goal-button" type="button" onClick={onLater}>あとで</button>
         <button className="goal-button" type="button" onClick={() => setKeyOnly(true)}>AI の口だけつなぐ</button>
@@ -57,17 +59,17 @@ export function SetupDialog({ onConnected, onLater, onClose, connectGoalId = nul
       <ol className="setup-steps" aria-label="つなぐまでの手順">
         <li className="is-done">① 鍵を作る</li><li className="is-next">② Claude Code に 1 行を打つ</li><li>③ つながったか確かめる</li><li>④ パソコンを足す（任意）</li>
       </ol>
-      <div className="section-heading"><h3>② Claude Code に打つ 1 行</h3><button className="goal-button lime" type="button" onClick={() => { void copy(); }}>コピー</button></div>
+      <div className="section-heading"><h3>② Claude Code に打つ 1 行</h3><button className="goal-button primary" type="button" onClick={() => { void copy(); }}>コピー</button></div>
       <pre tabIndex={0} aria-label="Claude Code に打つ1行"><code>{command}</code></pre>
       <p><strong>この画面を閉じると、鍵入りの 1 行は二度と表示されません。</strong>鍵を持つ AI は、あなたのゴールを読み書きできます。他の人に渡さないでください。</p>
       <p role="status">{copied}</p>
       <h3>③ つながったかの確かめ方</h3>
-      <p>ターミナルで <code>claude mcp list</code> を打ち、xandurbolte が出れば完了です。Claude Code の会話では <code>/mcp</code> でも見られます。そのあと「Xandurbolte の今日のToDoを見せて」と話しかけてみてください。</p>
+      <p>ターミナルで <code>claude mcp list</code> を打ち、xandurbolte（Yuirelay の AI の口の名前）が出れば完了です。Claude Code の会話では <code>/mcp</code> でも見られます。そのあと「Yuirelay の今日のToDoを見せて」と話しかけてみてください。</p>
       <h3>④ パソコンを足す（任意）</h3>
       <p className="muted">ゴールの画面から「Claude に頼む」を使うときだけ要ります。AI の口の画面の「パソコン」から足せます。</p>
       <div className="goal-actions dialog-actions">
         <a className="goal-button" href="#/ai" onClick={onClose}>パソコンを足す（AI の口へ）</a>
-        <button className="goal-button primary" type="button" onClick={onClose}>完了</button>
+        <button className="goal-button" type="button" onClick={onClose}>完了</button>
       </div>
     </div> : <form className="setup-flow" onSubmit={(event) => { void submit(event); }}>
       <p>AI（Claude Code）からゴールや今日のToDo を読み書きするには、あなたの Claude とつなぐ必要があります。鍵を作り、出てきた 1 行を Claude Code に打つだけです。</p>

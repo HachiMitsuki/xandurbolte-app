@@ -8,6 +8,7 @@ import { createD1PushStore } from './push-d1';
 import { createD1LineNotificationStore } from './line-notifications';
 import { createD1TeamMessageStore, createD1TeamStores } from './teams-d1';
 import { createD1TeamMinutesStore } from './team-minutes-d1';
+import { createD1OAuthStore } from './oauth-d1';
 import { signupLimitCondition, signupLimitValues } from './signup-limits';
 
 export function createD1Stores(db: D1Database): Stores {
@@ -20,6 +21,7 @@ export function createD1Stores(db: D1Database): Stores {
     ...createD1TeamStores(db),
     teamMessages: createD1TeamMessageStore(db),
     teamMinutes: createD1TeamMinutesStore(db),
+    oauth: createD1OAuthStore(db),
     apiKeys: {
       async listActive(userId) {
         return (await db.prepare('SELECT id, name, created_at, last_used_at FROM api_keys WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC, id')
@@ -34,8 +36,14 @@ export function createD1Stores(db: D1Database): Stores {
         await db.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ? AND revoked_at IS NULL').bind(now, id).run();
       },
       async revoke(userId, id, now) {
-        return (await db.prepare('UPDATE api_keys SET revoked_at = ? WHERE user_id = ? AND id = ? AND revoked_at IS NULL')
-          .bind(now, userId, id).run()).meta.changes === 1;
+        const results = await db.batch([
+          db.prepare('UPDATE api_keys SET revoked_at = ? WHERE user_id = ? AND id = ? AND revoked_at IS NULL')
+            .bind(now, userId, id),
+          db.prepare(`UPDATE machines SET revoked_at = ?
+            WHERE user_id = ? AND created_by_key_id = ? AND revoked_at IS NULL AND changes() = 1`)
+            .bind(now, userId, id),
+        ]);
+        return results[0]!.meta.changes === 1;
       },
     },
     users: {

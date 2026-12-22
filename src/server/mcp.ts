@@ -1,3 +1,5 @@
+import { describeCredential, originHost, safeUserAgent } from './auth-diagnostics';
+import { backgroundPush, type PushRuntime } from './push-routes';
 import { Hono } from 'hono';
 import type { AppEnv } from './app';
 import type { Stores } from './stores/types';
@@ -11,7 +13,9 @@ import { freeGoalLimit, isSignupOpen, isTrusted } from './access';
 import { GROK_BOT_POLL_MS, GROK_DEFAULT_DAILY_LIMIT, GROK_DEFAULT_MODEL, GROK_WAIT_MS } from './grok';
 
 const protocols = ['2025-06-18', '2025-03-26', '2024-11-05'];
-export function createMcpRoutes(now: () => Date, injectedStores?: Stores, options: { fetch: typeof fetch; grokWaitMs: number; grokPollMs?: number } = {
+/** ブラウザの ChatGPT から直接来る送信元。 */
+const trustedAiOrigins = ['https://chatgpt.com', 'https://chat.openai.com'];
+export function createMcpRoutes(now: () => Date, injectedStores?: Stores, options: PushRuntime & { fetch: typeof fetch; grokWaitMs: number; grokPollMs?: number } = {
   fetch: (...args) => globalThis.fetch(...args), grokWaitMs: GROK_WAIT_MS,
 }) {
   const app = new Hono<AppEnv>();
@@ -19,21 +23,43 @@ export function createMcpRoutes(now: () => Date, injectedStores?: Stores, option
     c.header('Content-Type', 'application/json');
     c.header('Cache-Control', 'no-store');
     c.header('X-Content-Type-Options', 'nosniff');
+    const authorization = c.req.header('Authorization');
+    const origin = c.req.header('Origin');
+    const warn = (status: 405 | 403 | 401, reason: string) => console.warn({
+      mcp_auth: 'rejected', status, reason, credential: describeCredential(authorization),
+      origin_host: originHost(origin), ua: safeUserAgent(c.req.header('User-Agent')),
+    });
     if (c.req.method !== 'POST') {
       c.header('Allow', 'POST');
+      warn(405, 'method_not_allowed');
       return c.json({ error: 'POST を使用してください。' }, 405);
     }
-    const origin = c.req.header('Origin');
-    if (origin !== undefined && origin !== new URL(c.req.url).origin) return c.json({ error: 'この送信元からの操作は許可されていません。' }, 403);
-    const unauthorized = () => { c.header('WWW-Authenticate', 'Bearer'); return c.json({ error: '有効な鍵を指定してください。' }, 401); };
-    const secret = /^Bearer (xbk_[A-Za-z0-9_-]{43})$/i.exec(c.req.header('Authorization') ?? '')?.[1];
-    if (!secret) return unauthorized();
+    const selfOrigin = new URL(c.req.url).origin;
+    if (origin !== undefined && origin !== selfOrigin && !trustedAiOrigins.includes(origin)) {
+      warn(403, 'origin_not_allowed');
+      return c.json({ error: 'この送信元からの操作は許可されていません。' }, 403);
+    }
+    // 既存の鍵（xbk_）の失敗は今までどおり素の `Bearer`。鍵を付けていない呼び出しと、OAuth のトークン（xbo_）の失敗には、
+    // OAuth の入口（resource_metadata）を添える。ChatGPT はこれを見てログイン画面を出す。
+    const oauthChallenge = authorization === undefined || /^Bearer xbo_/i.test(authorization);
+    const unauthorized = (reason: string) => {
+      c.header('WWW-Authenticate', oauthChallenge
+        ? `Bearer resource_metadata="${selfOrigin}/.well-known/oauth-protected-resource"${authorization !== undefined ? ', error="invalid_token"' : ''}`
+        : 'Bearer');
+      warn(401, reason);
+      return c.json({ error: '有効な鍵を指定してください。' }, 401);
+    };
+    const secret = /^Bearer ((?:xbk|xbo)_[A-Za-z0-9_-]{43})$/i.exec(authorization ?? '')?.[1];
+    if (!secret) return unauthorized(authorization === undefined ? 'no_authorization' : 'malformed_authorization');
     const stores = injectedStores ?? createD1Stores(c.env.DB);
-    const key = await stores.apiKeys.findActiveByHash(await hashApiKey(secret));
-    if (!key) return unauthorized();
-    const user = await stores.users.findById(key.user_id);
-    if (!user) return unauthorized();
+    c.set('stores', stores);
     const timestamp = now().toISOString();
+    const hash = await hashApiKey(secret);
+    const viaOAuth = /^xbo_/i.test(secret);
+    const key = viaOAuth ? await stores.oauth.findByAccessHash(hash, timestamp) : await stores.apiKeys.findActiveByHash(hash);
+    if (!key) return unauthorized(viaOAuth ? 'oauth_token_not_valid' : 'unknown_key');
+    const user = await stores.users.findById(key.user_id);
+    if (!user) return unauthorized('user_missing');
     await stores.apiKeys.touch(key.id, timestamp);
     const error = (id: string | number | null, code: number, message: string) => c.json({ jsonrpc: '2.0', id, error: { code, message } });
     let data: unknown;
@@ -53,10 +79,15 @@ export function createMcpRoutes(now: () => Date, injectedStores?: Stores, option
       if (!isObject(data.params)) return failure(-32602, '初期化の引数を指定してください。');
       const requested = data.params.protocolVersion;
       return success({ protocolVersion: typeof requested === 'string' && protocols.includes(requested) ? requested : protocols[0],
-        capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'xandurbolte', version: '1.0.0' } });
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: 'xandurbolte', title: 'Yuirelay', version: '1.0.0' },
+        instructions: 'Yuirelay（ユイリレー。前の名前は Xandurbolte・サンダーボルト）のゴール・今日のToDo・コメント・Claude への依頼を読み書きする道具です。「Yuirelay」「サンダーボルト」と言われたら、この道具を使ってください。' });
     }
+    // 版の確かめは、話し合い（initialize）のあとの呼び出しだけに当てる。initialize に新しい版の名前が付いて来ても、上で受ける版を返して話を進める。
+    const protocolVersion = c.req.header('MCP-Protocol-Version');
+    if (protocolVersion !== undefined && !protocols.includes(protocolVersion)) return c.json({ error: 'この MCP のバージョンには対応していません。' }, 400);
     if (data.method === 'ping') return success({});
-    if (data.method === 'tools/list') return success({ tools: mcpTools });
+    if (data.method === 'tools/list') return success({ tools: viaOAuth ? mcpTools.filter((tool) => tool.name !== 'register_machine') : mcpTools });
     if (data.method !== 'tools/call') return failure(-32601, 'このmethodはありません。');
     try {
       const { name, args } = readToolCall(data.params);
@@ -73,13 +104,18 @@ export function createMcpRoutes(now: () => Date, injectedStores?: Stores, option
         waitUntil = (p) => ctx.waitUntil(p);
       } catch { /* app.request のテストには executionCtx が無い。 */ }
       const trusted = isTrusted(c.env, user.email);
-      const result = await callTool(stores, user, key.name, timestamp, name, args, { goalLimit: isSignupOpen(c.env) && !trusted ? freeGoalLimit(c.env) : 0, grok: {
-        apiAllowed: trusted,
-        apiKey: c.env?.XAI_API_KEY, model: /^[a-z0-9][a-z0-9.\-]{0,63}$/.test(model) ? model : GROK_DEFAULT_MODEL,
-        botUrl: botUrl?.startsWith('https://') ? botUrl : undefined, botKey: botKey || undefined,
-        botOwnerUserId: botOwnerUserId || undefined,
-        dailyLimit, fetch: options.fetch, waitMs: options.grokWaitMs, pollMs: options.grokPollMs ?? GROK_BOT_POLL_MS, waitUntil,
-      } });
+      const result = await callTool(stores, user, key.name, timestamp, name, args, {
+        keyId: key.id, viaOAuth,
+        onSigning: () => backgroundPush(c, timestamp, options, true),
+        goalLimit: isSignupOpen(c.env) && !trusted ? freeGoalLimit(c.env) : 0,
+        grok: {
+          apiAllowed: trusted,
+          apiKey: c.env?.XAI_API_KEY, model: /^[a-z0-9][a-z0-9.\-]{0,63}$/.test(model) ? model : GROK_DEFAULT_MODEL,
+          botUrl: botUrl?.startsWith('https://') ? botUrl : undefined, botKey: botKey || undefined,
+          botOwnerUserId: botOwnerUserId || undefined,
+          dailyLimit, fetch: options.fetch, waitMs: options.grokWaitMs, pollMs: options.grokPollMs ?? GROK_BOT_POLL_MS, waitUntil,
+        },
+      });
       return success({ content: [{ type: 'text', text: JSON.stringify(result) }] });
     } catch (cause) {
       if (cause instanceof InvalidToolArguments) return failure(-32602, cause.message);

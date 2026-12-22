@@ -6,7 +6,7 @@ import { logUnexpectedError } from './database-errors';
 import { newMachineSecret } from './claude-service';
 
 export const DEFAULT_CONNECT_CODE_MINUTES = 30;
-export const invalidConnectCode = { error: 'このつなぐ鍵は使えません。サンダーボルトの画面で、指示文をもう一度コピーしてください。' };
+export const invalidConnectCode = { error: 'このつなぐ鍵は使えません。Yuirelay の画面で、指示文をもう一度コピーしてください。' };
 const duplicateName = { error: '同じ名前のパソコンがあります。別の名前にしてください。' };
 const badBody = { error: 'つなぐ鍵と、前後の空白を除いて1〜64文字のパソコンの名前を指定してください。' };
 

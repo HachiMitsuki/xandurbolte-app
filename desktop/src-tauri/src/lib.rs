@@ -1,7 +1,19 @@
 #[cfg(desktop)]
 mod connect;
+#[cfg(windows)]
+mod icon_refresh;
 #[cfg(desktop)]
 mod server;
+#[cfg(desktop)]
+mod sign;
+#[cfg(mobile)]
+mod sign {
+    // スマホ版には Windows の部品も合言葉も持ち込まない。
+    #[tauri::command]
+    pub fn sign_confirm() -> Result<(), String> {
+        Err("この端末では署名できません".into())
+    }
+}
 #[cfg(desktop)]
 mod updates;
 #[cfg(windows)]
@@ -25,13 +37,13 @@ use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
 #[cfg(desktop)]
-pub(crate) const APP_NAME: &str = "Xandurbolte";
+pub(crate) const APP_NAME: &str = "Yuirelay";
 pub(crate) const MAIN_WINDOW: &str = "main";
 // スマホ版は今回の対象外（作らない・確かめない）。組み立てが壊れないよう、新しい本番の住所を固定で残すだけ。
 #[cfg(mobile)]
-const MOBILE_APP_URL: &str = "https://xandurbolte-app.pages.dev/";
+const MOBILE_APP_URL: &str = "https://yuirelay.pages.dev/";
 #[cfg(mobile)]
-const MOBILE_APP_HOST: &str = "xandurbolte-app.pages.dev";
+const MOBILE_APP_HOST: &str = "yuirelay.pages.dev";
 
 #[cfg(desktop)]
 pub(crate) fn window_state_flags() -> StateFlags {
@@ -54,7 +66,7 @@ fn show_main_window(app: &AppHandle) -> tauri::Result<()> {
 #[cfg(desktop)]
 pub(crate) fn show_or_log(app: &AppHandle) {
     if show_main_window(app).is_err() {
-        eprintln!("Xandurbolte の窓を表示できませんでした。");
+        eprintln!("Yuirelay の窓を表示できませんでした。");
     }
 }
 
@@ -133,6 +145,8 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "開く", true, None::<&str>)?;
     let update = MenuItem::with_id(app, "update", "更新を確かめる", true, None::<&str>)?;
     let change = MenuItem::with_id(app, "change", "つなぐ先を変える", true, None::<&str>)?;
+    #[cfg(windows)]
+    let signer = MenuItem::with_id(app, "signer", "依頼の署名", true, None::<&str>)?;
     let autostart = CheckMenuItem::with_id(
         app,
         "autostart",
@@ -143,10 +157,22 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
     )?;
     sync_autostart_menu(app, &autostart);
     let quit = MenuItem::with_id(app, "quit", "終了", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&version, &open, &update, &change, &autostart, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &version,
+            &open,
+            &update,
+            &change,
+            #[cfg(windows)]
+            &signer,
+            &autostart,
+            &quit,
+        ],
+    )?;
     let icon = app
         .default_window_icon()
-        .expect("先に npm run icon でアプリのアイコンを生成してください。")
+        .expect("アプリのアイコン（src-tauri/icons/）が見つかりません。リポジトリの物を戻してください。")
         .clone();
     let autostart_for_click = autostart.clone();
 
@@ -159,6 +185,13 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
             "open" => show_or_log(app),
             "update" => updates::check_manually(app.clone()),
             "change" => server::open_setup_page(app),
+            #[cfg(windows)]
+            "signer" => {
+                if server::navigate_main(app, &server::local_page("signer.html")).is_err() {
+                    eprintln!("依頼の署名の画面を開けませんでした。");
+                }
+                show_or_log(app);
+            }
             "autostart" => toggle_autostart(app, &autostart),
             "quit" => {
                 if app.save_window_state(window_state_flags()).is_err() {
@@ -193,6 +226,8 @@ pub fn run() {
     let autostart_launch = std::env::args_os().any(|arg| arg == "--autostart");
 
     let builder = tauri::Builder::default();
+    #[cfg(mobile)]
+    let builder = builder.invoke_handler(tauri::generate_handler![sign::sign_confirm]);
     #[cfg(desktop)]
     let builder = builder
         // 二重起動の判定をほかのプラグインより先に登録する。
@@ -220,7 +255,13 @@ pub fn run() {
             connect::connect_run,
             connect::connect_install_claude,
             connect::connect_login,
-            connect::connect_clear
+            connect::connect_clear,
+            sign::signer_status,
+            sign::signer_create,
+            sign::signer_offer,
+            sign::sign_leave,
+            sign::sign_pending,
+            sign::sign_confirm
         ]);
 
     builder
@@ -235,6 +276,8 @@ pub fn run() {
             if initialize_autostart(app.handle()).is_err() {
                 eprintln!("自動起動の初期設定に失敗しました。トレイから設定してください。");
             }
+            #[cfg(windows)]
+            icon_refresh::refresh_after_update(app.handle());
 
             let navigation_app = app.handle().clone();
             #[cfg(desktop)]
@@ -245,6 +288,7 @@ pub fn run() {
                 let saved = server::load(app.handle());
                 app.manage(server::ServerState::new(saved.clone()));
                 app.manage(connect::ConnectState::new());
+                app.manage(sign::SignState::default());
                 match saved {
                     Some(server) => WebviewUrl::External(server),
                     None => WebviewUrl::App("index.html".into()),
@@ -288,6 +332,32 @@ pub fn run() {
                 }
             });
             let window = window.on_navigation(move |url| {
+                #[cfg(desktop)]
+                if url.path() == sign::SIGN_PATH {
+                    if cfg!(windows)
+                        && navigation_app
+                            .state::<server::ServerState>()
+                            .get()
+                            .is_some_and(|saved| {
+                                navigation_app.state::<sign::SignState>().accept(
+                                    url,
+                                    saved,
+                                    &navigation_app.state::<connect::ConnectState>(),
+                                )
+                            })
+                    {
+                        let app = navigation_app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if server::navigate_main(&app, &server::local_page("sign.html"))
+                                .is_err()
+                            {
+                                app.state::<sign::SignState>().clear();
+                                eprintln!("署名の画面を開けませんでした。");
+                            }
+                        });
+                    }
+                    return false;
+                }
                 // 「このパソコンで受け取る」の移動: 合言葉が合ったときだけ受け入れ、窓はアプリの中の画面へ移す。
                 // 形が合わない・合言葉が違うときは止めるだけ（ブラウザにも渡さない・何も記録しない）。
                 #[cfg(desktop)]
@@ -306,7 +376,12 @@ pub fn run() {
                                 // この中で直接移すと固まる恐れがあるので、あとから移す。
                                 let app = navigation_app.clone();
                                 tauri::async_runtime::spawn(async move {
-                                    if server::navigate_main(&app, &server::local_page("connect.html")).is_err() {
+                                    if server::navigate_main(
+                                        &app,
+                                        &server::local_page("connect.html"),
+                                    )
+                                    .is_err()
+                                    {
                                         eprintln!("つなぐ画面を開けませんでした。");
                                     }
                                 });
@@ -328,6 +403,10 @@ pub fn run() {
                     && url.host_str() == Some(MOBILE_APP_HOST)
                     && url.port_or_known_default() == Some(443);
                 if allowed {
+                    #[cfg(desktop)]
+                    if url != &server::local_page("sign.html") {
+                        navigation_app.state::<sign::SignState>().clear();
+                    }
                     true
                 } else {
                     open_external(&navigation_app, url);
@@ -342,7 +421,9 @@ pub fn run() {
                 let window = window
                     .on_new_window(move |url, _features| {
                         // 同じサイトへのリンクも含め、別窓の要求は既定のブラウザへ渡す。
-                        open_external(&new_window_app, &url);
+                        if url.path() != sign::SIGN_PATH {
+                            open_external(&new_window_app, &url);
+                        }
                         NewWindowResponse::Deny
                     })
                     .build()?;
@@ -375,5 +456,5 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("Xandurbolte を起動できませんでした。");
+        .expect("Yuirelay を起動できませんでした。");
 }

@@ -11,7 +11,7 @@ import { logUnexpectedError } from './database-errors';
 
 /** つながったパソコンあての、テストの依頼（Haiku・effort low）。作った依頼の ID を鍵の行に書く。 */
 export async function createConnectTest(stores: Stores, user: { id: string; email: string }, goalId: string, machineId: string, codeId: string, timestamp: string) {
-  const request = await createClaudeRequest(stores, user, goalId, machineId, connectTestText, 'haiku', connectTestRequestedBy, timestamp, 'サンダーボルト', null, 'low');
+  const request = await createClaudeRequest(stores, user, goalId, machineId, connectTestText, 'haiku', { name: connectTestRequestedBy, via: 'auto' }, timestamp, 'Yuirelay', null, 'low');
   await stores.machineConnectCodes.setTestRequest(codeId, request.id);
   return request;
 }

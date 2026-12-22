@@ -153,8 +153,15 @@ fn handle(p: *mut c_void) -> Result<Internet> {
         Ok(Internet(p))
     }
 }
-#[cfg(windows)]
 pub fn post(origin: &Origin, path: &str, key: &str, body: &serde_json::Value) -> Result<(u32, Vec<u8>)> {
+    request(origin, path, key, Some(body))
+}
+pub fn get(origin: &Origin, path: &str, key: &str) -> Result<serde_json::Value> {
+    let (200, bytes) = request(origin, path, key, None)? else { return Err(()) };
+    serde_json::from_slice(&bytes).map_err(|_| ())
+}
+#[cfg(windows)]
+fn request(origin: &Origin, path: &str, key: &str, body: Option<&serde_json::Value>) -> Result<(u32, Vec<u8>)> {
     unsafe {
         let session = handle(WinHttpOpen(
             wide("Xandurbolte receiver").as_ptr(),
@@ -169,7 +176,7 @@ pub fn post(origin: &Origin, path: &str, key: &str, body: &serde_json::Value) ->
         let connection = handle(WinHttpConnect(session.0, wide(&origin.host).as_ptr(), origin.port, 0))?;
         let request = handle(WinHttpOpenRequest(
             connection.0,
-            wide("POST").as_ptr(),
+            wide(if body.is_some() { "POST" } else { "GET" }).as_ptr(),
             wide(path).as_ptr(),
             null(),
             null(),
@@ -190,10 +197,10 @@ pub fn post(origin: &Origin, path: &str, key: &str, body: &serde_json::Value) ->
         let auth = if key.is_empty() { String::new() } else { format!("Authorization: Bearer {key}\r\n") };
         let headers = Secret(format!("{auth}Content-Type: application/json; charset=utf-8\r\n"));
         let mut wh = wide(&headers.0);
-        let data = serde_json::to_vec(body).map_err(|_| ())?;
+        let data = body.map(serde_json::to_vec).transpose().map_err(|_| ())?.unwrap_or_default();
         let size = data.len().try_into().map_err(|_| ())?;
-        let sent =
-            WinHttpSendRequest(request.0, wh.as_ptr(), (wh.len() - 1) as u32, data.as_ptr().cast(), size, size, 0);
+        let ptr = if data.is_empty() { null() } else { data.as_ptr().cast() };
+        let sent = WinHttpSendRequest(request.0, wh.as_ptr(), (wh.len() - 1) as u32, ptr, size, size, 0);
         for c in &mut wh {
             std::ptr::write_volatile(c, 0);
         }
@@ -240,7 +247,7 @@ fn curl_quote(text: &str) -> Result<String> {
     }
     Ok(format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")))
 }
-/// The whole curl config for one POST. Everything, the key included, is given to curl on its standard input
+/// The whole curl config for one request. Everything, the key included, is given to curl on its standard input
 /// (`-K -`), never as a command-line argument (arguments of a program can be listed by other programs).
 /// No `location` setting: a redirect is not followed. Proxies follow the environment, as WinHTTP's automatic one.
 #[cfg_attr(windows, allow(dead_code))]
@@ -251,13 +258,17 @@ fn curl_config(origin: &Origin, path: &str, key: &str, json: &str) -> Result<Str
     }
     let host = if origin.host.contains(':') { format!("[{}]", origin.host) } else { origin.host.clone() };
     let url = format!("{}://{host}:{}{path}", if origin.secure { "https" } else { "http" }, origin.port);
-    let mut text = format!("url = {}\nrequest = \"POST\"\n", curl_quote(&url)?);
+    // Serialized JSON is never empty. An empty body selects GET.
+    let method = if json.is_empty() { "GET" } else { "POST" };
+    let mut text = format!("url = {}\nrequest = \"{method}\"\n", curl_quote(&url)?);
     // An empty key sends no Authorization line (the unauthenticated /api/machine-connect call).
     if !key.is_empty() {
         text.push_str(&format!("header = {}\n", curl_quote(&format!("Authorization: Bearer {key}"))?));
     }
     text.push_str("header = \"Content-Type: application/json; charset=utf-8\"\n");
-    text.push_str(&format!("data-binary = {}\n", curl_quote(json)?));
+    if !json.is_empty() {
+        text.push_str(&format!("data-binary = {}\n", curl_quote(json)?));
+    }
     // The last line of the output is the status number (after a line break that the body cannot be mistaken for).
     text.push_str("max-time = 45\nconnect-timeout = 45\nproto = \"=https,http\"\nsilent\nshow-error\nwrite-out = \"\\n%{http_code}\"\n");
     Ok(text)
@@ -271,13 +282,13 @@ fn split_status(mut output: Vec<u8>) -> Result<(u32, Vec<u8>)> {
     Ok((status, output))
 }
 #[cfg(target_os = "macos")]
-pub fn post(origin: &Origin, path: &str, key: &str, body: &serde_json::Value) -> Result<(u32, Vec<u8>)> {
+fn request(origin: &Origin, path: &str, key: &str, body: Option<&serde_json::Value>) -> Result<(u32, Vec<u8>)> {
     use std::{
         io::Write,
         process::{Command, Stdio},
     };
     // Both can hold a secret (the key; the connect code in a body): overwritten with zeros when dropped.
-    let json = Secret(serde_json::to_string(body).map_err(|_| ())?);
+    let json = Secret(body.map(serde_json::to_string).transpose().map_err(|_| ())?.unwrap_or_default());
     let config = Secret(curl_config(origin, path, key, &json.0)?);
     // -q first: a ~/.curlrc of the user must not change how this call behaves.
     let mut child = Command::new("/usr/bin/curl")

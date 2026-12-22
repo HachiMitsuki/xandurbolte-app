@@ -78,8 +78,13 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
 /// サーバーのページへ差し込む文。合言葉は 16 進だけなので、文字列に入れても壊れない。
 pub fn injection_script(nonce: &str) -> Option<String> {
     is_nonce(nonce).then(|| {
+        let features = if cfg!(windows) {
+            "v: 2, sign: true"
+        } else {
+            "v: 1"
+        };
         format!(
-            "window.__XANDURBOLTE_DESKTOP__ = Object.freeze({{ v: 1, nonce: '{nonce}' }}); window.dispatchEvent(new Event('xandurbolte-desktop'));"
+            "window.__XANDURBOLTE_DESKTOP__ = Object.freeze({{ {features}, nonce: '{nonce}' }}); window.dispatchEvent(new Event('xandurbolte-desktop'));"
         )
     })
 }
@@ -151,8 +156,8 @@ impl ConnectState {
         self.nonce.lock().ok().and_then(|guard| guard.clone())
     }
 
-    /// 合言葉が合えば、鍵を置いて合言葉を作り直す。合わなければ何も変えない。
-    pub fn accept(&self, code: String, nonce: &str) -> bool {
+    /// 接続・署名で共用。照合と交換をまとめて行い、同じ合言葉を二度使わせない。
+    pub fn consume_nonce(&self, nonce: &str) -> bool {
         let Ok(mut guard) = self.nonce.lock() else {
             return false;
         };
@@ -163,7 +168,13 @@ impl ConnectState {
             return false;
         }
         *guard = new_nonce();
-        drop(guard);
+        true
+    }
+
+    pub fn accept(&self, code: String, nonce: &str) -> bool {
+        if !self.consume_nonce(nonce) {
+            return false;
+        }
         self.set_code(Some(code));
         self.no_claude.store(false, Ordering::SeqCst);
         true
@@ -362,7 +373,7 @@ fn run_setup(app: &AppHandle) -> SetupOutcome {
     let Some(code) = state.code() else {
         return failure(
             "no-code",
-            "つなぐ鍵がありません。サンダーボルトに戻って、もう一度ボタンを押してください。",
+            "つなぐ鍵がありません。Yuirelay に戻って、もう一度ボタンを押してください。",
         );
     };
     let Some(saved) = app.state::<server::ServerState>().get() else {
@@ -462,17 +473,119 @@ pub async fn connect_install_claude(app: AppHandle) -> Result<InstallOut, String
     Ok(InstallOut { ok })
 }
 
+// ---------- 保存された PATH（新しく開いた窓が受け取る物） ----------
+//
+// パソコン版の PATH は、パソコン版を開いたときのまま変わらない。パソコン版を開いたあとに Claude Code を
+// PATH の新しい置き場（winget の Links など）へ入れると、ログインの窓が claude.exe を見つけられなかった
+// （受け取り役 0.3.1 の `--setup` は、2026-12-18 のサンドボックスの Codex で同じことが起きたので先に直した）。
+// そこで受け取り役と同じく、Windows に保存された PATH（全員用・自分用）を登録簿から読み、今の PATH の後ろに足して探す。
+// 読むだけで、登録簿にもパソコン版自身の PATH にも書かない。
+
+/// Windows の環境変数の値の上限（字数）。これ以上の PATH は子に渡せないので、足さずに今のままにする。
+const PATH_LIMIT: usize = 32_767;
+
+/// `%名前%` を環境変数の値に置き換える（Windows の ExpandEnvironmentStrings と同じ考え）。
+/// 名前が無い・閉じていない `%` は、そのまま残す。登録簿の全員用の PATH は `%SystemRoot%\system32` の形で保存されている。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn expand_env(text: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let name = &after[..end];
+        match (!name.is_empty()).then(|| lookup(name)).flatten() {
+            Some(value) => out.push_str(&value),
+            // 置き換えられない `%名前%` は、そのまま残す。
+            None => out.push_str(&rest[start..start + end + 2]),
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 今の PATH のフォルダのあとに、保存された PATH のフォルダのうちまだ無い物を足す（大文字小文字と末尾の `\` は
+/// 区別しない＝Windows と同じ）。今のフォルダが先なので、前に見つかっていた物は今までどおり先に見つかる。
+/// 足す物が無いとき・上限を超えるときは None（今の PATH のまま使う）。受け取り役の `merge_path` と同じ決まり。
+pub fn merge_path(current: &OsStr, saved: &[std::ffi::OsString]) -> Option<std::ffi::OsString> {
+    let same = |p: &Path| {
+        p.to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_lowercase()
+    };
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(current)
+        .filter(|d| !d.as_os_str().is_empty())
+        .collect();
+    let mut seen: std::collections::HashSet<String> = dirs.iter().map(|d| same(d)).collect();
+    let before = dirs.len();
+    for dir in saved.iter().flat_map(std::env::split_paths) {
+        if !dir.as_os_str().is_empty() && seen.insert(same(&dir)) {
+            dirs.push(dir);
+        }
+    }
+    if dirs.len() == before {
+        return None;
+    }
+    std::env::join_paths(dirs)
+        .ok()
+        .filter(|merged| merged.to_string_lossy().chars().map(char::len_utf16).sum::<usize>() < PATH_LIMIT)
+}
+
+/// 登録簿の全員用・自分用の PATH（`%…%` は今の環境変数で置き換える）。読めない物は飛ばす。
+#[cfg(windows)]
+fn saved_paths() -> Vec<std::ffi::OsString> {
+    use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
+    let lookup = |name: &str| std::env::var(name).ok();
+    [
+        (
+            LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        ),
+        (CURRENT_USER, "Environment"),
+    ]
+    .iter()
+    .filter_map(|(root, path)| root.open(path).ok()?.get_string("Path").ok())
+    .map(|raw| expand_env(&raw, lookup).into())
+    .collect()
+}
+#[cfg(not(windows))]
+fn saved_paths() -> Vec<std::ffi::OsString> {
+    Vec::new()
+}
+
+/// ログインの窓で動かす claude.exe と、その窓に渡す PATH（足す物が無ければ None＝パソコン版と同じ PATH）。
+/// 今の PATH に保存された PATH を足してから探すので、パソコン版を開いたあとに入れた Claude Code も見つかる。
+pub fn login_target(
+    current: &OsStr,
+    saved: &[std::ffi::OsString],
+    profile: Option<&Path>,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<(PathBuf, Option<std::ffi::OsString>)> {
+    let merged = merge_path(current, saved);
+    let claude = find_claude(Some(merged.as_deref().unwrap_or(current)), profile, exists)?;
+    Some((claude, merged))
+}
+
 /// 画面から: 見える窓で `claude auth login` を始める（待たずに返す）。
 #[tauri::command]
 pub fn connect_login() -> Result<(), String> {
-    let path_var = std::env::var_os("PATH");
+    let current = std::env::var_os("PATH").unwrap_or_default();
     let profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
-    let claude = find_claude(path_var.as_deref(), profile.as_deref(), |path| {
+    let (claude, merged) = login_target(&current, &saved_paths(), profile.as_deref(), |path| {
         path.is_file()
     })
     .ok_or_else(|| "Claude Code が見つかりませんでした。".to_string())?;
     let mut command = Command::new(claude);
     command.args(["auth", "login"]);
+    // ログインの窓にも、新しく開いた窓と同じ PATH を渡す（パソコン版自身の PATH は変えない）。
+    if let Some(merged) = merged {
+        command.env("PATH", merged);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -595,6 +708,8 @@ mod tests {
                 && script.contains("xandurbolte-desktop")
         );
         assert!(injection_script("x'; alert(1); '").is_none());
+        assert_eq!(script.contains("v: 2"), cfg!(windows));
+        assert_eq!(script.contains("sign: true"), cfg!(windows));
     }
 
     #[test]
@@ -651,5 +766,100 @@ mod tests {
             None
         );
         assert_eq!(find_claude(None, None, |_| true), None);
+    }
+
+    #[test]
+    fn 環境変数の置き換えは_名前が無い物と閉じていない物を残す() {
+        let lookup = |name: &str| match name.to_ascii_lowercase().as_str() {
+            "systemroot" => Some(r"C:\Windows".to_string()),
+            "localappdata" => Some(r"C:\Users\u\AppData\Local".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            expand_env(r"%SystemRoot%\system32;%LOCALAPPDATA%\Microsoft\WinGet\Links", lookup),
+            r"C:\Windows\system32;C:\Users\u\AppData\Local\Microsoft\WinGet\Links"
+        );
+        assert_eq!(expand_env(r"%NOPE%\bin;C:\a", lookup), r"%NOPE%\bin;C:\a");
+        assert_eq!(expand_env(r"C:\100%\x", lookup), r"C:\100%\x");
+        assert_eq!(expand_env("%%", lookup), "%%");
+        assert_eq!(expand_env("%NOPE%%SystemRoot%", lookup), r"%NOPE%C:\Windows");
+        assert_eq!(expand_env(r"C:\日本語\%SystemRoot%", lookup), r"C:\日本語\C:\Windows");
+        assert_eq!(expand_env("", lookup), "");
+    }
+
+    /// 保存された PATH は今の PATH の後ろに足す: 今のフォルダは先・順のまま、同じフォルダは足さない
+    /// （大文字小文字と末尾の `\` は区別しない）、新しい物が無ければ何も変えない。受け取り役と同じ決まり。
+    #[cfg(windows)]
+    #[test]
+    fn 保存された_path_は今の_path_の後ろに足す() {
+        use std::ffi::OsString;
+        let current = OsString::from(r"C:\Own\bin;C:\Windows\System32;;C:\Tools\");
+        let machine = OsString::from(r"c:\windows\system32\;C:\Program Files\nodejs");
+        let user = OsString::from(r"C:\Users\u\AppData\Local\Microsoft\WinGet\Links;C:\TOOLS");
+        let merged = merge_path(&current, &[machine.clone(), user]).expect("2 つ新しい");
+        let dirs: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+        let want = [
+            r"C:\Own\bin",
+            r"C:\Windows\System32",
+            r"C:\Tools\",
+            r"C:\Program Files\nodejs",
+            r"C:\Users\u\AppData\Local\Microsoft\WinGet\Links",
+        ];
+        assert_eq!(dirs, want.map(PathBuf::from));
+        assert_eq!(
+            merge_path(&current, &[machine]).map(|m| std::env::split_paths(&m).count()),
+            Some(4)
+        );
+        assert_eq!(merge_path(&current, &[OsString::from(r"c:\own\BIN\;;")]), None);
+        assert_eq!(merge_path(&current, &[]), None);
+        // Windows の変数に入らない長さになるときは足さない（今の PATH のまま）
+        let long = OsString::from(format!(r"C:\{}", "x".repeat(PATH_LIMIT)));
+        assert_eq!(merge_path(&current, &[long]), None);
+    }
+
+    /// パソコン版を開いたあとに入れた Claude Code（保存された PATH にだけある置き場）を、ログインの窓が見つける。
+    /// 窓に渡す PATH も足した物。前から見つかる物は前と同じ物を選び、窓の PATH も変えない。
+    #[cfg(windows)]
+    #[test]
+    fn ログインの窓は_開いたあとに入れた_claude_code_も見つける() {
+        use std::ffi::OsString;
+        let current = OsString::from(r"C:\Windows\System32;C:\Old");
+        let links = Path::new(r"C:\Users\u\AppData\Local\Microsoft\WinGet\Links");
+        let saved = [
+            OsString::from(r"C:\Windows\System32"),
+            OsString::from(links.as_os_str()),
+        ];
+        let in_links = links.join("claude.exe");
+        let (claude, path) =
+            login_target(&current, &saved, Some(Path::new("home")), |p| p == in_links).expect("見つかる");
+        assert_eq!(claude, in_links);
+        let path = path.expect("窓にも足した PATH を渡す");
+        assert_eq!(
+            std::env::split_paths(&path).collect::<Vec<_>>(),
+            [r"C:\Windows\System32", r"C:\Old", links.to_str().unwrap()].map(PathBuf::from)
+        );
+        // 今の PATH にあるときは、そちらが先（前と同じ物を選ぶ）
+        let in_old = Path::new(r"C:\Old").join("claude.exe");
+        let (claude, _) = login_target(&current, &saved, None, |p| p == in_old || p == in_links).unwrap();
+        assert_eq!(claude, in_old);
+        // 保存された PATH に新しい物が無ければ、窓の PATH は変えない
+        let (_, path) = login_target(&current, &saved[..1], None, |p| p == in_old).unwrap();
+        assert_eq!(path, None);
+        // どこにも無ければ見つからない（ホームの下も見たうえで）
+        assert_eq!(login_target(&current, &saved, Some(Path::new("home")), |_| false), None);
+    }
+
+    /// 本物の登録簿: 全員用の PATH を `%SystemRoot%` を置き換えて読める（Windows は REG_EXPAND_SZ で保存する）。
+    #[cfg(windows)]
+    #[test]
+    fn 本物の登録簿から全員用の_path_を置き換えて読む() {
+        let saved: Vec<String> = saved_paths()
+            .iter()
+            .map(|p| p.to_string_lossy().to_lowercase())
+            .collect();
+        let root = std::env::var("SystemRoot").unwrap().to_lowercase();
+        let machine = saved.first().expect("全員用の PATH");
+        assert!(machine.contains(&format!("{root}\\system32")), "{machine}");
+        assert!(!machine.contains("%systemroot%"), "{machine}");
     }
 }

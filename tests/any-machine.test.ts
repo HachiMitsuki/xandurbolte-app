@@ -35,7 +35,7 @@ describe.each(['memory', 'D1 SQL'] as const)('空いたパソコンが拾う (%s
     expect(response.status).toBe(200); return response.json();
   }
   async function done(pc: CreatedMachine, id: string) {
-    const response = await machine(`requests/${id}/finish`, { status: 'done', result: '終わり', claude_session_id: 's-1', error: null }, pc.secret);
+    const response = await machine(`requests/${id}/finish`, { status: 'done', result: '終わり', claude_session_id: '11111111-1111-4111-8111-111111111111', error: null }, pc.secret);
     expect(response.status).toBe(204);
   }
   async function stored(id: string) { return (await stores.claudeRequests.findVisible('owner', id))!; }
@@ -81,13 +81,13 @@ describe.each(['memory', 'D1 SQL'] as const)('空いたパソコンが拾う (%s
     expect((await listed())[0]!.machine_name).toBe('事務所PC');
     expect(await claim(home)).toBeNull();
     // 結果を返せるのは取ったパソコンだけ（仮の行き先だった家のパソコンからは返せない）。
-    const finish = (secret: string) => machine(`requests/${request.id}/finish`, { status: 'done', result: '終わり', claude_session_id: 's-1', error: null }, secret);
+    const finish = (secret: string) => machine(`requests/${request.id}/finish`, { status: 'done', result: '終わり', claude_session_id: '11111111-1111-4111-8111-111111111111', error: null }, secret);
     expect((await finish(home.secret)).status).toBe(404);
     expect((await finish(office.secret)).status).toBe(204);
     // 返事の続きは最初のパソコン（名指しの依頼として残る）。
     expect((await api(`claude-requests/${request.id}/reply`, 'POST', { text: '続けて' })).status).toBe(200);
     expect(await claim(home)).toBeNull();
-    expect(await claim(office)).toMatchObject({ id: request.id, claude_session_id: 's-1' });
+    expect(await claim(office)).toMatchObject({ id: request.id, claude_session_id: '11111111-1111-4111-8111-111111111111' });
   });
 
   it('同時に 2 台が取りに来ても、1 件は 1 台だけが取る', async () => {
@@ -200,7 +200,7 @@ describe.each(['memory', 'D1 SQL'] as const)('空いたパソコンが拾う (%s
     now = at(46);
     expect((await events()).events.map((e) => e.kind)).toEqual(['stale', 'stale']);
     // 終わった依頼は入らない。
-    await machine(`requests/${request.id}/finish`, { status: 'done', result: '終わり', claude_session_id: 's', error: null }, office.secret);
+    await machine(`requests/${request.id}/finish`, { status: 'done', result: '終わり', claude_session_id: '22222222-2222-4222-8222-222222222222', error: null }, office.secret);
     now = at(90);
     expect((await events()).events.map((e) => e.kind)).toEqual(['stale', 'stale', 'done']);
   });

@@ -1,6 +1,9 @@
-import { anyMachineLabel, freeMachineWindowMinutes, overviewRequestsMax, requestLeaseMinutes, type ClaudeRequest, type RequestEvent } from '../../shared/claude-requests';
+import { boardItem } from '../request-board';
+import { legacyRequestModel, offerCutoff, signingDraft } from './signing';
+import type { SignerOffer } from '../../shared/request-signing';
+import { anyMachineLabel, boardLimit, boardStatuses, freeMachineWindowMinutes, isLegacyReply, overviewRequestsMax, requestLeaseMinutes, type ClaudeRequest, type RequestEvent } from '../../shared/claude-requests';
 import type { GoalComment } from '../../shared/goals';
-import type { MachineConnectCodeRecord, MachineRecord, Stores } from './types';
+import type { ApiKeyRecord, MachineConnectCodeRecord, MachineRecord, Stores, UserRecord } from './types';
 import { memoryGoalAccessible, type MemoryGoalState } from './goals-memory';
 import { requestEventPage } from './request-events';
 import { addMinutes, finishEventKind, heartbeatIdsMax } from './claude-d1';
@@ -8,11 +11,13 @@ import { createMemoryPushStore } from './push-memory';
 
 export type MemoryRequestEvent = Omit<RequestEvent, 'goal_title' | 'machine_name' | 'push'> & { user_id: string; machine_id: string };
 
-export function publicMachine({ user_id: _user, key_hash: _hash, ...machine }: MachineRecord) { return machine; }
+export function publicMachine({ user_id: _user, key_hash: _hash, created_by_key_id: _keyId, ...machine }: MachineRecord) { return machine; }
 
 /** 依頼の対象は、頼んだ本人の個人のゴールか、本人がメンバーのグループのゴール（D1版と同じ決まり）。 */
-export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, state: MemoryGoalState): Pick<Stores, 'machines' | 'machineConnectCodes' | 'claudeRequests' | 'requestEvents' | 'pushes'> {
-  const machines = new Map<string, MachineRecord>();
+export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, state: MemoryGoalState, users: Map<string, UserRecord>,
+  keys: Map<string, ApiKeyRecord>, machines: Map<string, MachineRecord>): Pick<Stores, 'signing' | 'machines' | 'machineConnectCodes' | 'claudeRequests' | 'requestEvents' | 'pushes'> {
+  const required = (userId: string) => users.get(userId)?.signing_required === 1;
+  const offers = new Map<string, SignerOffer[]>();
   const requests = new Map<string, ClaudeRequest>();
   const events: MemoryRequestEvent[] = [];
   const pushes = createMemoryPushStore(state, events, requests, machines);
@@ -35,8 +40,59 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
     const goal = state.goals.get(comment.goal_id);
     if (goal && goal.team_id !== null && comment.ai_name !== null) Object.assign(goal, { last_ai_at: comment.created_at, last_ai_name: comment.ai_name });
   };
+  const signingEvent = (r: ClaudeRequest) => {
+    if (r.status !== 'signing') return;
+    events.push({ seq: ++lastEventSeq, user_id: r.user_id, request_id: r.id, goal_id: r.goal_id, machine_id: r.machine_id,
+      kind: 'signing', summary: '署名待ち: ' + state.goals.get(r.goal_id)!.title, created_at: r.updated_at, seen_at: null, read_at: null });
+  };
   return {
     pushes,
+    signing: {
+      async required(userId) { return required(userId); },
+      async setRequired(userId, value) {
+        const user = users.get(userId);
+        if (user) user.signing_required = value ? 1 : 0;
+      },
+      async addOffer(userId, offer) {
+        offers.set(userId, [{ ...offer }, ...(offers.get(userId) ?? [])]
+          .sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 10));
+      },
+      async offers(userId, now) {
+        const cutoff = offerCutoff(now);
+        const live = (offers.get(userId) ?? []).filter((o) => o.created_at > cutoff);
+        offers.set(userId, live);
+        return live.map((o) => ({ ...o }));
+      },
+      async deleteOffer(userId, id) {
+        const mine = offers.get(userId) ?? [];
+        const index = mine.findIndex((o) => o.id === id);
+        if (index === -1) return false;
+        mine.splice(index, 1);
+        return true;
+      },
+      async drafts(userId) {
+        return [...requests.values()].reverse().filter((r) => r.status === 'signing' && visible(userId, r.id, true))
+          .sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 50).map((r) => {
+            const goal = state.goals.get(r.goal_id)!;
+            const team = goal.team_id ? state.teams.get(goal.team_id) : null;
+            return signingDraft(r, machines.get(r.machine_id)!.name, goal.title, team ? { id: team.id, name: team.name } : null);
+          });
+      },
+      async accept(draft, signed, comment) {
+        const r = visible(draft.user_id, draft.id, true);
+        if (r?.status !== 'signing' || r.pending_text !== draft.pending_text || r.updated_at !== draft.updated_at) return false;
+        const before = { ...r };
+        const envelope = JSON.stringify(signed);
+        // 署名の無い元の依頼への返事は、まとめて署名した 1 件を両方の欄に入れる（D1 と同じ）。
+        if (isLegacyReply(r)) Object.assign(r, { signed_request: envelope, signed_reply: envelope, model: r.model ?? legacyRequestModel });
+        else r[r.pending_text === null ? 'signed_request' : 'signed_reply'] = envelope;
+        r.status = 'queued';
+        r.updated_at = comment.created_at;
+        try { await saveComment(comment); } catch (cause) { Object.assign(r, before); throw cause; }
+        await pushes.markSeen(r.user_id, { requestId: r.id }, comment.created_at);
+        return true;
+      },
+    },
     machineConnectCodes: {
       async issue(code, now) {
         for (const c of codes.values()) if (c.user_id === code.user_id && c.used_at === null && c.revoked_at === null && c.expires_at > now) c.revoked_at = now;
@@ -80,7 +136,14 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
       async listActive(userId) { return [...machines.values()].filter((m) => m.user_id === userId && m.revoked_at === null)
         .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)).map(publicMachine); },
       async find(userId, id) { const m = machines.get(id); return m?.user_id === userId ? copy(m) : null; },
-      async findActiveByHash(hash) { return copy([...machines.values()].find((m) => m.key_hash === hash && m.revoked_at === null)); },
+      async findActiveByHash(hash) {
+        const machine = [...machines.values()].find((m) => m.key_hash === hash && m.revoked_at === null);
+        if (machine?.created_by_key_id != null) {
+          const key = keys.get(machine.created_by_key_id);
+          if (!key || key.user_id !== machine.user_id || key.revoked_at !== null) return null;
+        }
+        return copy(machine);
+      },
       async create(machine) {
         if ([...machines.values()].some((m) => m.user_id === machine.user_id && m.name === machine.name)) return false;
         if (machines.has(machine.id) || [...machines.values()].some((m) => m.key_hash === machine.key_hash)) throw new Error('Duplicate machine');
@@ -108,6 +171,20 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         return (goalId === undefined ? rows.slice(0, 20) : rows).map((r) => ({ ...r,
           machine_name: r.target === 'any' ? anyMachineLabel : machines.get(r.machine_id)!.name }));
       },
+      async listBoard(userId) {
+        const counts = { signing: 0, waiting: 0, running: 0, queued: 0 };
+        const rows = [...requests.values()].reverse().filter((r) => r.user_id === userId && Object.hasOwn(counts, r.status)
+          && memoryGoalAccessible(state, userId, r.goal_id, r.status === 'signing' || r.status === 'waiting'));
+        const items = boardStatuses.flatMap((status) => {
+          const group = rows.filter((r) => r.status === status);
+          counts[status] = group.length;
+          return group.sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, boardLimit).map((r) => {
+            const goal = state.goals.get(r.goal_id)!;
+            return boardItem({ ...r, goal_title: goal.title, team_id: goal.team_id, machine_name: machines.get(r.machine_id)!.name }, status);
+          });
+        });
+        return { counts, requests: items };
+      },
       async listOpen(userId) {
         return [...requests.values()].filter((r) => r.user_id === userId && (r.status === 'queued' || r.status === 'running')
           && memoryGoalAccessible(state, userId, r.goal_id))
@@ -120,18 +197,24 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
       async findVisible(userId, id) { return copy(visible(userId, id) ?? undefined); },
       async create(request, comment) {
         if (!memoryGoalAccessible(state, request.user_id, request.goal_id, true) || !available(request.user_id, request.machine_id)) return false;
-        requests.set(request.id, { ...request });
+        const r: ClaudeRequest = { ...request, status: required(request.user_id) ? 'signing' : 'queued' };
+        requests.set(request.id, r);
         try { await saveComment(comment); }
         catch (cause) { requests.delete(request.id); throw cause; }
+        signingEvent(r);
         return true;
       },
-      async reply(userId, id, text, comment) {
+      async reply(userId, id, text, by, comment) {
         const r = visible(userId, id, true);
         if (!r || !['waiting', 'done'].includes(r.status) || !available(userId, r.machine_id)) return false;
         const before = { ...r };
-        Object.assign(r, { pending_text: text, status: 'queued', updated_at: comment.created_at, started_at: null, finished_at: null });
+        // 署名の無い古い依頼への返事も署名待ちにする（D1 と同じ・docs §2）。返事を書いた人と口は依頼した人と別に残す。
+        Object.assign(r, { pending_text: text, pending_by: by.name, pending_via: by.via, signed_reply: null,
+          status: required(userId) ? 'signing' : 'queued',
+          lease_until: null, stale_notified_at: null, updated_at: comment.created_at, started_at: null, finished_at: null });
         try { await saveComment(comment); } catch (cause) { Object.assign(r, before); throw cause; }
         await pushes.markSeen(userId, { requestId: id }, comment.created_at);
+        signingEvent(r);
         return true;
       },
       async close(userId, id, comment) {
@@ -144,7 +227,12 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         return true;
       },
       async cancel(userId, id, now) {
-        const r = visible(userId, id); if (!r || r.status !== 'queued') return false;
+        const r = visible(userId, id);
+        if (!r || (r.status !== 'queued' && r.status !== 'signing')) return false;
+        if (r.status === 'signing' && r.pending_text !== null) {
+          Object.assign(r, { status: 'waiting', updated_at: now, pending_text: null, pending_by: null, pending_via: null });
+          return true;
+        }
         Object.assign(r, { status: 'canceled', updated_at: now, finished_at: now }); return true;
       },
       async claim(machine, now, load = null) {
@@ -183,7 +271,7 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         const { check, ...result } = data;
         // 確かめの結果は送られたときだけ書き換える（D1 版と同じ）。
         Object.assign(r, result, check ? { check_status: check.status, check_output: check.output, check_attempts: check.attempts } : {},
-          { pending_text: null, updated_at: comment.created_at, finished_at: comment.created_at });
+          { pending_text: null, pending_by: null, pending_via: null, updated_at: comment.created_at, finished_at: comment.created_at });
         try { await saveComment(comment); } catch (cause) { Object.assign(r, before); throw cause; }
         // 結果を保存できたときだけ知らせ箱に 1 件（D1 版と同じ）。
         events.push({ seq: ++lastEventSeq, user_id: machine.user_id, request_id: id, goal_id: r.goal_id, machine_id: machine.id,

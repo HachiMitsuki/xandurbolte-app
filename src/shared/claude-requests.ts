@@ -1,3 +1,6 @@
+import prompt from './request-prompt.json';
+import type { SignedRequest } from './request-signing';
+
 export interface Machine {
   id: string;
   name: string;
@@ -12,12 +15,12 @@ export interface Machine {
 }
 
 export interface CreatedMachine { machine: Machine; secret: string }
-export type RequestStatus = 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'canceled';
+export type RequestStatus = 'signing' | 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'canceled';
 // 依頼を進める Claude のモデル。受付役は画面なしで動かすとき `claude --model <この値>` に渡す（別名なので最新の版を指す）。
 // 小さい順（haiku が軽く、fable が重い）。Claude Max の 5 時間枠を食わないよう、手を動かす仕事は軽いモデルで頼む。
 export const requestModels = ['haiku', 'sonnet', 'opus', 'fable'] as const;
 export type RequestModel = typeof requestModels[number];
-export const requestModelLabels: Record<RequestModel, string> = { haiku: 'Haiku', sonnet: 'Sonnet', opus: 'Opus', fable: 'Fable' };
+export const requestModelLabels: Record<RequestModel, string> = prompt.model_labels;
 export const isRequestModel = (value: unknown): value is RequestModel => typeof value === 'string' && (requestModels as readonly string[]).includes(value);
 export const requestModelHints: Record<RequestModel, string> = {
   haiku: 'ちょっとした書き換え（語句の置き換え・書式直し・抜き出し）',
@@ -43,6 +46,17 @@ export const requestEffortGuide = requestEfforts.map((effort) => `${effort}＝${
  * any の依頼の machine_id は、取り出されるまで仮のパソコン（頼んだ時点で使えるパソコンの 1 つ）。取り出した時点で machine に戻る。
  */
 export type RequestTarget = 'machine' | 'any';
+/**
+ * 依頼文・返事の文がどの口から来たか（署名の画面で「誰が・どこから書いたか」を出すため。docs/request-signing.md §3）。
+ * app＝本人がログインしてアプリの画面で書いた／ai＝AI の鍵（MCP。名前は鍵の名前）／auto＝Yuirelay が作った（パソコンとつなぐテスト。署名の下書きでは、古い依頼への返事をまとめた文も）。
+ * 鍵の名前は自由に付けられる（「本人」とも付けられる）ので、名前の文字では見分けない。
+ */
+export type RequestVia = 'app' | 'ai' | 'auto';
+export const requestVias: readonly RequestVia[] = ['app', 'ai', 'auto'];
+/** 書いた人の名前（依頼した人・返事を書いた人）と口。 */
+export interface RequestAuthor { name: string; via: RequestVia }
+/** アプリの画面から本人が書いたとき。 */
+export const appAuthor: RequestAuthor = { name: '本人', via: 'app' };
 /** 「どのパソコンでもよい」を選ぶときの値（画面の選択肢・HTTP の machine_id）。 */
 export const anyMachineValue = 'any';
 export const anyMachineLabel = 'どれでも（空いたパソコン）';
@@ -69,14 +83,17 @@ export const unlimitedCapacity = 3;
  */
 export const checkCommandMax = 500;
 export const checkOutputMax = 4000;
-export const checkCommandGuide = '1 行・500 字まで。先頭は npm（test・run）・node（.js などのファイルか --test）・cargo（test・check・build・clippy・fmt）・pytest・python（.py のファイルか -m pytest・-m unittest）・Test-Path・git（diff・status・log・show）のどれか。; | & ` $ ( ) < > と改行は使えない。入れる・消す・送る物は書かない。例: npm test、cargo test --offline、Test-Path projects\\成果物.xlsx、git diff --exit-code';
+export const checkCommandGuide = '1 行・500 字まで。先頭は npm（test・run）・node（.js などのファイルか --test）・cargo（test・check・build・clippy・fmt）・pytest・python（.py のファイルか -m pytest・-m unittest）・Test-Path・git（diff・status・log・show）のどれか。; | & ` $ ( ) < > と改行・見えない文字は使えない。入れる・消す・送る物は書かない。例: npm test、cargo test --offline、Test-Path projects\\成果物.xlsx、git diff --exit-code';
 const checkForbidden = /[;|&`$()<>\u0000-\u001f\u007f]/;
+// 見えない文字（2026-12-19）: 制御文字（U+0085 など Cc）・書式（向きの上書き・ゼロ幅など Cf）・行と段落の区切り（U+2028・U+2029）・
+// 対になっていないサロゲート。確かめコマンドは依頼文の頭の行に入るので、偽の行や見た目の乱れを作れないようにする。受け取り役も同じ。
+const checkInvisible = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u;
 /** 確かめコマンドが決まりに合わないとき、その理由（日本語）を返す。合えば null。 */
 export function checkCommandProblem(command: string): string | null {
   const text = command.trim();
   const bad = (why: string) => `確かめコマンドは使えません（${why}）。${checkCommandGuide}`;
   if (text.length < 1 || text.length > checkCommandMax) return bad('長さ');
-  if (checkForbidden.test(text)) return bad('使えない記号か改行');
+  if (checkForbidden.test(text) || checkInvisible.test(text)) return bad('使えない記号か改行');
   if ((text.split("'").length - 1) % 2 !== 0 || (text.split('"').length - 1) % 2 !== 0) return bad('引用符が閉じていない');
   const words = text.split(/\s+/).map((word) => word.replace(/^['"]|['"]$/g, '').toLowerCase());
   const [first, ...rest] = words;
@@ -133,8 +150,19 @@ export interface ClaudeRequest {
   // effort の欄ができる前の依頼と、決めなかった依頼は null（Claude Code の今の設定のまま動く）。
   effort: RequestEffort | null;
   requested_by: string;
+  /** 依頼文がどの口から来たか（requested_by は名前だけで、AI の鍵にも「本人」と付けられるため）。 */
+  requested_via: RequestVia;
   status: RequestStatus;
   pending_text: string | null;
+  /** pending_text（返事）を書いた人と口。返事が無いときは null。この欄ができる前（0022 より前）の返事も null。 */
+  pending_by: string | null;
+  pending_via: RequestVia | null;
+  signed_request: string | null;
+  /**
+   * 今の返事の署名。署名の無い元の依頼への返事（isLegacyReply）は、元の依頼とまとめて 1 件の新しい依頼として署名するので、
+   * signed_request と同じ文字列が入る（次の返事からは、その署名済みの依頼に結べる）。
+   */
+  signed_reply: string | null;
   claude_session_id: string | null;
   result: string | null;
   error: string | null;
@@ -152,7 +180,12 @@ export interface ClaudeRequest {
   check_attempts: number;
 }
 export interface ClaudeRequestView extends ClaudeRequest { machine_name: string }
+/** 元の依頼に署名が無い返事か（署名の仕組みが入る前か、「依頼に署名を求める」が切のときに動いた依頼への返事）。 */
+export const isLegacyReply = (request: Pick<ClaudeRequest, 'pending_text' | 'signed_request'>) =>
+  request.pending_text !== null && request.signed_request === null;
 export interface ClaimedRequest {
+  signed_request: SignedRequest | null;
+  signed_reply: SignedRequest | null;
   id: string;
   goal: { id: string; title: string };
   model: RequestModel | null;
@@ -163,6 +196,13 @@ export interface ClaimedRequest {
   /** 完成の確かめコマンド（段 4）。古い受け取り役は読まない（確かめずに今までどおり終わる）。 */
   check_command: string | null;
 }
+/**
+ * 会話の ID（Claude Code の会話・Codex のスレッド）は UUID の形だけ通す（2026-12-19・ゴール 6d2bebe2）。
+ * 受け取り役はこの ID を `--resume` の後ろに置くので、`--` で始まる文字などが入ると起動のオプションとして読まれるおそれがある。
+ * Claude Code も Codex も UUID を返す（受け取り役のテストの実例: 01a284c0-9ef6-71a2-a6a6-b936489d6171）。
+ */
+export const isSessionId = (value: unknown): value is string =>
+  typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 export interface FinishRequest {
   status: 'done' | 'waiting' | 'failed';
   result: string;
@@ -172,14 +212,14 @@ export interface FinishRequest {
   check?: CheckResult | null;
 }
 export const requestStatusLabels: Record<RequestStatus, string> = {
-  queued: '待ち', running: '動いている', waiting: '返事待ち', done: '終わった', failed: '失敗', canceled: '取り消し',
+  // queued は「待ち」だと何を待っているか分からないため「順番待ち」（2026-12-21・パソコンが受け取るのを待っている）。
+  signing: '署名待ち', queued: '順番待ち', running: '動いている', waiting: '返事待ち', done: '終わった', failed: '失敗', canceled: '取り消し',
 };
 // 知らせ箱（段 1）。依頼が終わった・返事待ちになった・失敗したときに、パソコンが結果を返したのと同じ書き込みで 1 件入る。
 // stale（段 2）は、動いている依頼の先取りの期限（15 分）が過ぎたとき（パソコンから知らせが無い）に 1 回だけ入る。
 // check_failed（段 4）は、完成の確かめコマンドが 2 回とも通らなかったとき（failed の代わりに入る）。
-// 表の kind はあとの段の種類も受け付けるが、今入れるのはこの 5 つだけ。
-export type RequestEventKind = 'done' | 'waiting' | 'failed' | 'stale' | 'check_failed';
-export const requestEventKindLabels: Record<RequestEventKind, string> = { done: '終わった', waiting: '返事待ち', failed: '失敗', stale: 'パソコンから知らせが無い', check_failed: '確かめが通らない' };
+export type RequestEventKind = 'signing' | 'done' | 'waiting' | 'failed' | 'stale' | 'check_failed';
+export const requestEventKindLabels: Record<RequestEventKind, string> = { signing: '署名待ち', done: '終わった', waiting: '返事待ち', failed: '失敗', stale: 'パソコンから知らせが無い', check_failed: '確かめが通らない' };
 /** 知らせに入れる「結果の最初の数行」の上限（行と文字。文字は絵文字も 1 字）。 */
 export const requestEventSummaryLines = 3;
 export const requestEventSummaryMax = 300;
@@ -243,4 +283,26 @@ export interface RequestOverview {
     minutes: number; alive: boolean | null }[];
   queued: { request_id: string; goal_id: string; goal_title: string; machine_name: string; is_reply: boolean; minutes: number; long: boolean }[];
   machines: { name: string; paused: boolean; online: boolean; last_seen_minutes: number | null; running_count: number; capacity: number }[];
+}
+
+export const boardLimit = 50;
+export const boardStatuses = ['signing', 'waiting', 'running', 'queued'] as const;
+export interface OpenRequestItem {
+  id: string;
+  goal_id: string;
+  goal_title: string;
+  team_id: string | null;
+  machine_name: string;
+  status: typeof boardStatuses[number];
+  stale_notified_at: string | null;
+  is_reply: boolean;
+  written_by: string | null;
+  written_via: RequestVia | 'unknown' | null;
+  summary: string;
+  since: string;
+}
+export interface OpenRequestBoard {
+  checked_at: string;
+  counts: Record<OpenRequestItem['status'], number>;
+  requests: OpenRequestItem[];
 }

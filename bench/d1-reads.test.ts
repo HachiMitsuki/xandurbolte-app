@@ -60,6 +60,7 @@ describe(`D1 rows_read bench (N=${N})`, () => {
   let cookie = '', mcpSecret = '', machineSecret = '', deepId = '', otherGoalId = '';
   const ids: string[] = [];
   let todoCount = 0;
+  const openCount = 12;
   const results: { name: string; status: number; queries: number; rows_read: number; rows_written: number; limit: number; top: string }[] = [];
   const now = new Date('2026-11-06T03:00:00.000Z');
 
@@ -134,14 +135,14 @@ describe(`D1 rows_read bench (N=${N})`, () => {
     } finally { await mf?.dispose(); }
   });
 
-  async function measure(name: string, request: () => Promise<Response>, kind: 'single' | 'list' | 'today' = 'single', status = 200) {
+  async function measure(name: string, request: () => Promise<Response>, kind: 'single' | 'list' | 'today' | 'open' = 'single', status = 200) {
     counter.log.length = 0;
     const response = await request();
     const body = await response.text();
     const entries = [...counter.log];
     const sum = (k: 'rows_read' | 'rows_written') => entries.reduce((s, e) => s + e[k], 0);
     const worst = entries.reduce((a, b) => (b.rows_read > (a?.rows_read ?? -1) ? b : a), entries[0]);
-    const limit = kind === 'today' ? todoCount * 30 : kind === 'list' ? N * 1.1 + 50 : 200;
+    const limit = kind === 'open' ? openCount * 30 : kind === 'today' ? todoCount * 30 : kind === 'list' ? N * 1.1 + 50 : 200;
     results.push({ name, status: response.status, queries: entries.length, rows_read: sum('rows_read'), rows_written: sum('rows_written'), limit,
       top: worst ? `${worst.rows_read} :: ${worst.sql.replace(/\s+/g, ' ').slice(0, 160)}` : '' });
     // softで全窓口を測り切り、失敗時もJSONを残す。認証失敗やMCP内のエラーを成功と数えない。
@@ -176,6 +177,7 @@ describe(`D1 rows_read bench (N=${N})`, () => {
     await measure('GET /goals/:id', () => web('GET', `/api/goals/${deepId}`));
     await measure('GET /goals/:id/comments', () => web('GET', `/api/goals/${deepId}/comments`));
     await measure('GET /goals/:id/claude-requests (60秒ごと・依頼0件)', () => web('GET', `/api/goals/${deepId}/claude-requests`));
+    await measure('GET /claude-requests/open (60秒ごと・依頼0件)', () => web('GET', '/api/claude-requests/open'));
     await measure('GET /machines (60秒ごと)', () => web('GET', '/api/machines'));
     await measure('GET /today', () => web('GET', '/api/today'), 'today');
     await measure('POST /machine/claim (依頼なし・60秒ごと)', () => machine('/claim'), 'single', 204);
@@ -183,9 +185,10 @@ describe(`D1 rows_read bench (N=${N})`, () => {
     requestId = JSON.parse(created.body).request?.id ?? '';
     expect.soft(requestId).not.toBe('');
     await measure('GET /goals/:id/claude-requests (15秒ごと・依頼1件)', () => web('GET', `/api/goals/${deepId}/claude-requests`));
+    await measure('GET /claude-requests/open (30秒ごと・依頼1件)', () => web('GET', '/api/claude-requests/open'));
     const claimed = await measure('POST /machine/claim (依頼あり)', () => machine('/claim'));
     expect.soft(JSON.parse(claimed.body).id).toBe(requestId);
-    await measure('POST /machine/requests/:id/finish', () => machine(`/requests/${requestId}/finish`, { status: 'done', result: '結果', claude_session_id: 'sess-1' }), 'single', 204);
+    await measure('POST /machine/requests/:id/finish', () => machine(`/requests/${requestId}/finish`, { status: 'done', result: '結果', claude_session_id: '77777777-7777-4777-8777-777777777777' }), 'single', 204);
     await measure('PATCH /goals/:id (状態を変える)', () => web('PATCH', `/api/goals/${deepId}`, { status: 'doing' }));
     await measure('POST /goals/:id/comments', () => web('POST', `/api/goals/${deepId}/comments`, { text: 'こんにちは' }), 'single', 201);
     await measure('MCP get_goal', () => tool('get_goal', { goal_id: deepId }));
@@ -229,6 +232,20 @@ describe(`D1 rows_read bench (N=${N})`, () => {
     await measure('PATCH /teams/:id/minutes/:id (本文を直す)', () => web('PATCH', '/api/teams/team/minutes/min5', { version: 1, body: '直した本文' }));
     await measure('MCP write_team_minutes (append)', () => tool('write_team_minutes', { team_id: 'team', minutes_id: 'min5', body_mode: 'append', body: 'AI のまとめ' }));
     await measure('POST /teams/:id/minutes/:id/transcribe (設定なし・503)', () => web('POST', '/api/teams/team/minutes/min5/transcribe', { audio: wavBase64(1) }), 'single', 503);
+    // 上の枠（依頼の状態）。終わった依頼が増えても読む行は増えず、残っている依頼の数だけで決まること。
+    const old = raw.prepare(`INSERT INTO claude_requests (id, user_id, goal_id, machine_id, requested_by, status, text, created_at, updated_at)
+      VALUES (?, 'owner', ?, 'machine', '本人', ?, '作業', ?, ?)`);
+    const shownIds = JSON.parse((await measure('GET /goals (上の枠の前)', () => web('GET', '/api/goals'), 'list')).body).goals.map((g: { id: string }) => g.id) as string[];
+    const fill = (prefix: string, count: number, status: (i: number) => string) =>
+      raw.batch(Array.from({ length: count }, (_, i) => old.bind(prefix + i, shownIds[i % shownIds.length]!, status(i), ts, ts)));
+    await fill('open', openCount, (i) => ['signing', 'waiting', 'running', 'queued'][i % 4]!);
+    const few = await measure('GET /claude-requests/open (残り12件・終わった依頼1件)', () => web('GET', '/api/claude-requests/open'), 'open');
+    const before = results.at(-1)!.rows_read;
+    await fill('done', 300, () => 'done');
+    const many = await measure('GET /claude-requests/open (残り12件・終わった依頼301件)', () => web('GET', '/api/claude-requests/open'), 'open');
+    expect.soft(JSON.parse(many.body).requests).toEqual(JSON.parse(few.body).requests);
+    expect.soft(JSON.parse(many.body).requests.length).toBeGreaterThan(0);
+    expect.soft(results.at(-1)!.rows_read, '終わった依頼が増えても読む行は増えない').toBe(before);
     // 権限: 他人のゴールは見えない
     for (const suffix of ['', '/comments', '/claude-requests']) {
       await measure(`GET /goals/:他人のid${suffix} (見えないこと)`, () => web('GET', `/api/goals/${otherGoalId}${suffix}`), 'single', 404);

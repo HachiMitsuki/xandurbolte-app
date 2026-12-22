@@ -11,9 +11,11 @@ import { createSession, hashSessionToken, SESSION_COOKIE, SESSION_COOKIE_OPTIONS
 import { createD1Stores } from './stores/d1';
 import type { SignupLimits, Stores, UserRecord, UserStore } from './stores/types';
 import { parseAllowedEmails, readCredentials } from './validation';
+import { createSigningRoutes } from './request-signing';
 import { createGoalRoutes } from './goals';
 import { createUpdateRoutes } from './update';
 import { createMcpRoutes } from './mcp';
+import { createOAuthRoutes, isOAuthRegistrationOpen } from './oauth';
 import { GROK_WAIT_MS } from './grok';
 import { createMachineRoutes } from './machine';
 import { createMachineConnectRoutes } from './machine-connect';
@@ -43,6 +45,12 @@ export interface Bindings {
   SIGNUP_TOTAL_LIMIT?: string;
   /** 同じ回線から 1 時間に受け付ける登録の数（既定 3・0 は上限なし）。 */
   SIGNUP_IP_HOURLY_LIMIT?: string;
+  /** open のときだけ OAuth アプリの自動登録を受け付ける。既定は閉じる。 */
+  OAUTH_REGISTRATION?: string;
+  /** 同じ回線から 1 時間に受け付ける OAuth アプリの登録数（既定 10・0 は上限なし）。 */
+  OAUTH_REGISTRATION_IP_HOURLY_LIMIT?: string;
+  /** CIMD として許す client_id の一覧（カンマか空白で区切る。未設定・空白だけなら ChatGPT のみ）。 */
+  OAUTH_CIMD_ALLOWED?: string;
   /** 無料の人（許可リスト外）が作れるゴールの数（既定 100・0 は上限なし。登録を開いたときだけ効く）。 */
   FREE_GOAL_LIMIT?: string;
   /** 無料の人（許可リスト外）が作れるグループの数（既定 3・0 は上限なし。登録を開いたときだけ効く）。 */
@@ -106,6 +114,23 @@ export function createApp(options: PushRuntime & { stores?: Stores; now?: () => 
   };
   app.use('/api/*', migrate);
   app.use('/mcp', migrate);
+  // 登録を閉じているときは本文も読まず、D1 の自動移行より先に断る。
+  app.post('/oauth/register', async (c, next) => {
+    if (!isOAuthRegistrationOpen(c.env)) {
+      c.header('Cache-Control', 'no-store');
+      c.header('X-Content-Type-Options', 'nosniff');
+      return c.json({ error: 'access_denied', error_description: 'このサーバーは自動の登録を受け付けていません。' }, 403);
+    }
+    await next();
+  });
+  app.use('/oauth/*', migrate);
+  // /oauth は人のブラウザと AI アプリが直接来る。/api の Origin・Content-Type の確かめは当てず、各窓口で確かめる。
+  app.use('/oauth/*', async (c, next) => {
+    c.header('Cache-Control', 'no-store');
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.set('stores', options.stores ?? createD1Stores(c.env.DB));
+    await next();
+  });
 
   app.use('/api/*', async (c, next) => {
     c.header('Cache-Control', 'no-store');
@@ -240,14 +265,16 @@ export function createApp(options: PushRuntime & { stores?: Stores; now?: () => 
   app.route('/api/notify', createLineNotifyRoutes(now, options.fetch ?? fetch));
   app.route('/api/push', createPushRoutes(now, options));
   app.route('/api/update', createUpdateRoutes(now, options.fetch ?? fetch));
-  app.route('/api', createGoalRoutes(now));
+  app.route('/api', createSigningRoutes(now));
+  app.route('/api', createGoalRoutes(now, options));
   app.route('/api/machine', createMachineRoutes(now, options));
   // ログインも鍵も要らない（つなぐ鍵がその代わり）。/api/machine/* の鍵の確かめの外に置く。
   app.route('/api/machine-connect', createMachineConnectRoutes(now));
   app.route('/', createMcpRoutes(now, options.stores, {
     fetch: options.fetch ?? ((...args) => globalThis.fetch(...args)), grokWaitMs: options.grokWaitMs ?? GROK_WAIT_MS,
-    grokPollMs: options.grokPollMs,
+    grokPollMs: options.grokPollMs, background: options.background,
   }));
+  app.route('/', createOAuthRoutes(now, options.fetch ?? ((...args) => globalThis.fetch(...args))));
   app.notFound((c) => c.json({ error: '指定された窓口が見つかりません。' }, 404));
   app.onError((error, c) => {
     logUnexpectedError(error);

@@ -41,11 +41,25 @@ pub fn command(path: &str) -> Result<Command> {
 fn model_name(t: &str) -> bool {
     (1..=64).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
+/// How Codex is closed in (2026-12-19, goal 6d2bebe2). By default `--sandbox workspace-write`: the commands Codex
+/// runs may write only in the working folder (and the temp folders), and the network is off (Codex's default for
+/// workspace-write). `codex exec` never asks, so an action the sandbox does not allow fails and Codex is told so.
+/// Only `config.json` on this PC can change it, never the server: `"codex_sandbox": "read-only"` closes it more, and
+/// `"off"` goes back to the old way (`--dangerously-bypass-approvals-and-sandbox`: no sandbox, no approvals).
+/// Anything else, or nothing, is the default.
+pub fn sandbox_args(config: &Record) -> Vec<String> {
+    match s(config, "codex_sandbox") {
+        "off" => vec!["--dangerously-bypass-approvals-and-sandbox".into()],
+        "read-only" => vec!["--sandbox".into(), "read-only".into()],
+        _ => vec!["--sandbox".into(), "workspace-write".into()],
+    }
+}
 /// The request's `model` (haiku / sonnet / ...) is a Claude name and is never passed to Codex.
 pub fn args(config: &Record, request: &Record, mcp_url: Option<&str>) -> Vec<String> {
-    let mut args: Vec<String> = ["exec", "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "-C"]
-        .map(String::from)
-        .into();
+    let mut args: Vec<String> = ["exec", "--json", "--skip-git-repo-check"].map(String::from).into();
+    // Before `resume`: the official docs say -C and --sandbox must come before it to apply to a resumed session.
+    args.extend(sandbox_args(config));
+    args.push("-C".into());
     args.push(s(config, "working_directory").into());
     if model_name(s(config, "codex_model")) {
         args.extend(["-m".into(), s(config, "codex_model").into()]);
@@ -54,11 +68,16 @@ pub fn args(config: &Record, request: &Record, mcp_url: Option<&str>) -> Vec<Str
         args.extend(["-c".into(), format!("model_reasoning_effort=\"{}\"", s(request, "effort"))]);
     }
     if let Some(url) = mcp_url {
+        // With a sandbox, `codex exec` refuses an MCP tool that would need an approval (a tool without readOnlyHint,
+        // such as add_comment: "MCP tool call requires approval, but approval policy is never", openai/codex issue
+        // 24135). The door's tools act on the server, not on this PC, so they are approved, as they were without one.
         args.extend([
             "-c".into(),
             format!("mcp_servers.xandurbolte.url=\"{url}\""),
             "-c".into(),
             format!("mcp_servers.xandurbolte.bearer_token_env_var=\"{KEY_ENV}\""),
+            "-c".into(),
+            "mcp_servers.xandurbolte.default_tools_approval_mode=\"approve\"".into(),
         ]);
     }
     if uuid(s(request, "claude_session_id")) {
@@ -129,7 +148,7 @@ pub fn parse_events(stdout: &str, stderr: &str, exit_ok: bool, request: &Record,
             _ => {}
         }
     }
-    let session = if token(&thread_id, 200) { thread_id.as_str() } else { s(request, "claude_session_id") };
+    let session = if uuid(&thread_id) { thread_id.as_str() } else { s(request, "claude_session_id") };
     if !any {
         return if login_failure(stderr) {
             explained(LOGIN_EXPIRED, stderr, session, secrets)
@@ -138,6 +157,10 @@ pub fn parse_events(stdout: &str, stderr: &str, exit_ok: bool, request: &Record,
         };
     }
     if completed && failure.is_none() && exit_ok {
+        // The server takes "done" / "waiting" only with a conversation ID (a UUID), as Claude's side does.
+        if session.is_empty() {
+            return failed("", "Codex returned no thread ID.");
+        }
         let text = message.unwrap_or_default();
         let status = if waiting(&text) { "waiting" } else { "done" };
         return payload(status, &limit_text(&clean(&text, secrets), 20000), session, None);
@@ -158,6 +181,10 @@ pub fn parse_events(stdout: &str, stderr: &str, exit_ok: bool, request: &Record,
 
 pub fn invoke(config: &Record, dir: &Path, request: &Record, key: &str) -> Value {
     let session = s(request, "claude_session_id");
+    // A reply to an ID that is not a UUID is not started as a new thread (it would lose the conversation).
+    if !session_ok(session) {
+        return failed("", BAD_SESSION);
+    }
     let fallback = || failed(session, "Codex could not run or returned no events.");
     let run = || -> Result<Value> {
         // The AI key is saved by --setup only when Codex has no xandurbolte door of its own.
@@ -239,8 +266,53 @@ mod tests {
     fn s_(v: &[String]) -> Vec<&str> {
         v.iter().map(String::as_str).collect()
     }
-    const BASE: [&str; 6] =
-        ["exec", "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "-C", "C:\\work"];
+    const BASE: [&str; 7] = ["exec", "--json", "--skip-git-repo-check", "--sandbox", "workspace-write", "-C", "C:\\work"];
+
+    #[test]
+    fn sandbox_is_on_by_default_and_only_config_json_changes_it() {
+        let a = args(&config(), &rec(json!({})), None);
+        assert_eq!(s_(&a)[3..5], ["--sandbox", "workspace-write"]);
+        assert!(!a.iter().any(|x| x.contains("dangerously")), "{a:?}");
+        let mut c = config();
+        for (value, want) in [
+            ("read-only", vec!["--sandbox", "read-only"]),
+            ("off", vec!["--dangerously-bypass-approvals-and-sandbox"]),
+            ("workspace-write", vec!["--sandbox", "workspace-write"]),
+            ("danger-full-access", vec!["--sandbox", "workspace-write"]),
+            ("OFF", vec!["--sandbox", "workspace-write"]),
+            ("", vec!["--sandbox", "workspace-write"]),
+        ] {
+            put(&mut c, "codex_sandbox", value);
+            let a = args(&c, &rec(json!({})), None);
+            assert_eq!(s_(&a)[3..3 + want.len()], want[..], "{value}");
+            assert_eq!(s_(&a)[3 + want.len()..5 + want.len()], ["-C", "C:\\work"], "{value}");
+        }
+        // The request (from the server) cannot open it: only config.json is read.
+        let a = args(&config(), &rec(json!({"codex_sandbox": "off", "sandbox": "off"})), None);
+        assert_eq!(s_(&a)[3..5], ["--sandbox", "workspace-write"]);
+        // A resumed thread gets the same sandbox, written before `resume`.
+        let a = args(&config(), &rec(json!({"claude_session_id": ID})), None);
+        let resume = a.iter().position(|x| x == "resume").unwrap();
+        assert!(a.iter().position(|x| x == "--sandbox").unwrap() < resume);
+    }
+    #[test]
+    fn a_reply_to_an_id_that_is_not_a_uuid_fails_before_codex_starts() {
+        for bad in ["abc", "--dangerously-bypass-approvals-and-sandbox", "01a284c0-9ef6-71a2-a6a6-b936489d617", "-c"] {
+            let v = invoke(&config(), Path::new("."), &rec(json!({"claude_session_id": bad, "prompt": "x"})), "xbm_none");
+            assert_eq!((v["status"].as_str(), v["error"].as_str()), (Some("failed"), Some(BAD_SESSION)), "{bad}");
+            assert!(v["claude_session_id"].is_null(), "{bad}");
+        }
+        // a thread ID that is not a UUID is not reported as the conversation: a reply keeps the one it resumed
+        let out = ok_events("OK").replace(ID, "--not-a-uuid");
+        let v = parse_events(&out, "", true, &rec(json!({"claude_session_id": ID})), &[]);
+        assert_eq!((v["status"].as_str(), v["claude_session_id"].as_str()), (Some("done"), Some(ID)));
+        // and a new run without a usable thread ID fails (the server takes done / waiting only with an ID)
+        for out in [ok_events("OK").replace(ID, "--not-a-uuid"), ok_events("質問\n【返事待ち】").replace(ID, "")] {
+            let v = parse_events(&out, "", true, &rec(json!({})), &[]);
+            assert_eq!((v["status"].as_str(), v["error"].as_str()), (Some("failed"), Some("Codex returned no thread ID.")));
+            assert!(v["claude_session_id"].is_null());
+        }
+    }
 
     #[test]
     fn args_for_a_new_request_and_a_resume() {
@@ -263,11 +335,15 @@ mod tests {
         let joined = a.join(" ");
         assert!(joined.contains("-c mcp_servers.xandurbolte.url=\"https://x.example/mcp\""));
         assert!(joined.contains("-c mcp_servers.xandurbolte.bearer_token_env_var=\"XANDURBOLTE_AI_KEY\""));
+        // the door's tools are approved (with a sandbox, exec refuses a tool that needs an approval)
+        assert!(joined.contains("-c mcp_servers.xandurbolte.default_tools_approval_mode=\"approve\""));
         assert!(!joined.contains("xbk_"));
+        // without the door of the receiver, nothing about xandurbolte is passed (Codex's own door is left as it is)
+        assert!(!args(&config(), &rec(json!({})), None).join(" ").contains("mcp_servers"));
         let mut c = config();
         put(&mut c, "codex_model", "gpt-6-astra");
         let a = args(&c, &rec(json!({})), None);
-        assert_eq!(s_(&a)[6..8], ["-m", "gpt-6-astra"]);
+        assert_eq!(s_(&a)[7..9], ["-m", "gpt-6-astra"]);
         for bad in ["bad model", "a;b", "", "x\"y"] {
             put(&mut c, "codex_model", bad);
             assert!(!args(&c, &rec(json!({})), None).contains(&"-m".to_owned()), "{bad}");

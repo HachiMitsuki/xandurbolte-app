@@ -4,7 +4,7 @@ import { createD1Stores } from '../src/server/stores/d1';
 import { hashApiKey } from '../src/server/keys';
 import { createClaudeRequest, replyClaudeRequest, requestComment } from '../src/server/claude-service';
 import type { MachineRecord } from '../src/server/stores/types';
-import type { ClaudeRequest } from '../src/shared/claude-requests';
+import { appAuthor, type ClaudeRequest } from '../src/shared/claude-requests';
 import type { Goal } from '../src/shared/goals';
 
 describe('Claude requests D1 constraints and transactions', () => {
@@ -13,7 +13,7 @@ describe('Claude requests D1 constraints and transactions', () => {
   const goal: Goal = { id: 'goal', user_id: user.id, parent_id: null, title: 'ゴール', ideal: '', body: '', status: 'none', due_date: null,
     completed_at: null, sort_order: 0, created_at: now, updated_at: now, deleted_at: null, last_ai_at: null, last_ai_name: null,
     team_id: null, assignee_user_id: null, updated_by_user_id: null };
-  const create = () => createClaudeRequest(fixture.stores, user, goal.id, machine.id, '作業', 'opus', '本人', now, null);
+  const create = () => createClaudeRequest(fixture.stores, user, goal.id, machine.id, '作業', 'opus', appAuthor, now, null);
   const finish = (request: ClaudeRequest) => fixture.stores.claudeRequests.finish(machine, request.id,
     { status: 'done', result: '結果', claude_session_id: 'session', error: null }, requestComment(user, goal.id, '結果', now, 'Claude（PC）'), '結果');
   beforeEach(async () => {
@@ -66,7 +66,7 @@ describe('Claude requests D1 constraints and transactions', () => {
     const request = await create(); await fixture.stores.claudeRequests.claim(machine, now); await finish(request);
     const before = await fixture.stores.claudeRequests.findVisible(user.id, request.id);
     fixture.sqlite.exec("CREATE TRIGGER reject_comment BEFORE INSERT ON goal_comments BEGIN SELECT RAISE(ABORT, 'comment failed'); END");
-    await expect(replyClaudeRequest(fixture.stores, user, request.id, '返事', '本人', now, null)).rejects.toThrow('comment failed');
+    await expect(replyClaudeRequest(fixture.stores, user, request.id, '返事', appAuthor, now, null)).rejects.toThrow('comment failed');
     expect(await fixture.stores.claudeRequests.findVisible(user.id, request.id)).toEqual(before);
     expect(await fixture.stores.goalComments.list(goal.id)).toHaveLength(2);
   });

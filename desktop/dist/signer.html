@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>依頼の署名 | Yuirelay</title>
+    <link rel="stylesheet" href="setup.css">
+    <link rel="stylesheet" href="sign.css">
+  </head>
+  <body>
+    <main class="card">
+      <h1>依頼の署名</h1>
+      <p>この端末で Windows Hello を使って、依頼や返事に署名できます。署名に使う鍵はこの端末に残ります。</p>
+      <div id="ready" hidden>
+        <h2>この端末の鍵の指紋</h2>
+        <p class="current" id="fingerprint"></p>
+        <p>見本を届けたら、依頼を受け取るパソコンで受け取り役の <code>--trust-signers</code> を実行します。</p>
+        <p>トレイからこの画面をもう一度開き、受け取るパソコンに出る指紋の最初の 12 字と見比べてください。同じときだけ、この画面の指紋の最後の 8 字を受け取るパソコンに入力します（受け取るパソコンには最後の 8 字が出ません）。</p>
+      </div>
+      <p id="status" role="status" aria-live="polite">鍵を確かめています…</p>
+      <div class="row">
+        <button type="button" id="create" hidden>この端末で署名できるようにする</button>
+        <button type="button" id="offer" hidden>見本をサーバーに届ける</button>
+        <button type="button" class="secondary" id="leave">戻る</button>
+      </div>
+    </main>
+    <script src="signer.js"></script>
+  </body>
+</html>

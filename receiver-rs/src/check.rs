@@ -31,8 +31,9 @@ pub fn allowed(command: &str) -> bool {
     if !(1..=500).contains(&length) {
         return false;
     }
-    if text.chars().any(|c| matches!(c, ';' | '|' | '&' | '`' | '$' | '(' | ')' | '<' | '>') || (c as u32) < 0x20 || c == '\u{7f}')
-    {
+    // `invisible` also refuses U+0085, U+2028 / U+2029 and the direction marks (2026-12-19): the command is shown in
+    // the head of the prompt, where such a character could fake a line.
+    if text.chars().any(|c| matches!(c, ';' | '|' | '&' | '`' | '$' | '(' | ')' | '<' | '>') || invisible(c)) {
         return false;
     }
     if text.matches('\'').count() % 2 != 0 || text.matches('"').count() % 2 != 0 {

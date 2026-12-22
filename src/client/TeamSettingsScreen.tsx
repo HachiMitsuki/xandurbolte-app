@@ -171,7 +171,7 @@ export function TeamSettingsScreen({ user, teamId, teams }: { user: PublicUser; 
             : roleLabels[member.role]}</td>
           <td data-label="入った日"><time dateTime={member.joined_at}>{localDate(new Date(member.joined_at))}</time></td>
           {can.canManage && <td data-label="メール">{member.email ?? ''}</td>}
-          {can.canManage && <td>{member.user_id !== user.id && <button className="goal-button" disabled={busy} aria-label={`${member.display_name}を外す`} onClick={() => { setError(''); setModal({ kind: 'remove', member }); }}>外す</button>}</td>}
+          {can.canManage && <td>{member.user_id !== user.id && <button className="goal-button danger" disabled={busy} aria-label={`${member.display_name}を外す`} onClick={() => { setError(''); setModal({ kind: 'remove', member }); }}>外す</button>}</td>}
         </tr>)}</tbody></table>}
       <p className="muted">管理する人: 招待・メンバーの権限の切り替えと外す・ゴールを消す・グループ名の変更と削除もできます。書ける人: ゴールを作る・直す・完了・移す。見るだけの人: 読む・コメントだけ。</p>
     </section>
@@ -182,7 +182,7 @@ export function TeamSettingsScreen({ user, teamId, teams }: { user: PublicUser; 
         <label htmlFor="invite-role">招待する人の権限<select id="invite-role" value={inviteRole} disabled={busy} onChange={(event) => setInviteRole(event.target.value as InvitationRole)}>
           {invitationRoles.map((item) => <option key={item} value={item}>{roleLabels[item]}</option>)}
         </select></label>
-        <button className="goal-button lime" disabled={busy} onClick={() => { void createInvitation(); }}>招待リンクを作る</button>
+        <button className="goal-button primary" disabled={busy} onClick={() => { void createInvitation(); }}>招待リンクを作る</button>
       </div>
       {errorIn('invite')}
       {created && <div className="key-secret invite-created">
@@ -201,15 +201,15 @@ export function TeamSettingsScreen({ user, teamId, teams }: { user: PublicUser; 
               <td data-label="権限">{roleLabels[invitation.role]}</td>
               <td data-label="期限"><time dateTime={invitation.expires_at}>{dateTimeLabel(invitation.expires_at)}</time></td>
               <td data-label="状態"><span className={`invite-state invite-${state.kind}`}>{state.label}</span></td>
-              <td>{state.revocable && <button className="goal-button" disabled={busy} aria-label={`${dateTimeLabel(invitation.created_at)}に作った招待を取り消す`} onClick={() => { setError(''); setModal({ kind: 'revoke', invitation }); }}>取り消す</button>}</td>
+              <td>{state.revocable && <button className="goal-button danger" disabled={busy} aria-label={`${dateTimeLabel(invitation.created_at)}に作った招待を取り消す`} onClick={() => { setError(''); setModal({ kind: 'revoke', invitation }); }}>取り消す</button>}</td>
             </tr>;
           })}</tbody></table>}
     </section>}
 
     <section className="team-panel danger-zone" aria-labelledby="danger-title"><h2 id="danger-title">抜ける・消す</h2>
       <div className="goal-actions">
-        <button className="goal-button" disabled={busy || !me} onClick={() => { setError(''); setModal({ kind: 'leave' }); }}>このグループから抜ける</button>
-        {can.canManage && <button className="goal-button" disabled={busy || !team} onClick={() => { setError(''); setModal({ kind: 'delete' }); }}>グループを消す</button>}
+        <button className="goal-button danger" disabled={busy || !me} onClick={() => { setError(''); setModal({ kind: 'leave' }); }}>このグループから抜ける</button>
+        {can.canManage && <button className="goal-button danger" disabled={busy || !team} onClick={() => { setError(''); setModal({ kind: 'delete' }); }}>グループを消す</button>}
       </div>
       <p className="muted">グループには管理する人が 1 人以上必要です。最後の管理する人は、抜ける前に、ほかの人を管理する人にしてください。</p>
     </section>
@@ -222,7 +222,7 @@ export function TeamSettingsScreen({ user, teamId, teams }: { user: PublicUser; 
         {modal.kind === 'delete' && <p>「<strong>{teamName}</strong>」を消します。<strong>グループのゴール・コメントは、メンバー全員から見えなくなります。元には戻せません。</strong></p>}
         {error && <p className="error-message" role="alert">{error}</p>}
         <div className="goal-actions dialog-actions"><button type="button" className="goal-button" disabled={busy} onClick={() => { setModal(null); setError(''); }}>やめる</button>
-          <button className="goal-button primary" disabled={busy}>{busy ? '処理しています…' : modal.kind === 'leave' ? '抜ける' : modal.kind === 'remove' ? '外す' : modal.kind === 'revoke' ? '取り消す' : '消す'}</button></div>
+          <button className="goal-button danger" disabled={busy}>{busy ? '処理しています…' : modal.kind === 'leave' ? '抜ける' : modal.kind === 'remove' ? '外す' : modal.kind === 'revoke' ? '取り消す' : '消す'}</button></div>
       </form>
     </GoalDialog>}
   </section>;

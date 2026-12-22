@@ -94,6 +94,22 @@ pub fn uuid(t: &str) -> bool {
             .enumerate()
             .all(|(i, b)| if [8, 13, 18, 23].contains(&i) { b == b'-' } else { b.is_ascii_hexdigit() })
 }
+/// A request's conversation ID is either empty (a new conversation) or a UUID (a reply that resumes one). The ID
+/// follows `--resume` / `resume` on the AI's command line, so anything else (such as `--dangerously-skip-permissions`)
+/// is never passed: the request fails with BAD_SESSION before the AI starts (2026-12-19; the server also accepts and
+/// hands out only UUIDs).
+pub fn session_ok(t: &str) -> bool {
+    t.is_empty() || uuid(t)
+}
+pub const BAD_SESSION: &str = "The conversation ID is not a UUID, so the reply was not run.";
+/// A claimed request whose conversation ID is there but not a string (a number, a list...) would read as empty
+/// (`s`) and start a new conversation. It is turned into a text that is not a UUID, so every way of running it
+/// (in-app and hidden console refuse it, headless fails with BAD_SESSION) treats it like any other bad ID.
+pub fn mark_bad_session(request: &mut Record) {
+    if request.get("claude_session_id").is_some_and(|v| !v.is_null() && !v.is_string()) {
+        put(request, "claude_session_id", "not-a-string");
+    }
+}
 pub fn inapp_id(t: &str) -> bool {
     token(t, 80)
 }
@@ -127,18 +143,17 @@ pub fn effort(t: &str) -> bool {
 pub fn limit_text(t: &str, max: usize) -> String {
     t.chars().take(max).collect()
 }
-pub fn clean_title(t: &str) -> String {
-    // Unicode Cc, Cf, Zl and Zp (including supplementary-plane format characters).
-    let text: String = t
-        .chars()
-        .filter(|&c| {
-            !c.is_control()
-                && !matches!(c as u32,
+/// Unicode Cc, Cf, Zl and Zp (including supplementary-plane format characters): characters that are not seen but can
+/// break a line or turn the text around. Used for window names and, since 2026-12-19, to refuse a check command.
+pub fn invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(c as u32,
         0xad|0x600..=0x605|0x61c|0x6dd|0x70f|0x890..=0x891|0x8e2|0x180e|0x200b..=0x200f|
         0x2028..=0x202e|0x2060..=0x2064|0x2066..=0x206f|0xfeff|0xfff9..=0xfffb|0x110bd|0x110cd|
         0x13430..=0x1343f|0x1bca0..=0x1bca3|0x1d173..=0x1d17a|0xe0001|0xe0020..=0xe007f)
-        })
-        .collect();
+}
+pub fn clean_title(t: &str) -> String {
+    let text: String = t.chars().filter(|&c| !invisible(c)).collect();
     limit_text(text.trim(), 80)
 }
 pub fn title(r: &Record) -> String {

@@ -13,9 +13,9 @@ describe('Claude依頼の可視性とD1の読み取り範囲', () => {
   const comment = (userId: string, goalId: string): GoalComment => ({ id: crypto.randomUUID(), user_id: userId,
     goal_id: goalId, email: `${userId}@example.com`, text: '変更', created_at: later, deleted_at: null, ai_name: 'Claude' });
   const request = (userId: string, goalId: string, id = `${userId}-${goalId}`): ClaudeRequest => ({
-    id, user_id: userId, goal_id: goalId, machine_id: machine(userId).id, target: 'machine', lease_until: null, stale_notified_at: null, text: '依頼', model: 'sonnet', effort: null, requested_by: '本人', status: 'queued',
+    id, user_id: userId, goal_id: goalId, machine_id: machine(userId).id, target: 'machine', lease_until: null, stale_notified_at: null, text: '依頼', model: 'sonnet', effort: null, requested_by: '本人', requested_via: 'app', status: 'queued',
     check_command: null, check_status: null, check_output: null, check_attempts: 0,
-    pending_text: null, claude_session_id: null, result: null, error: null, created_at: now, updated_at: now, started_at: null, finished_at: null,
+    signed_request: null, signed_reply: null, pending_text: null, pending_by: null, pending_via: null, claude_session_id: null, result: null, error: null, created_at: now, updated_at: now, started_at: null, finished_at: null,
   });
   function read(id: string) { return fixture.sqlite.prepare('SELECT * FROM claude_requests WHERE id = ?').get(id); }
   function plans() {
@@ -77,7 +77,7 @@ describe('Claude依頼の可視性とD1の読み取り範囲', () => {
         const before = read(id), beforeGoal = fixture.sqlite.prepare('SELECT * FROM goals WHERE id = ?').get(goalId);
         const store = fixture.stores.claudeRequests;
         const saved = operation === 'create' ? await store.create(request(userId, goalId, `new-${id}`), c)
-          : operation === 'reply' ? await store.reply(userId, id, '返事', c)
+          : operation === 'reply' ? await store.reply(userId, id, '返事', { name: '本人', via: 'app' }, c)
           : operation === 'cancel' ? await store.cancel(userId, id, later)
           : await store.finish(machine(userId), id, { status: 'done', result: '結果', claude_session_id: 'session', error: null }, c, '結果');
         expect(saved, `${operation}: ${userId}: ${goalId}`).toBe(allowed.has(goalId)); plans();

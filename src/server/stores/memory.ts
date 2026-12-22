@@ -1,4 +1,4 @@
-import type { ApiKeyRecord, SessionRecord, Stores, UserRecord } from './types';
+import type { ApiKeyRecord, MachineRecord, OAuthClientRecord, OAuthCodeRecord, OAuthTokenRecord, SessionRecord, Stores, UserRecord } from './types';
 import { createMemoryGrokQuestionStore } from './grok-memory';
 import { createMemoryGoalState, createMemoryGoalStores } from './goals-memory';
 import { createMemoryClaudeStores } from './claude-memory';
@@ -11,6 +11,16 @@ export function createMemoryStores(): Stores {
   const users = new Map<string, UserRecord>();
   const sessions = new Map<string, SessionRecord>();
   const keys = new Map<string, ApiKeyRecord>();
+  const machines = new Map<string, MachineRecord>();
+  const oauthClients = new Map<string, OAuthClientRecord>();
+  const oauthCodes = new Map<string, OAuthCodeRecord>();
+  const oauthTokens = new Map<string, OAuthTokenRecord>();
+  const usedRefresh = new Map<string, { token_id: string; expires_at: string }>();
+  function revokeGrant(token: OAuthTokenRecord, now: string) {
+    token.revoked_at ??= now;
+    const key = keys.get(token.api_key_id);
+    if (key) key.revoked_at ??= now;
+  }
   const goalState = createMemoryGoalState();
   const goalStores = createMemoryGoalStores(goalState);
   const copy = <T>(value: T | undefined): T | null => value ? { ...value } : null;
@@ -19,8 +29,98 @@ export function createMemoryStores(): Stores {
     grokQuestions: createMemoryGrokQuestionStore(),
     lineNotifications: createMemoryLineNotificationStore(),
     ...goalStores,
-    ...createMemoryClaudeStores(goalStores, goalState),
+    ...createMemoryClaudeStores(goalStores, goalState, users, keys, machines),
     ...createMemoryTeamStores(goalState, users),
+    oauth: {
+      async createClient(client, limit) {
+        if (limit.hourly > 0) {
+          let count = 0;
+          for (const previous of oauthClients.values()) {
+            if (previous.registration_ip_hash !== null && limit.countHashes.includes(previous.registration_ip_hash)
+              && previous.created_at >= limit.hourlySince) {
+              if (++count >= limit.hourly) return false;
+            }
+          }
+        }
+        if (oauthClients.has(client.id)) throw new Error('Duplicate client');
+        oauthClients.set(client.id, { ...client, redirect_uris: [...client.redirect_uris] });
+        return true;
+      },
+      async deleteUnusedClients(before, now) {
+        const used = new Set([...oauthTokens.values()].map((token) => token.client_id));
+        for (const code of oauthCodes.values()) {
+          if (code.used_at === null && code.expires_at > now) used.add(code.client_id);
+        }
+        const size = oauthClients.size;
+        for (const [id, client] of oauthClients) {
+          if (client.created_at < before && !used.has(id)) oauthClients.delete(id);
+        }
+        return size - oauthClients.size;
+      },
+      async findClient(id) { const c = oauthClients.get(id); return c ? { ...c, redirect_uris: [...c.redirect_uris] } : null; },
+      async createCode(code) {
+        if (!users.has(code.user_id)) throw new Error('Unknown user ID');
+        if (oauthCodes.has(code.code_hash)) throw new Error('Duplicate code');
+        oauthCodes.set(code.code_hash, { ...code });
+      },
+      async findCode(hash) { return copy(oauthCodes.get(hash)); },
+      async consumeCode(hash, now, tokenId) {
+        const code = oauthCodes.get(hash);
+        if (!code || code.used_at !== null || !(code.expires_at > now)) return false;
+        code.used_at = now;
+        code.grant_token_id = tokenId;
+        return true;
+      },
+      async revokeReusedCode(codeHash, now) {
+        const code = oauthCodes.get(codeHash);
+        if (!code) return;
+        code.reused_at ??= now;
+        const token = code.grant_token_id && oauthTokens.get(code.grant_token_id);
+        if (token) revokeGrant(token, now);
+      },
+      async createGrant(key, token, codeHash) {
+        const code = oauthCodes.get(codeHash);
+        if (code && code.reused_at !== null) return false;
+        if (!users.has(key.user_id)) throw new Error('Unknown user ID');
+        if (keys.has(key.id) || [...keys.values()].some((item) => item.key_hash === key.key_hash)) throw new Error('Duplicate key');
+        if (oauthTokens.has(token.id) || [...oauthTokens.values()].some((t) => t.access_hash === token.access_hash || t.refresh_hash === token.refresh_hash)) throw new Error('Duplicate token');
+        keys.set(key.id, { ...key });
+        oauthTokens.set(token.id, { ...token });
+        return true;
+      },
+      async findByAccessHash(hash, now) {
+        const token = [...oauthTokens.values()].find((t) => t.access_hash === hash);
+        if (!token || token.revoked_at !== null || !(token.access_expires_at > now)) return null;
+        const key = keys.get(token.api_key_id);
+        return key && key.revoked_at === null ? { ...key } : null;
+      },
+      async findByRefreshHash(hash, now) {
+        const token = [...oauthTokens.values()].find((t) => t.refresh_hash === hash);
+        if (!token || token.revoked_at !== null || !(token.refresh_expires_at > now)) return null;
+        const key = keys.get(token.api_key_id);
+        return key && key.revoked_at === null ? { ...token } : null;
+      },
+      async rotate(id, oldRefreshHash, next, now) {
+        const token = oauthTokens.get(id);
+        const matches = token !== undefined && token.revoked_at === null && token.refresh_hash === oldRefreshHash;
+        if (matches) {
+          usedRefresh.set(oldRefreshHash, { token_id: id, expires_at: token.refresh_expires_at });
+          Object.assign(token, next);
+        }
+        for (const [hash, used] of usedRefresh) {
+          if (used.expires_at <= now) usedRefresh.delete(hash);
+        }
+        return matches;
+      },
+      async revokeReusedRefresh(hash, now, clientId) {
+        const used = usedRefresh.get(hash);
+        if (!used || used.expires_at <= now) return false;
+        const token = oauthTokens.get(used.token_id);
+        if (!token || (clientId !== undefined && token.client_id !== clientId)) return false;
+        revokeGrant(token, now);
+        return true;
+      },
+    },
     apiKeys: {
       async listActive(userId) {
         return [...keys.values()].filter((key) => key.user_id === userId && key.revoked_at === null)
@@ -38,6 +138,9 @@ export function createMemoryStores(): Stores {
         const key = keys.get(id);
         if (!key || key.user_id !== userId || key.revoked_at !== null) return false;
         key.revoked_at = now;
+        for (const machine of machines.values()) {
+          if (machine.user_id === userId && machine.created_by_key_id === id && machine.revoked_at === null) machine.revoked_at = now;
+        }
         return true;
       },
     },
@@ -51,7 +154,7 @@ export function createMemoryStores(): Stores {
         if ([...users.values()].some((existing) => existing.email === user.email)) return false;
         if (limits && !withinSignupLimits(users.values(), limits)) return false;
         if (users.has(user.id)) throw new Error('Duplicate user ID');
-        users.set(user.id, { ...user });
+        users.set(user.id, { ...user, signing_required: 0 });
         return true;
       },
       // 足せるかの確かめから goals.create まで await をはさまない（同時に呼んでも 1 件。D1 版の 1 回の batch と同じ）。

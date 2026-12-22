@@ -56,7 +56,7 @@ describe.each(['memory', 'D1 SQL'] as const)('グループのゴールと AI の
       Authorization: `Bearer ${pcs[who]!.secret}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   }
   const finish = (who: Who, id: string, result = '終わりました') =>
-    machine(who, `requests/${id}/finish`, { status: 'done', result, claude_session_id: 'session-1', error: null });
+    machine(who, `requests/${id}/finish`, { status: 'done', result, claude_session_id: '44444444-4444-4444-8444-444444444444', error: null });
   async function join(who: Who, role: 'editor' | 'viewer') {
     const { secret } = await call(`teams/${teamId}/invitations`, 'POST', { role }, 'admin', 201);
     await call('invitations/accept', 'POST', { token: secret, display_name: `${who}さん` }, who, 201);
@@ -316,7 +316,7 @@ describe.each(['memory', 'D1 SQL'] as const)('グループのゴールと AI の
     }
 
     const claimed = await (await machine('editor', 'claim')).json();
-    expect(claimed).toEqual({ id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: 'editorのPC', model: 'opus', effort: 'high', claude_session_id: null, check_command: null,
+    expect(claimed).toEqual({ signed_request: null, signed_reply: null, id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: 'editorのPC', model: 'opus', effort: 'high', claude_session_id: null, check_command: null,
       prompt: `/goal 頼んだ人: 本人\nパソコン名: editorのPC\n使うモデル: Opus（effort: high）\nゴール名: ${goal.title}\nゴール ID: ${goal.id}\nグループ『家族』のゴール（グループ ID: ${teamId}）\n頼まれたこと: 調べて\n\n${requestInstructions}\n\n${goalCondition}` });
     expect((await machine('admin', 'claim')).status).toBe(204);
     tick();

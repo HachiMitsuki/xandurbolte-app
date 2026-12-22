@@ -1,0 +1,65 @@
+body {
+  height: auto;
+  min-height: 100%;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.card {
+  overflow-wrap: anywhere;
+}
+
+h2,
+dt {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 14px 0 4px;
+}
+
+dd,
+.current {
+  margin: 0 0 12px;
+  white-space: pre-wrap;
+  word-break: normal;
+  unicode-bidi: plaintext;
+}
+
+.caution {
+  color: var(--error);
+  font-weight: 600;
+  border-inline-start: 4px solid currentColor;
+  padding-inline-start: 12px;
+}
+
+/* 見えない字の印。サーバーの文は字としてしか入らないので、この枠は作れない（元から書かれた「[U+…]」と見分ける）。 */
+.mark {
+  font-family: Consolas, monospace;
+  font-weight: 700;
+  /* 字は札の色（明るい画面は白・暗い画面は濃い色）。赤の上で両方とも読めるように。 */
+  color: var(--card);
+  background: var(--error);
+  border: 2px solid var(--error);
+  border-radius: 4px;
+  padding: 0 3px;
+  margin: 0 1px;
+  unicode-bidi: isolate;
+}
+
+#fingerprint {
+  font-family: Consolas, monospace;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.message.error {
+  margin-bottom: 12px;
+}
+
+@media (max-width: 440px) {
+  body {
+    padding: 12px;
+  }
+
+  .card {
+    padding: 18px;
+  }
+}

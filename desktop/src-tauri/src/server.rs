@@ -79,7 +79,7 @@ impl ProbeError {
                 "サーバーにつなげませんでした。住所とネットワークを確かめてください。"
             }
             Self::NotXandurbolte => {
-                "この住所は Xandurbolte のサーバーではないようです。住所をもう一度確かめてください。"
+                "この住所は Yuirelay のサーバーではないようです。住所をもう一度確かめてください。"
             }
             Self::NotReady => {
                 "このサーバーはまだ準備中です（データベースがつながっていません）。用意した人に確かめてください。"
@@ -201,7 +201,7 @@ fn ensure_crypto_provider() {
     }
 }
 
-/// `/api/auth/me` に 1 回つなぎ、Xandurbolte のサーバーか確かめる。
+/// `/api/auth/me` に 1 回つなぎ、Yuirelay のサーバーか確かめる。
 /// ログインしていないので、正しいサーバーなら 401 と `{"error": "..."}` が返る。
 pub async fn probe(server: &Url) -> Result<(), ProbeError> {
     ensure_crypto_provider();
@@ -371,7 +371,7 @@ mod tests {
         // ふつうのサイト: 404 の HTML、または何でも 200 で返す HTML
         assert_eq!(judge_probe(404, false, b"<html></html>"), Err(ProbeError::NotXandurbolte));
         assert_eq!(judge_probe(200, false, b"<html></html>"), Err(ProbeError::NotXandurbolte));
-        // JSON でも Xandurbolte の形ではない
+        // JSON でも Yuirelay の形ではない
         assert_eq!(judge_probe(401, true, br#"{"message":"no"}"#), Err(ProbeError::NotXandurbolte));
         assert_eq!(judge_probe(200, true, br#"{"ok":true}"#), Err(ProbeError::NotXandurbolte));
         // D1 が未接続のサーバーと、そのほかの 503

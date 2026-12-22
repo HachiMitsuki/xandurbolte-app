@@ -1,7 +1,7 @@
 use crate::{
     check, claude, codex,
     http::{self, Origin},
-    inapp, runs, sessions,
+    inapp, runs, sessions, signing,
     util::*,
     winapi, worktree,
 };
@@ -66,6 +66,7 @@ impl Log {
                 | "Desktop app open failed."
                 | "Heartbeat failed."
                 | "At capacity."
+                | "Already watched; not started again."
                 | "Check passed."
                 | "Check failed; asking for a fix."
                 | "Check failed."
@@ -134,6 +135,82 @@ pub fn beat_ids(watched: &[String], blocking: &str) -> Vec<String> {
     }
     ids
 }
+/// True while a run waits to be told apart by its new conversation in a way that needs every other new
+/// conversation to belong to someone else: a desktop or in-app run takes the first new conversation of its folder
+/// (`runs::find_session`), so no request is claimed meanwhile. A run in a hidden console is told apart by the
+/// process tree of its own console (`update_remote`), so it does not hold claims back (2026-12-21: before, each
+/// new run held the next claim for a minute).
+pub fn waits_for_session(running: &[Record]) -> bool {
+    running.iter().any(|r| s(r, "session").is_empty() && s(r, "kind") != "remote")
+}
+/// One answer of the server to a claim.
+pub enum Claimed {
+    /// 204: no request waits.
+    Nothing,
+    /// Any other status than 200 and 204.
+    Rejected,
+    /// 200: a request (it has a string id).
+    Request(Record),
+}
+/// What `claim_while_room` needs from the receiver. A trait so the loop is tested without a server or a Claude.
+pub trait Claims {
+    /// Asks the server for one request; `running` (the requests this PC watches now) goes with the claim.
+    fn claim(&mut self, running: usize) -> Result<Claimed>;
+    /// Starts a claimed request (its signature is checked first). Ok(false) ends the cycle (a result could not be sent).
+    fn start(&mut self, request: Record, watched: &[String]) -> Result<bool>;
+    /// The requests this PC watches now (desktop-runs.json).
+    fn watched(&mut self) -> Result<Vec<Record>>;
+    /// Keeps the leases of the watched requests alive (at most every 50 seconds).
+    fn beat(&mut self, running: &[Record]);
+    /// Writes a line of receiver.log.
+    fn note(&mut self, line: &'static str);
+}
+/// The claims of one cycle: one request after another while this PC has room (2026-12-21, goal
+/// 9e3aec3a-8f06-4864-b52e-1bb6cde63d71). Before, a cycle claimed one request and the next claim came 60 seconds
+/// after the last log line (`wait`), so requests sent together started a minute apart each. The claims stop when
+/// - this PC watches as many requests as its `max_parallel` (`At capacity.`) or nothing waits (`No request.`);
+///   the log line keeps the one-minute rhythm of `wait` (it waits 60 seconds after the last log line);
+/// - the server hands out a request this PC already watches: it is never started a second time;
+/// - the request just started is not watched afterwards (it ran headless and is done, its signature was refused,
+///   it could not start): a headless run blocked the loop, so the watched runs are looked at first;
+/// - a run waits for its conversation in a way that needs the others to be told apart first (`waits_for_session`);
+/// - the claims went on past `until` (worktrees made slowly on a busy disk): the finished runs are looked at first.
+///
+/// Between claims the leases are kept alive, and every claim carries the count of the watched runs as it is now.
+/// Ok(false): the cycle ends as failed (the claim was rejected, or a result could not be sent).
+pub fn claim_while_room(r: &mut impl Claims, max: Option<u64>, mut running: Vec<Record>, until: Instant) -> Result<bool> {
+    loop {
+        if at_capacity(running.len(), max) {
+            r.note("At capacity.");
+            return Ok(true);
+        }
+        let request = match r.claim(running.len())? {
+            Claimed::Nothing => {
+                r.note("No request.");
+                return Ok(true);
+            }
+            Claimed::Rejected => {
+                r.note("Claim rejected.");
+                return Ok(false);
+            }
+            Claimed::Request(request) => request,
+        };
+        let id = s(&request, "id").to_owned();
+        let watched: Vec<String> = running.iter().map(|w| s(w, "id").to_owned()).collect();
+        if watched.contains(&id) {
+            r.note("Already watched; not started again.");
+            return Ok(true);
+        }
+        if !r.start(request, &watched)? {
+            return Ok(false);
+        }
+        running = r.watched()?;
+        if !running.iter().any(|w| s(w, "id") == id) || waits_for_session(&running) || Instant::now() >= until {
+            return Ok(true);
+        }
+        r.beat(&running);
+    }
+}
 pub struct Receiver {
     pub dir: PathBuf,
     pub home: PathBuf,
@@ -146,6 +223,9 @@ pub struct Receiver {
     beat: Option<Instant>,
     /// How often the side thread of `beat_while` sends a heartbeat: 60 seconds (tests shorten it).
     pub beat_every: Duration,
+    /// How long the claims of one cycle may go on (`claim_while_room`): 2 minutes. Making a worktree takes 3 to
+    /// 18 seconds; on a busy disk up to 5 minutes, and the finished runs must not wait for a whole row of them.
+    pub claim_for: Duration,
 }
 pub enum Outcome {
     Pending,
@@ -161,7 +241,17 @@ impl Receiver {
             return Err(());
         }
         let log = Log::new(&dir);
-        Ok(Self { dir, home, config, origin, key, log, beat: None, beat_every: Duration::from_secs(60) })
+        Ok(Self {
+            dir,
+            home,
+            config,
+            origin,
+            key,
+            log,
+            beat: None,
+            beat_every: Duration::from_secs(60),
+            claim_for: Duration::from_secs(120),
+        })
     }
     fn path(&self, name: &str) -> PathBuf {
         self.dir.join(name)
@@ -276,11 +366,12 @@ impl Receiver {
             Ok::<_, ()>(())
         })();
     }
-    fn save_outbox(&self, id: &str, payload: &Value) -> Result<()> {
-        winapi::write_protected(
-            &self.path("finish.dpapi"),
-            &json!({"id":id,"payload":normalize_payload(payload)}).to_string(),
-        )
+    fn save_outbox(&self, source: &Record, payload: &Value) -> Result<()> {
+        // Save the result before updating the session index. A failed index write can then
+        // be retried by send_outbox without launching the same signed request a second time.
+        let mut saved = record(json!({"id":s(source,"id"),"payload":normalize_payload(payload)}))?;
+        signing::inherit(source, &mut saved);
+        winapi::write_protected(&self.path("finish.dpapi"), &Value::Object(saved).to_string())
     }
     pub fn send_outbox(&mut self) -> bool {
         let path = self.path("finish.dpapi");
@@ -290,6 +381,7 @@ impl Receiver {
         let result = (|| -> Result<bool> {
             let text = winapi::read_protected(&path)?;
             let saved = record(serde_json::from_str(&text.0).map_err(|_| ())?)?;
+            signing::remember(&self.dir, &saved, saved.get("payload").ok_or(())?)?;
             let (status, _) = http::post(
                 &self.origin,
                 &format!("/api/machine/requests/{}/finish", escape(s(&saved, "id"))),
@@ -421,6 +513,7 @@ impl Receiver {
             )?;
             launcher = Some(pid);
             let mut run = runs::base(request, "remote", now, known);
+            signing::inherit(request, &mut run);
             put(&mut run, "launcher_pid", pid);
             put(&mut run, "launcher_start", winapi::process_stamp(pid).unwrap_or_default());
             // Where the run works (its conversation is told apart by this folder) and whether it is a worktree.
@@ -542,15 +635,25 @@ impl Receiver {
             fs::create_dir_all(&dir).map_err(|_| ())?;
             let now = now_ms();
             let goal_title = request.get("goal").and_then(|v| v.get("title")).map(scalar_string).unwrap_or_default();
+            let mut job = json!({
+                "id":id, "model":model, "effort":s(request,"effort"), "prompt":s(request,"prompt"),
+                "goal_title":goal_title, "claude_session_id":session
+            });
+            if signing::verified(request) {
+                job["check_command"] = request.get("check_command").cloned().unwrap_or_default();
+            }
             let trigger = if !session.is_empty() {
-                winapi::write_protected(&dir.join(format!("reply-{id}.dpapi")),&json!({"id":id,"model":model,"effort":s(request,"effort"),"prompt":s(request,"prompt"),"claude_session_id":session,"app_session":app,"goal_title":goal_title}).to_string())?;
+                job["app_session"] = json!(app);
+                winapi::write_protected(&dir.join(format!("reply-{id}.dpapi")), &job.to_string())?;
                 json!({"id":id,"action":"send","app_session":app,"at_ms":now})
             } else {
-                winapi::write_protected(&dir.join(format!("job-{model}-{id}.dpapi")),&json!({"id":id,"model":model,"effort":s(request,"effort"),"prompt":s(request,"prompt"),"title":remote_name(request),"goal_title":goal_title}).to_string())?;
+                job["title"] = json!(remote_name(request));
+                winapi::write_protected(&dir.join(format!("job-{model}-{id}.dpapi")), &job.to_string())?;
                 json!({"id":id,"action":"run","task":task,"at_ms":now})
             };
             inapp::write_json(&dir.join(format!("trigger-{id}.json")), &trigger)?;
             let mut run = runs::base(request, "inapp", now, known);
+            signing::inherit(request, &mut run);
             put(&mut run, "mode", if session.is_empty() { "new" } else { "reply" });
             put(&mut run, "model", model);
             put(&mut run, "task", task);
@@ -574,7 +677,9 @@ impl Receiver {
     /// `ids`: every watched request (this one included), kept alive while a headless fallback blocks the loop.
     fn fallback(&mut self, job: Record, ids: &[String]) -> Outcome {
         // The effort rides along in the job file so a run that falls back to the usual way still gets --effort.
-        let request=record(json!({"id":s(&job,"id"),"prompt":s(&job,"prompt"),"model":s(&job,"model"),"effort":s(&job,"effort"),"claude_session_id":s(&job,"claude_session_id"),"goal":{"title":s(&job,"goal_title")}})).unwrap_or_default();
+        let mut request = job;
+        let goal = json!({"title":s(&request,"goal_title")});
+        put(&mut request, "goal", goal);
         inapp::remove_files(&self.app(), s(&request, "id"));
         self.log.write("In-app run not taken; using the usual way.");
         if yes(&self.config, "remote_control") {
@@ -583,8 +688,7 @@ impl Receiver {
             }
         }
         // Headless blocks the loop (up to an hour); before 2026-12-17 nothing kept any lease alive here.
-        let ids = beat_ids(ids, s(&request, "id"));
-        Outcome::Finish(self.beat_while(&ids, || self.run_ai(&request)))
+        Outcome::Finish(self.headless(&request, ids))
     }
     fn update_inapp(&mut self, run: &mut Record, taken: &[String], ids: &[String]) -> Result<Outcome> {
         let id = s(run, "id").to_owned();
@@ -722,7 +826,8 @@ impl Receiver {
                 Outcome::Pending => {
                     index += 1;
                 }
-                Outcome::Replace(replacement) => {
+                Outcome::Replace(mut replacement) => {
+                    signing::inherit(run, &mut replacement);
                     all[index] = replacement;
                     self.save_runs(&all)?;
                     index += 1;
@@ -730,7 +835,7 @@ impl Receiver {
                 Outcome::Finish(payload) => {
                     // A run in its own worktree is committed and merged into the working folder first (worktree.rs).
                     let payload = self.settle(run, payload);
-                    self.save_outbox(s(run, "id"), &payload)?;
+                    self.save_outbox(run, &payload)?;
                     self.log.write("Desktop run finished.");
                     all.remove(index);
                     self.save_runs(&all)?;
@@ -773,117 +878,103 @@ impl Receiver {
                 return false;
             }
         };
-        if running.iter().any(|r| s(r, "session").is_empty()) {
+        if waits_for_session(&running) {
             return true;
         }
-        let count = running.len();
         let watched: Vec<String> = running.iter().map(|r| s(r, "id").to_owned()).collect();
-        drop(running);
         let _ = self.update_kept();
         // Worktrees nothing runs in any more are merged (what changed later) and removed (worktree.rs).
         for log in worktree::sweep(&self.dir, &self.home, &self.config, &watched) {
             self.log.write(log);
         }
-        // The log line keeps the one-minute rhythm of wait() (it waits 60 s after the last log line).
-        if at_capacity(count, limit(&self.config)) {
-            self.log.write("At capacity.");
-            return true;
-        }
-        let result = (|| -> Result<bool> {
-            let (status, body) =
-                http::post(&self.origin, "/api/machine/claim", &self.key.0, &claim_body(count, capacity(&self.config)))?;
-            if status == 204 {
-                self.log.write("No request.");
-                return Ok(true);
-            }
-            if status != 200 {
-                self.log.write("Claim rejected.");
-                return Ok(false);
-            }
-            let request = record(serde_json::from_slice(&body).map_err(|_| ())?)?;
-            if !request.get("id").is_some_and(Value::is_string) || !request.get("prompt").is_some_and(Value::is_string)
-            {
-                return Err(());
-            }
-            self.log.write("Request started.");
-            // Codex only runs headless: in_app / remote_control / run_in_desktop are not looked at.
-            let codex_run = codex::is_codex(&self.config);
-            if !codex_run && yes(&self.config, "in_app") {
-                if !inapp::listener(&self.app(), now_ms()) {
-                    self.log.write("In-app listener not running; using the usual way.");
-                } else if self.start_inapp(&request).is_some() {
-                    return Ok(true);
-                }
-            }
-            if codex_run {
-            } else if yes(&self.config, "remote_control") {
-                if self.start_remote(&request, false).is_some() {
-                    return Ok(true);
-                }
-            } else if yes(&self.config, "run_in_desktop") {
-                self.log.write("Desktop run unavailable; running headless.");
-            }
-            // A headless run blocks this loop (up to an hour), so a side thread keeps the heartbeat going, for the
-            // runs watched in hidden consoles too (their leases would run out in 15 minutes otherwise).
-            // Stage 4: with a check command, a result is checked; a failure resumes the conversation once to fix it.
-            let ids = beat_ids(&watched, s(&request, "id"));
-            let (payload, verdict) = self.beat_while(&ids, || {
-                let first = self.run_ai(&request);
-                let command = request.get("check_command").and_then(Value::as_str).unwrap_or("").trim();
-                if command.is_empty() || first["status"] != "done" {
-                    return (first, None);
-                }
-                let checked = check::run(&self.config, command, &self.key.0);
-                if checked.passed {
-                    return (with_check(&first, true, &checked.tail, 1, ""), Some(true));
-                }
-                let session = first["claude_session_id"].as_str().filter(|s| uuid(s)).unwrap_or("").to_owned();
-                if session.is_empty() {
-                    let error = "The check command failed and Claude could not be asked for a fix.";
-                    return (with_check(&first, false, &checked.tail, 1, error), Some(false));
-                }
-                let mut fix = request.clone();
-                put(&mut fix, "claude_session_id", session);
-                put(&mut fix, "prompt", check::fix_prompt(command, checked.code, &checked.tail));
-                let second = self.run_ai(&fix);
-                if second["status"] != "done" {
-                    // Waiting goes back as it is (a reply brings the check back); a failure keeps the first output.
-                    let failed = second["status"] == "failed";
-                    return if failed {
-                        (with_check(&second, false, &checked.tail, 1, "Claude failed while fixing the check."), Some(false))
-                    } else {
-                        (second, None)
-                    };
-                }
-                let again = check::run(&self.config, command, &self.key.0);
-                let error = "The check command failed twice (the second time after asking Claude for a fix).";
-                (with_check(&second, again.passed, &again.tail, 2, error), Some(again.passed))
-            });
-            match verdict {
-                Some(true) => self.log.write("Check passed."),
-                Some(false) => self.log.write("Check failed."),
-                None => {}
-            }
-            self.save_outbox(s(&request, "id"), &payload)?;
-            self.log.write("Request finished; result saved.");
-            let sent = self.send_outbox();
-            let session = payload["claude_session_id"].as_str().unwrap_or("");
-            if !codex_run
-                && !yes(&self.config, "remote_control")
-                && self.config.get("open_in_desktop") != Some(&Value::Bool(false))
-                && uuid(session)
-            {
-                self.log.write(open_in_desktop(winapi::desktop_app_installed, || winapi::open_session(session)));
-            }
-            Ok(sent)
-        })();
-        match result {
+        // One request after another while there is room (claim_while_room), not one a minute.
+        let max = limit(&self.config);
+        let until = Instant::now() + self.claim_for;
+        match claim_while_room(self, max, running, until) {
             Ok(ok) => ok,
             Err(()) => {
                 self.log.write("Cycle failed.");
                 false
             }
         }
+    }
+    fn start_request(&mut self, request: Record, watched: &[String]) -> Result<bool> {
+        self.log.write("Request started.");
+        // Codex only runs headless: in_app / remote_control / run_in_desktop are not looked at.
+        let codex_run = codex::is_codex(&self.config);
+        if !codex_run && yes(&self.config, "in_app") {
+            if !inapp::listener(&self.app(), now_ms()) {
+                self.log.write("In-app listener not running; using the usual way.");
+            } else if self.start_inapp(&request).is_some() {
+                return Ok(true);
+            }
+        }
+        if !codex_run {
+            if yes(&self.config, "remote_control") {
+                if self.start_remote(&request, false).is_some() {
+                    return Ok(true);
+                }
+            } else if yes(&self.config, "run_in_desktop") {
+                self.log.write("Desktop run unavailable; running headless.");
+            }
+        }
+        let payload = self.headless(&request, watched);
+        self.save_outbox(&request, &payload)?;
+        self.log.write("Request finished; result saved.");
+        let sent = self.send_outbox();
+        let session = payload["claude_session_id"].as_str().unwrap_or("");
+        if !codex_run
+            && !yes(&self.config, "remote_control")
+            && self.config.get("open_in_desktop") != Some(&Value::Bool(false))
+            && uuid(session)
+        {
+            self.log.write(open_in_desktop(winapi::desktop_app_installed, || winapi::open_session(session)));
+        }
+        Ok(sent)
+    }
+    fn headless(&mut self, request: &Record, watched: &[String]) -> Value {
+        // A headless run blocks this loop (up to an hour), so a side thread keeps the heartbeat going, for the
+        // runs watched in hidden consoles too (their leases would run out in 15 minutes otherwise).
+        // Stage 4: with a check command, a result is checked; a failure resumes the conversation once to fix it.
+        let ids = beat_ids(watched, s(request, "id"));
+        let (payload, verdict) = self.beat_while(&ids, || {
+            let first = self.run_ai(request);
+            let command = request.get("check_command").and_then(Value::as_str).unwrap_or("").trim();
+            if command.is_empty() || first["status"] != "done" {
+                return (first, None);
+            }
+            let checked = check::run(&self.config, command, &self.key.0);
+            if checked.passed {
+                return (with_check(&first, true, &checked.tail, 1, ""), Some(true));
+            }
+            let session = first["claude_session_id"].as_str().filter(|s| uuid(s)).unwrap_or("").to_owned();
+            if session.is_empty() {
+                let error = "The check command failed and Claude could not be asked for a fix.";
+                return (with_check(&first, false, &checked.tail, 1, error), Some(false));
+            }
+            let mut fix = request.clone();
+            put(&mut fix, "claude_session_id", session);
+            put(&mut fix, "prompt", check::fix_prompt(command, checked.code, &checked.tail));
+            let second = self.run_ai(&fix);
+            if second["status"] != "done" {
+                // Waiting goes back as it is (a reply brings the check back); a failure keeps the first output.
+                let failed = second["status"] == "failed";
+                return if failed {
+                    (with_check(&second, false, &checked.tail, 1, "Claude failed while fixing the check."), Some(false))
+                } else {
+                    (second, None)
+                };
+            }
+            let again = check::run(&self.config, command, &self.key.0);
+            let error = "The check command failed twice (the second time after asking Claude for a fix).";
+            (with_check(&second, again.passed, &again.tail, 2, error), Some(again.passed))
+        });
+        match verdict {
+            Some(true) => self.log.write("Check passed."),
+            Some(false) => self.log.write("Check failed."),
+            None => {}
+        }
+        payload
     }
     /// Tells the server the watched requests are alive, so their lease does not run out (15 minutes) and the
     /// inbox does not say this PC went quiet. At most every 50 seconds; success writes nothing, so the log
@@ -907,5 +998,41 @@ impl Receiver {
                 break;
             }
         }
+    }
+}
+impl Claims for Receiver {
+    fn claim(&mut self, running: usize) -> Result<Claimed> {
+        let (status, body) =
+            http::post(&self.origin, "/api/machine/claim", &self.key.0, &claim_body(running, capacity(&self.config)))?;
+        match status {
+            204 => Ok(Claimed::Nothing),
+            200 => {
+                let request = record(serde_json::from_slice(&body).map_err(|_| ())?)?;
+                request.get("id").and_then(Value::as_str).ok_or(())?;
+                Ok(Claimed::Request(request))
+            }
+            _ => Ok(Claimed::Rejected),
+        }
+    }
+    fn start(&mut self, request: Record, watched: &[String]) -> Result<bool> {
+        let id = s(&request, "id").to_owned();
+        let dir = self.dir.clone();
+        match signing::dispatch(&dir, request, |r| self.start_request(r, watched)) {
+            Ok(result) => result,
+            Err(failure) => {
+                self.save_outbox(&record(json!({"id":id}))?, &failure)?;
+                self.log.write("Claim rejected.");
+                Ok(self.send_outbox())
+            }
+        }
+    }
+    fn watched(&mut self) -> Result<Vec<Record>> {
+        self.read_runs()
+    }
+    fn beat(&mut self, running: &[Record]) {
+        self.keep_alive(running);
+    }
+    fn note(&mut self, line: &'static str) {
+        self.log.write(line);
     }
 }

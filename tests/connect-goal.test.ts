@@ -142,7 +142,7 @@ describe.each(['memory', 'D1 SQL'] as const)('「PCとつなぐ」ゴール（%s
       const list = (await json(await api(`goals/${goalId}/claude-requests`))).requests as Json[];
       expect(list).toHaveLength(1);
       expect(list[0]).toMatchObject({ machine_id: machineId, target: 'machine', model: 'haiku', effort: 'low', text: connectTestText,
-        requested_by: connectTestRequestedBy, status: 'running' });
+        requested_by: connectTestRequestedBy, requested_via: 'auto', status: 'running' });
     });
 
     it('他人のゴールに結んだ鍵では、つながりの知らせもテストの依頼も作らない', async () => {
@@ -169,7 +169,7 @@ describe.each(['memory', 'D1 SQL'] as const)('「PCとつなぐ」ゴール（%s
     it('テストの依頼が done で終わるとゴールが完了する', async () => {
       const { goalId, secret } = await connected();
       expect(await goalDone(goalId)).toBeNull();
-      expect((await finishTest(secret, goalId, { status: 'done', result: 'テストOK', claude_session_id: 'abc' })).status).toBe(204);
+      expect((await finishTest(secret, goalId, { status: 'done', result: 'テストOK', claude_session_id: '66666666-6666-4666-8666-666666666666' })).status).toBe(204);
       expect(await goalDone(goalId)).toBe(now.toISOString());
       expect((await status()).test).toMatchObject({ status: 'done' });
     });
@@ -187,7 +187,7 @@ describe.each(['memory', 'D1 SQL'] as const)('「PCとつなぐ」ゴール（%s
       const created = (await json(retest)).test;
       expect((await status()).test).toMatchObject({ id: created.id, status: 'queued' });
       expect((await api('connect-goal/retest', 'POST', {})).status).toBe(409);
-      expect((await finishTest(secret, goalId, { status: 'done', result: 'テストOK', claude_session_id: 'abc' })).status).toBe(204);
+      expect((await finishTest(secret, goalId, { status: 'done', result: 'テストOK', claude_session_id: '66666666-6666-4666-8666-666666666666' })).status).toBe(204);
       expect(await goalDone(goalId)).not.toBeNull();
       // 眠っているパソコンではやり直せない
       expect((await api('connect-goal/retest', 'POST', {})).status).toBe(409);
@@ -205,7 +205,7 @@ describe.each(['memory', 'D1 SQL'] as const)('「PCとつなぐ」ゴール（%s
       await finishTest(secret, goalId, { status: 'failed', result: '', error: 'x' });
       const made = await json(await api(`goals/${goalId}/claude-requests`, 'POST', { machine_id: machineId, text: 'ふつうの依頼', model: 'sonnet' }));
       expect(made.request.id).toBeTruthy();
-      expect((await finishTest(secret, goalId, { status: 'done', result: 'ok', claude_session_id: 'abc' })).status).toBe(204);
+      expect((await finishTest(secret, goalId, { status: 'done', result: 'ok', claude_session_id: '66666666-6666-4666-8666-666666666666' })).status).toBe(204);
       expect(await goalDone(goalId)).toBeNull();
     });
   });

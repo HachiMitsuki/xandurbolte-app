@@ -101,7 +101,8 @@ function unregistered(value: unknown) {
 function sendMessage(options: PushOptions, access: Access, token: string, data: PushData) {
   const url = `https://fcm.googleapis.com/v1/projects/${options.config!.projectId}/messages:send`;
   return timed<Failure | null>(async (signal) => {
-    const response = await options.fetch(url, { method: 'POST', redirect: 'manual', signal,
+    const send = options.fetch;
+    const response = await send(url, { method: 'POST', redirect: 'manual', signal,
       headers: { Authorization: `Bearer ${access.token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: { token, data, android: { priority: 'HIGH', ttl: '86400s', collapse_key: data.tag } } }) });
     if (response.status === 200) return null;

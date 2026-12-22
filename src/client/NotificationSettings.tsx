@@ -46,7 +46,9 @@ export function NotificationSettings() {
   }
 
   return <section className="notification-settings">
-    <h2>スマホへの通知</h2>
+    <div className="section-heading"><h2>スマホへの通知</h2>
+      <button className="goal-button" onClick={() => setRevision((value) => value + 1)}>更新</button>
+    </div>
     {bridge ? <>
       <h3>このスマホ</h3>
       <p>アプリの通知設定　{bridge.pushConfigured() ? 'あり' : 'なし'}<br />
@@ -70,6 +72,5 @@ export function NotificationSettings() {
           : device.disabled_reason === 'unregistered' ? 'この端末にはもう届けられません' : '理由は不明です'}）</p>}
       </li>)}</ul>
     </>}
-    <button className="goal-button" onClick={() => setRevision((value) => value + 1)}>更新</button>
   </section>;
 }

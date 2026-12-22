@@ -13,8 +13,10 @@ export interface PushRuntime {
 }
 type PushContext = Pick<Context<AppEnv>, 'env' | 'executionCtx'> & { get(name: 'stores'): Stores };
 
+// Cloudflare の fetch を別のオブジェクトのメソッドとして呼ぶと Illegal invocation になるため、ここで包む。
+const defaultFetch: typeof fetch = (...args) => globalThis.fetch(...args);
 const options = (c: PushContext, now: string, runtime: PushRuntime) =>
-  ({ stores: c.get('stores'), now, config: fcmConfig(c.env), fetch: runtime.fetch ?? fetch });
+  ({ stores: c.get('stores'), now, config: fcmConfig(c.env), fetch: runtime.fetch ?? defaultFetch });
 
 export function backgroundPush(c: PushContext, now: string, runtime: PushRuntime, immediate = false) {
   const task = pushTick(options(c, now, runtime), immediate).catch(pushFailure);
@@ -53,7 +55,9 @@ export function createPushRoutes(now: () => Date, runtime: PushRuntime) {
     if (!isObject(data) || !isPushPlatform(data.platform) || !validToken(data.token)) {
       return c.json({ error: '端末の種類と通知の宛先を確認してください。' }, 400);
     }
-    return c.json(await c.get('stores').pushes.registerDevice(c.get('goalUser')!.id, data.platform, data.token, timestamp()), 201);
+    const device = await c.get('stores').pushes.registerDevice(c.get('goalUser')!.id, data.platform, data.token, timestamp());
+    if (!device) return c.json({ error: 'この端末の通知は、別のアカウントで受け取っています。そのアカウントでログアウトしてから、もう一度ためしてください。' }, 409);
+    return c.json(device, 201);
   });
   app.post('/devices/remove', async (c) => {
     const data: unknown = await c.req.json().catch(() => null);

@@ -1,13 +1,14 @@
+import { backgroundPush, type PushRuntime } from './push-routes';
 import { Hono } from 'hono';
 import type { AppEnv } from './app';
 import { isObject, validText } from './goal-validation';
 import { closeClaudeRequest, createClaudeRequest, findRequest, registerMachine, replyClaudeRequest, RequestFailure, requestEffortInvalidMessage, requestModelRequiredMessage } from './claude-service';
-import { anyMachineValue, checkCommandGuide, isRequestEffort, isRequestModel } from '../shared/claude-requests';
+import { anyMachineValue, appAuthor, checkCommandGuide, isRequestEffort, isRequestModel } from '../shared/claude-requests';
 import { findGoalAccess } from './goal-access';
 import { connectCodeMinutes, newConnectCode } from './machine-connect';
 import { dailyLimitMessage, logUnexpectedError } from './database-errors';
 
-export function createClaudeRoutes(now: () => Date) {
+export function createClaudeRoutes(now: () => Date, runtime: PushRuntime = {}) {
   const app = new Hono<AppEnv>();
   app.onError((error, c) => {
     if (error instanceof RequestFailure) return c.json({ error: error.message }, error.status);
@@ -49,6 +50,10 @@ export function createClaudeRoutes(now: () => Date) {
     const saved = await c.get('stores').machines.revoke(c.get('goalUser')!.id, c.req.param('id'), now().toISOString());
     return saved ? c.body(null, 204) : c.json({ error: 'パソコンが見つかりません。' }, 404);
   });
+  app.get('/claude-requests/open', async (c) => {
+    const board = await c.get('stores').claudeRequests.listBoard(c.get('goalUser')!.id);
+    return c.json({ checked_at: now().toISOString(), ...board });
+  });
   app.get('/goals/:id/claude-requests', async (c) => {
     const stores = c.get('stores'), userId = c.get('goalUser')!.id, id = c.req.param('id');
     if (!await stores.goals.findVisible(userId, id)) return c.json({ error: 'ゴールが見つかりません。' }, 404);
@@ -65,14 +70,17 @@ export function createClaudeRoutes(now: () => Date) {
     if (data.effort !== undefined && data.effort !== null && !isRequestEffort(data.effort)) return c.json({ error: requestEffortInvalidMessage }, 400);
     // 個人の窓口なので、グループのゴールは自分が作った物でも見つからない扱い（グループは /api/teams/:id/goals/:goalId/claude-requests）。
     // machine_id が 'any' なら「どのパソコンでもよい」（パソコンの ID は UUID なので重ならない）。
-    const request = await createClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('id'), data.machine_id === anyMachineValue ? null : data.machine_id, data.text, data.model, '本人', now().toISOString(), null, null, isRequestEffort(data.effort) ? data.effort : null,
+    const request = await createClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('id'), data.machine_id === anyMachineValue ? null : data.machine_id, data.text, data.model, appAuthor, now().toISOString(), null, null, isRequestEffort(data.effort) ? data.effort : null,
       typeof data.check_command === 'string' && data.check_command.trim() !== '' ? data.check_command : null);
+    if (request.status === 'signing') backgroundPush(c, request.updated_at, runtime, true);
     return c.json({ request }, 201);
   });
   app.post('/claude-requests/:id/reply', async (c) => {
     const data: unknown = await c.req.json().catch(() => null);
     if (!isObject(data) || Object.keys(data).some((k) => k !== 'text') || !validText(data.text, 0, 4000)) return c.json({ error: '返事は4000文字以内で入力してください。' }, 400);
-    return c.json({ request: await replyClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('id'), data.text, '本人', now().toISOString(), null) });
+    const request = await replyClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('id'), data.text, appAuthor, now().toISOString(), null);
+    if (request.status === 'signing') backgroundPush(c, request.updated_at, runtime, true);
+    return c.json({ request });
   });
   app.post('/claude-requests/:id/close', async (c) => {
     await closeClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('id'), now().toISOString());
@@ -82,7 +90,7 @@ export function createClaudeRoutes(now: () => Date) {
     const stores = c.get('stores'), userId = c.get('goalUser')!.id, id = c.req.param('id');
     await findRequest(stores, userId, id);
     return await stores.claudeRequests.cancel(userId, id, now().toISOString()) ? c.body(null, 204)
-      : c.json({ error: '待ちの依頼だけ取り消せます。' }, 400);
+      : c.json({ error: '待ちか署名待ちの依頼だけ取り消せます。' }, 400);
   });
   return app;
 }

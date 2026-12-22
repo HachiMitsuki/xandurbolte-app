@@ -74,8 +74,9 @@ describe.each(['memory', 'D1 SQL'] as const)('AI の口 (%s)', (kind) => {
       last_seen_at: null, paused: 0, revoked_at: null, running_count: 0, capacity: 1 });
     expect(save).toHaveBeenCalledTimes(1);
     const stored = save.mock.calls[0]![0];
-    expect(Object.keys(stored).sort()).toEqual(['id', 'user_id', 'name', 'key_hash', 'created_at', 'last_seen_at', 'paused', 'revoked_at', 'running_count', 'capacity'].sort());
+    expect(Object.keys(stored).sort()).toEqual(['id', 'user_id', 'name', 'key_hash', 'created_by_key_id', 'created_at', 'last_seen_at', 'paused', 'revoked_at', 'running_count', 'capacity'].sort());
     expect(stored.user_id).toBe('owner');
+    expect(stored.created_by_key_id).toBe(credential.key.id);
     expect(/^[a-f0-9]{64}$/.test(stored.key_hash)).toBe(true);
     expect(stored.key_hash === await hashApiKey(created.secret)).toBe(true);
     expect(JSON.stringify(stored).includes(created.secret)).toBe(false);
@@ -88,6 +89,33 @@ describe.each(['memory', 'D1 SQL'] as const)('AI の口 (%s)', (kind) => {
       Authorization: `Bearer ${created.secret}`, 'Content-Type': 'application/json',
     }, body: '{}' });
     expect(claim.status).toBe(204);
+  });
+
+  it('AI の鍵を取り消すと、その鍵で足したパソコンだけが両方の一覧から消え、claim も通らない', async () => {
+    const linked: CreatedMachine = await value('register_machine', { name: 'AI の PC' });
+    const screen: CreatedMachine = await (await api('machines', 'POST', { name: '画面の PC' })).json();
+    expect((await stores.machines.find('owner', screen.machine.id))?.created_by_key_id).toBeNull();
+    const keyId = credential.key.id;
+    credential = await newKey('別の AI');
+    const other: CreatedMachine = await value('register_machine', { name: '別の AI の PC' });
+    expect((await api(`keys/${keyId}`, 'DELETE')).status).toBe(204);
+    expect((await stores.machines.find('owner', linked.machine.id))?.revoked_at).toBe(now.toISOString());
+    for (const list of [await value('list_machines'), await (await api('machines')).json()]) {
+      expect(list.machines).toHaveLength(2);
+      expect(list.machines).toEqual(expect.arrayContaining([screen.machine, other.machine]));
+    }
+    const claim = (pc: CreatedMachine) => app.request(`${origin}/api/machine/claim`, { method: 'POST',
+      headers: { Authorization: `Bearer ${pc.secret}`, 'Content-Type': 'application/json' }, body: '{}' });
+    expect((await claim(linked)).status).toBe(401);
+    expect((await claim(screen)).status).toBe(204);
+    expect((await claim(other)).status).toBe(204);
+  });
+
+  if (kind === 'D1 SQL') it('AI の鍵だけを SQL で取り消してもパソコンの鍵は通らない', async () => {
+    const pc: CreatedMachine = await value('register_machine', { name: 'PC' });
+    fixture!.sqlite.prepare('UPDATE api_keys SET revoked_at = ? WHERE id = ?').run(now.toISOString(), credential.key.id);
+    expect((await stores.machines.find('owner', pc.machine.id))?.revoked_at).toBeNull();
+    expect(await stores.machines.findActiveByHash(await hashApiKey(pc.secret))).toBeNull();
   });
 
   it('register_machineの同名は画面と共通で拒否し、取り消した名前もisError', async () => {
@@ -192,7 +220,9 @@ describe.each(['memory', 'D1 SQL'] as const)('AI の口 (%s)', (kind) => {
       expect(response.headers.get('Cache-Control')).toBe('no-store');
       expect(await response.json()).toEqual({ jsonrpc: '2.0', id: 1, result: {
         protocolVersion: protocolVersion === 'unknown' ? '2025-06-18' : protocolVersion,
-        capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'xandurbolte', version: '1.0.0' },
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: 'xandurbolte', title: 'Yuirelay', version: '1.0.0' },
+        instructions: 'Yuirelay（ユイリレー。前の名前は Xandurbolte・サンダーボルト）のゴール・今日のToDo・コメント・Claude への依頼を読み書きする道具です。「Yuirelay」「サンダーボルト」と言われたら、この道具を使ってください。',
       } });
     }
     expect((await (await rpc('initialize', {})).json()).result.protocolVersion).toBe('2025-06-18');

@@ -40,6 +40,7 @@ export function createMemoryPushStore(state: MemoryGoalState, events: MemoryRequ
   return {
     async registerDevice(userId, platform, token, now) {
       const old = devices.get(token);
+      if (old && old.user_id !== userId && old.disabled_at === null) return null;
       const device: Device = old?.user_id === userId && !old.disabled_at ? old : {
         id: crypto.randomUUID(), user_id: userId, platform, token, created_at: now, updated_at: now,
         disabled_at: null, disabled_reason: null, last_sent_at: null,

@@ -7,7 +7,7 @@ import { reminderNo } from '../src/server/push-schedule';
 import { addMinutes } from '../src/server/stores/claude-d1';
 import { createMemoryStores } from '../src/server/stores/memory';
 import type { Stores } from '../src/server/stores/types';
-import type { RequestEventPage, RequestOverview } from '../src/shared/claude-requests';
+import { appAuthor, type RequestEventPage, type RequestOverview } from '../src/shared/claude-requests';
 import { applyMigration, migrationFiles, sqliteStores } from './today-sqlite';
 
 const now = '2026-12-18T00:00:00.000Z';
@@ -22,9 +22,12 @@ async function settings() {
     private_key: '-----BEGIN PRIVATE KEY-----\n' + base64(bytes) + '\n-----END PRIVATE KEY-----\n' }) });
 }
 
-async function setup(stores: Stores) {
+async function createUsers(stores: Stores) {
   for (const id of ['owner', 'other']) await stores.users.create({ id, email: id + '@example.com', password_hash: '',
     password_salt: '', password_iterations: 100000, created_at: now });
+}
+
+async function setup(stores: Stores) {
   await stores.goals.create({ id: 'goal', user_id: user.id, parent_id: null, title: '題', ideal: '', body: '', status: 'none', due_date: null,
     completed_at: null, sort_order: 0, created_at: now, updated_at: now, deleted_at: null, last_ai_at: null, last_ai_name: null,
     team_id: null, assignee_user_id: null, updated_by_user_id: null });
@@ -32,7 +35,7 @@ async function setup(stores: Stores) {
     last_seen_at: null, paused: 0 as const, revoked_at: null, running_count: 0, capacity: 1 };
   await stores.machines.create(machine);
   async function create(status: 'waiting' | 'done' | 'running' = 'done', time = now) {
-    const req = await createClaudeRequest(stores, user, 'goal', machine.id, '作業', 'opus', '本人', time, null);
+    const req = await createClaudeRequest(stores, user, 'goal', machine.id, '作業', 'opus', appAuthor, time, null);
     await stores.claudeRequests.claim(machine, time, { running: 0, capacity: 1 });
     if (status !== 'running') assert.ok(await stores.claudeRequests.finish(machine, req.id,
       { status, result: '結果', claude_session_id: 's', error: null }, requestComment(user, 'goal', '結果', time, null), '結果'));
@@ -49,7 +52,11 @@ async function setup(stores: Stores) {
     return Response.json({ error }, { status: counters.status, headers: counters.retry ? { 'Retry-After': counters.retry } : {} });
   } };
   const p = stores.pushes;
-  const register = (time = now) => p.registerDevice(user.id, 'android', crypto.randomUUID(), time);
+  const register = async (time = now) => {
+    const device = await p.registerDevice(user.id, 'android', crypto.randomUUID(), time);
+    assert.ok(device);
+    return device;
+  };
   const tick = (minutes = 0) => pushTick({ ...options, now: at(minutes) });
   const status = async () => (await p.eventPushStatus(user.id, [1])).get(1);
   return { p, register, options, create, tick, status, counters };
@@ -58,9 +65,11 @@ async function setup(stores: Stores) {
 it('表の更新時点の末尾から始める', async () => {
   const db = sqliteStores(migrationFiles.slice(0, migrationFiles.indexOf('0021_push_notify.sql')));
   try {
+    await createUsers(db.stores);
+    // 当時の表へ直接入れる。今の依頼作成は 0022 の署名設定を読む。
+    db.sqlite.prepare("INSERT INTO request_events(user_id, request_id, goal_id, machine_id, kind, summary, created_at) VALUES ('owner','old','goal','machine','done','結果',?)").run(now);
+    for (const file of migrationFiles.slice(migrationFiles.indexOf('0021_push_notify.sql'))) applyMigration(db.sqlite, file);
     const { create, register, p } = await setup(db.stores);
-    await create();
-    applyMigration(db.sqlite, '0021_push_notify.sql');
     await register();
     assert.equal(await p.sweepEvents(now), 0);
     await create();
@@ -80,7 +89,11 @@ it('最新の回だけを選び、見た時刻から数え直し、知らせか�
 for (const kind of ['memory', 'D1 SQL']) describe('スマホ通知 ' + kind, () => {
   async function run(work: (data: Awaited<ReturnType<typeof setup>>, db?: ReturnType<typeof sqliteStores>) => Promise<void>) {
     const db = kind === 'memory' ? undefined : sqliteStores();
-    try { await work(await setup(db?.stores ?? createMemoryStores()), db); }
+    const stores = db?.stores ?? createMemoryStores();
+    try {
+      await createUsers(stores);
+      await work(await setup(stores), db);
+    }
     finally { db?.close(); }
   }
   it('登録前の知らせを除き、同時に送っても 1 回', () => run(async ({ p, register, create, counters, options }) => {
@@ -164,7 +177,7 @@ for (const kind of ['memory', 'D1 SQL']) describe('スマホ通知 ' + kind, () 
     await tick(1471);
     assert.equal(counters.sent, 2);
     assert.equal(await p.scheduleReminders(at(3000)), 1);
-    await replyClaudeRequest(options.stores, user, id, '続き', '本人', at(3001), null);
+    await replyClaudeRequest(options.stores, user, id, '続き', appAuthor, at(3001), null);
     await tick(3002);
     assert.equal(counters.sent, 2);
   }));

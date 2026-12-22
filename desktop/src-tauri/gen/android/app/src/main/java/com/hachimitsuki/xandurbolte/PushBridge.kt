@@ -44,6 +44,31 @@ class PushBridge(activity: MainActivity) {
   @JavascriptInterface
   fun takeOpenTarget(): String = store.takeTarget()
 
+  /**
+   * 依頼の署名ができるか: ready（鍵あり）／nokey（鍵を作れば署名できる）／unavailable（この端末ではできない）。
+   * 中身や鍵そのものはページに渡さない。署名はアプリの中の画面（SignActivity）だけが行う。
+   */
+  @JavascriptInterface
+  fun signingState(): String = when {
+    runCatching { SigningKey.unavailableReason(context) != null }.getOrDefault(true) -> "unavailable"
+    runCatching { SigningKey.current() }.getOrNull() != null -> "ready"
+    else -> "nokey"
+  }
+
+  /**
+   * 署名の画面を開く。中身はその画面がサーバーから取り直す（ページの文は使わない）。
+   * ページから開いたときは本人確認を自動で出さない（本人が「署名する」を押してから）。
+   */
+  @JavascriptInterface
+  fun openSign(requestId: String) {
+    if (!SigningProtocol.isUuid(requestId)) return
+    onScreen { startActivity(SignActivity.intent(this, requestId)) }
+  }
+
+  /** この端末の登録（鍵を作る・見本を届ける）の画面を開く。 */
+  @JavascriptInterface
+  fun openSigner() = onScreen { startActivity(SignerActivity.intent(this)) }
+
   // WebView の呼び出し元は UI スレッドとは限らない。
   private fun onScreen(action: MainActivity.() -> Unit) {
     owner.get()?.runOnUiThread {

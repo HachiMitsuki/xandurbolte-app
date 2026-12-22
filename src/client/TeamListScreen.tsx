@@ -39,7 +39,7 @@ export function TeamListScreen({ teams }: { teams: TeamsState }) {
 
   return <section className="teams-screen" aria-labelledby="teams-title" aria-busy={busy || teams.loading}>
     <header className="ai-heading"><div><p className="eyebrow">何人かで、同じゴールの木を使う</p><h1 id="teams-title">グループ</h1></div>
-      <button className="goal-button lime" disabled={busy} onClick={() => { setName(''); setDisplayName(''); setError(''); setOpen(true); }}>＋ グループを作る</button>
+      <button className="goal-button primary" disabled={busy} onClick={() => { setName(''); setDisplayName(''); setError(''); setOpen(true); }}>＋ グループを作る</button>
     </header>
     <p className="ai-intro">グループのゴールは、あなたの個人のゴールとは別の木です。グループのメンバー全員が見られます。入るには、管理する人から招待リンクをもらいます。</p>
     {teams.loading && <p className="muted" role="status">グループを読み込んでいます…</p>}

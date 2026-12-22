@@ -1,0 +1,59 @@
+[[permission]]
+identifier = "allow-signer-status"
+description = "Enables the signer_status command without any pre-configured scope."
+commands.allow = ["signer_status"]
+
+[[permission]]
+identifier = "deny-signer-status"
+description = "Denies the signer_status command without any pre-configured scope."
+commands.deny = ["signer_status"]
+
+[[permission]]
+identifier = "allow-signer-create"
+description = "Enables the signer_create command without any pre-configured scope."
+commands.allow = ["signer_create"]
+
+[[permission]]
+identifier = "deny-signer-create"
+description = "Denies the signer_create command without any pre-configured scope."
+commands.deny = ["signer_create"]
+
+[[permission]]
+identifier = "allow-signer-offer"
+description = "Enables the signer_offer command without any pre-configured scope."
+commands.allow = ["signer_offer"]
+
+[[permission]]
+identifier = "deny-signer-offer"
+description = "Denies the signer_offer command without any pre-configured scope."
+commands.deny = ["signer_offer"]
+
+[[permission]]
+identifier = "allow-sign-leave"
+description = "Enables the sign_leave command without any pre-configured scope."
+commands.allow = ["sign_leave"]
+
+[[permission]]
+identifier = "deny-sign-leave"
+description = "Denies the sign_leave command without any pre-configured scope."
+commands.deny = ["sign_leave"]
+
+[[permission]]
+identifier = "allow-sign-pending"
+description = "Enables the sign_pending command without any pre-configured scope."
+commands.allow = ["sign_pending"]
+
+[[permission]]
+identifier = "deny-sign-pending"
+description = "Denies the sign_pending command without any pre-configured scope."
+commands.deny = ["sign_pending"]
+
+[[permission]]
+identifier = "allow-sign-confirm"
+description = "Enables the sign_confirm command without any pre-configured scope."
+commands.allow = ["sign_confirm"]
+
+[[permission]]
+identifier = "deny-sign-confirm"
+description = "Denies the sign_confirm command without any pre-configured scope."
+commands.deny = ["sign_confirm"]

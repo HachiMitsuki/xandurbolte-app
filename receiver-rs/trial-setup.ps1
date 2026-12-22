@@ -9,7 +9,7 @@
 param(
     [string]$TrialDirectory = (Join-Path $env:LOCALAPPDATA 'xandurbolte-receiver-rs-trial'),
     [string]$MachineName = ($env:COMPUTERNAME + '-rust-trial'),
-    [string]$Url = 'https://xandurbolte.pages.dev',
+    [string]$Url = 'https://yuirelay.pages.dev',
     [string]$WorkingDirectory = (Get-Location).Path,
     [switch]$RemoteControl
 )

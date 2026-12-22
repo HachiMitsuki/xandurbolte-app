@@ -9,6 +9,7 @@ mod receiver;
 mod runs;
 mod sessions;
 mod setup;
+mod signing;
 #[cfg(all(test, windows))]
 mod tests;
 mod util;
@@ -34,6 +35,7 @@ use util::*;
 #[derive(Debug, PartialEq)]
 enum Mode {
     Receiver,
+    Signing(signing::Command),
     Check,
     Remote(PathBuf),
     Watch(u64),
@@ -81,6 +83,20 @@ fn parse_args(args: Vec<OsString>, default: PathBuf) -> std::result::Result<Opti
             "--config-dir" => dir = PathBuf::from(value()?),
             "--once" => once = true,
             "--check" => modes.push(Mode::Check),
+            "--signers" => modes.push(Mode::Signing(signing::Command::List)),
+            "--trust-signers" => modes.push(Mode::Signing(signing::Command::Trust)),
+            "--untrust-signer" => {
+                let prefix = value()?.into_string().map_err(|_| app)?;
+                modes.push(Mode::Signing(signing::Command::Remove(prefix)));
+            }
+            "--signature-mode" => {
+                let require = match value()?.to_str() {
+                    Some("require") => true,
+                    Some("allow") => false,
+                    _ => return Err(app),
+                };
+                modes.push(Mode::Signing(signing::Command::Require(require)));
+            }
             "--remote-job" => modes.push(Mode::Remote(PathBuf::from(value()?))),
             "--watch-in-app" => modes.push(Mode::Watch(1740)),
             "--watch-seconds" => {
@@ -224,6 +240,7 @@ fn run(options: Options) -> i32 {
     let app = options.dir.join("in-app");
     // App, remote-job and check dispatch precede ALL receiver initialization.
     let result = match &options.mode {
+        Mode::Signing(command) => return signing::run(&options.dir, command),
         Mode::Setup(a) => {
             return setup::setup(&setup::native(), &default_dir(), &options.dir, a.clone(), &mut io::stdout().lock())
         }

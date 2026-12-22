@@ -1,14 +1,30 @@
-# Xandurbolte の Windows と Android のアプリ
+# Yuirelay の Windows と Android のアプリ
 
-Xandurbolte を、タブやアドレスバーのない専用の窓で使うアプリです。Tauri v2（Web の画面をデスクトップの窓に表示する仕組み）で作っています。
+Yuirelay を、タブやアドレスバーのない専用の窓で使うアプリです。Tauri v2（Web の画面をデスクトップの窓に表示する仕組み）で作っています。
 
-Windows のアプリです。Android 版（USB で入れる形）は以前に作りましたが、2026-12-15 から使っておらず、直しも確かめもしていません（下の「Android 版」は 2026-11 の記録のまま残してあります）。
+Windows のアプリです。Android 版は 2026-12-15 から使っていませんでしたが、2026-12-18 にスマホへの通知（FCM）を足して、Google Play の内部テスト用に 0.3.1 を組み立て直しました（下の「Android 版」。組み立ての道具の節などは 2026-11 の記録のままです）。
+
+## 名前について（2026-12-21 に Xandurbolte から Yuirelay へ）
+
+替えたのは、人の目に見える名前とアイコンだけです。
+
+| 何 | 今 | わけ |
+| --- | --- | --- |
+| 窓の題名・トレイの名前（`src-tauri/src/lib.rs` の `APP_NAME`）・中の画面（`dist/`）の文 | Yuirelay | 見えるだけで、ほかの仕組みは読んでいないため |
+| Android のアプリの名前（`res/values/strings.xml`）・アイコン・通知のアイコン | Yuirelay・y の輪 | 同じ |
+| `tauri.conf.json` の `productName` | **Xandurbolte のまま** | Windows のインストーラーは、この名前で入れる場所（`%LOCALAPPDATA%\Xandurbolte`）・アプリの一覧の登録・前の版の見つけ方を決める。替えると前の版が見つからず、別のアプリとして 2 つ並んで入る。だからスタートメニューと Windows のアプリの一覧には前の名前で出る |
+| インストーラーのファイル名 `Xandurbolte_x64-setup.exe` | 前のまま | 上の `productName` と、配る口（`src/server/downloads.ts`）・`latest.json`・`scripts/release-desktop.ps1` がこの名前でそろっているため |
+| 識別子 `com.hachimitsuki.xandurbolte`・Windows Hello の鍵の名前（`src-tauri/src/sign/hello.rs` の `NAME`）・受け取り役の名前・画面とアプリの間の合図（`__XANDURBOLTE_DESKTOP__` など） | 前のまま | 替えると、保存した設定・登録した署名の鍵・入っている受け取り役が見つからなくなるため |
+
+新しい名前とアイコンは、パソコン版・Android 版とも 0.3.6（Android の Play 用の番号は 3006）から入ります。0.3.5 までを入れている人は、0.3.6 が届くまで前の名前とアイコンのままです。Android 版は 0.3.7（3007）から、新しい住所 `https://yuirelay.pages.dev/` につながります（0.3.6 までは `https://xandurbolte-app.pages.dev/`）。パソコン版の 0.3.7 は出していません。
+
+パソコン版は、版が変わって最初に開いたときに 1 回だけ、Windows にアイコンの絵を読み直してもらいます（`src-tauri/src/icon_refresh.rs`）。Windows は絵を exe の場所ごとに覚えているので、これが無いと、更新したあともデスクトップの絵が前の「X」のまま残るためです。インストーラーは 32 ビットで、そこから同じ合図を出しても替わりませんでした（2026-12-22 に Windows サンドボックスで確かめた）。
 
 ## つなぎ先と自動更新（0.2.0 から・2026-12-15）
 
-サーバーの住所は、アプリの中に持っていません。**最初に起動したとき**「つなぐサーバーを決めます」の画面が出るので、Xandurbolte を用意した人（ふつうは自分）のサーバーの住所（例: `https://<名前>.pages.dev/`）を入れて「つなぐ」を押します。
+サーバーの住所は、アプリの中に持っていません。**最初に起動したとき**「つなぐサーバーを決めます」の画面が出るので、Yuirelay を用意した人（ふつうは自分）のサーバーの住所（例: `https://<名前>.pages.dev/`）を入れて「つなぐ」を押します。
 
-- 入れた住所は、アプリの設定用フォルダの `server.json` に保存します（Windows では `%APPDATA%\com.hachimitsuki.xandurbolte\server.json`）。保存の前に、その住所が Xandurbolte のサーバーか（`/api/auth/me` に 1 回だけ問い合わせて、ログインしていない人への返事の形を見る）を確かめます。https だけ・ポート番号なし・ID やパスワードなしです
+- 入れた住所は、アプリの設定用フォルダの `server.json` に保存します（Windows では `%APPDATA%\com.hachimitsuki.xandurbolte\server.json`）。保存の前に、その住所が Yuirelay のサーバーか（`/api/auth/me` に 1 回だけ問い合わせて、ログインしていない人への返事の形を見る）を確かめます。https だけ・ポート番号なし・ID やパスワードなしです
 - 窓が開いてよいのは、保存した住所のサーバーだけです。ほかの住所へ移ろうとしたら、いつものブラウザで開きます
 - あとで変えるときは、トレイの「つなぐ先を変える」。やめるときは「やめる」で元のサーバーに戻ります
 - 住所の保存と窓の移動をする命令は、アプリの中の画面からだけ呼べます。サーバーのページには、Tauri の命令を一つも許していません（実物で、サーバーのページから呼ぶと全部断られることを確かめました）
@@ -23,6 +39,14 @@ Windows のアプリです。Android 版（USB で入れる形）は以前に作
 
 「×」は窓を隠すだけなので、Web 側の更新を確実に読み込むには、トレイの「終了」を選んでからアプリを起動し直します。
 
+## 依頼の署名
+
+Windows のトレイで「依頼の署名」を開き、「この端末で署名できるようにする」を押します。Windows Hello で本人確認を済ませたら「見本をサーバーに届ける」を押します。署名に使う鍵はこの端末に残ります。
+
+受け取るパソコンで受け取り役の `--trust-signers` を実行します。トレイからもう一度「依頼の署名」を開き、受け取るパソコンに出る指紋の最初の 12 字が同じときだけ、この画面の指紋の最後の 8 字を受け取るパソコンに入力します（受け取るパソコンには最後の 8 字を出さないので、端末を見ないと打てません）。
+
+依頼や返事に署名するときは、アプリの確認画面で宛先、頼んだ人、全文、モデルを確かめてください。確かめコマンドはパソコンで直接動きます。内容が分からなければ「やめる」で戻れます。
+
 ## 組み立てる（Windows）
 
 組み立てる Windows PC には、次の道具が必要です。完成したアプリを使うだけの人には、Node.js・Rust・Build Tools は不要です。
@@ -36,21 +60,20 @@ PowerShell で、この `desktop` フォルダを開いて順に実行します�
 
 ```powershell
 npm install
-npm run icon
 npm run build
 ```
 
 **配る版は `npm run build` ではなく、署名つきで組み立てる `scripts/release-desktop.ps1` で作ります**（手順は `RELEASING.md`）。`npm run build` で作ったインストーラーには更新の確かめ用の鍵が入っていないので、更新を確かめられません（自分の試し用）。
 
-`npm run icon` は `src-tauri/icons/source.svg` から各サイズの PNG・ICO などのアイコンを作ります。最初の組み立ての前に必ず実行してください。`npm run build` は Rust の部品も取得するため、初回は時間がかかります。
+アイコン（`src-tauri/icons/` と Android の `gen/android/app/src/main/res/mipmap-*`・通知の `drawable/ic_stat_xandurbolte.xml`）は、できあがった物をリポジトリに入れてあるので、組み立ての前に作る必要はありません。前にあった `npm run icon`（`src-tauri/icons/source.svg` から全部を作り直す命令）は、2026-12-21 に外しました。これを回すと、点の目にそろえて描いた小さいサイズ（`icon.ico` の 16・24・32・48px と `32x32.png`）と、地とマークを分けた Android の形が、大きい絵を縮めただけの物に置き換わり、小さいサイズで y がつぶれるためです（Yuirelay のアイコンへ替えたとき、小さいサイズと Android の形は別に描いて入れました）。大きいサイズだけ作り直したいときは、`npx tauri icon src-tauri/icons/source.svg -o <別のフォルダ>` で別のフォルダに出し、要る物だけを写してください。`npm run build` は Rust の部品も取得するため、初回は時間がかかります。
 
 できあがるインストーラー（アプリを入れるためのファイル）は `desktop/src-tauri/target/release/bundle/nsis/` にある `Xandurbolte_<版の番号>_*_setup.exe` です。名前の「版の番号」は `src-tauri/tauri.conf.json` の `version` と同じです（例: `0.2.0`）。実行ファイル単体は `desktop/src-tauri/target/release/xandurbolte-desktop.exe` にあります。
 
-開発中に動かす場合は、部品とアイコンを用意したあと `npm run dev` を使います。この場合も、最初の起動で住所を入れる画面が出ます。
+開発中に動かす場合は、部品を用意したあと `npm run dev` を使います。この場合も、最初の起動で住所を入れる画面が出ます。
 
 ## 「このパソコンで受け取る」ボタン（パソコン版の中だけ・2026-12-17）
 
-Claude Code に指示文を貼らない人のための道です。パソコン版の中でサンダーボルトを開き、「PCとつなぐ」ゴールのパネルでボタンを押すと、パソコン版が同梱した受け取り役（`xandurbolte-receiver.exe`）を `--setup` で動かします。PowerShell を本人が開くことはありません。
+Claude Code に指示文を貼らない人のための道です。パソコン版の中で Yuirelay を開き、「PCとつなぐ」ゴールのパネルでボタンを押すと、パソコン版が同梱した受け取り役（`xandurbolte-receiver.exe`）を `--setup` で動かします。PowerShell を本人が開くことはありません。
 
 **Codex の人は、この道だけです**（2026-12-18 から）。受け取り役の `--setup` は、Claude Code が無く Codex があれば Codex を選びます（`receiver-rs/README.md` の「Codex で動かす」）。2026-12-18 の試し（Claude Code の無い Windows サンドボックス・Codex 0.179.0）で、指示文を Codex に貼る道は Codex 側に 2 回止められ、このボタンの道は通りました。そのため画面の案内と指示文（v5）から Codex 向けの手順を消し、Codex の人にはこのボタンを案内します。Mac にはパソコン版が無い（下の「Mac 版を作らない理由」）ので、Codex だけの Mac はいまはつなげません。
 
@@ -60,7 +83,8 @@ Claude Code に指示文を貼らない人のための道です。パソコン�
 - **同梱**: `tauri.conf.json` の `bundle.externalBin` に `binaries/xandurbolte-receiver` があり、組み立てには `src-tauri/binaries/xandurbolte-receiver-x86_64-pc-windows-msvc.exe` が要ります（`.gitignore` 済み・コミットしない）。`scripts/release-desktop.ps1` が、組み立ての前に `receiver-rs` を `cargo build --release --locked` で組み立ててここへ写し、私的な文字が入っていないかの確かめも当てます。`npm run build` で自分の試しを組み立てるときは、この exe を自分で置いてください。実行時は、パソコン版の exe の隣の `xandurbolte-receiver.exe` を使います。
 - **Claude Code を入れる流れ**: 受け取り役が `no-claude`（Claude Code も Codex も見つからない）を返したら、画面で「入れますか？」と聞き、「はい」のときだけ公式の入れ方（Windows PowerShell の 1 行・https://code.claude.com/docs/en/setup ）を裏で動かします（直前が `no-claude` のときだけ動く・10 分で打ち切り・出力は画面に渡さない）。入ったら「ログイン」の画面（`claude.exe auth login` を見える窓で開く）→「続ける」でもう一度 `--setup`。`claude-not-logged-in` のときも同じログインの画面です。同じ画面に「Codex を使うときは［やめる］→ Codex を入れて codex login → もう一度ボタン」も書いてあります。Codex の `codex-not-logged-in`・`codex-model-unavailable` は、受け取り役の日本語 1 行（「…してから、サンダーボルトに戻って『このパソコンで受け取る』をもう一度押してください」）をそのまま出します。
 - **パソコン版より後に入れた Codex も見つける**: パソコン版は起動したときの PATH を受け取り役に渡すので、パソコン版を開いたあとに入れた Codex は、その PATH に入っていません（2026-12-18 にサンドボックスで、開き直すまで「Claude Code も Codex も見つかりません」になった）。受け取り役は `--setup` のときだけ、保存された PATH（新しい窓が受け取る物）を登録簿から読んで後ろに足してから探します。Codex の公式の入れ方の置き場（`%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`）も見ます。パソコン版の側は変えていません。この直しはパソコン版に同梱する受け取り役に入るので、届くのはその受け取り役を同梱した新しいパソコン版からです。
-- **残り（ログインの窓）**: パソコン版の `connect_login`（`claude.exe auth login` を開く）は、今もパソコン版が起動したときの PATH と `~\.local\bin\claude.exe` だけで探します。パソコン版を開いたあとに、PATH の新しい置き場へ Claude Code を入れた人は、受け取り役は見つけて `claude-not-logged-in` になるのに、ログインの窓は「開けませんでした」になります（以前は `no-claude` で入れる案内でした。公式の入れ方〈`~\.local\bin`〉なら起きません）。そのときの画面の文に「トレイの『終了』で開き直す」を書きました。`connect_login` も保存された PATH を見るように直すかは、別に決めます。
+- **ログインの窓も、後から入れた Claude Code を見つける**（2026-12-19）: パソコン版の `connect_login`（`claude.exe auth login` を見える窓で開く）も、受け取り役と同じく、保存された PATH（全員用・自分用。登録簿から読むだけ）を今の PATH の後ろに足してから `claude.exe` を探し、`~\.local\bin\claude.exe` も見ます。開いた窓にも足した PATH を渡します（パソコン版自身の PATH は変えません）。それまでは、パソコン版を開いたあとに PATH の新しい置き場（winget の Links など）へ Claude Code を入れると、受け取り役は見つけて `claude-not-logged-in` になるのに、ログインの窓は「開けませんでした」になり、パソコン版を開き直すよう案内していました。登録簿の全員用の PATH は `%SystemRoot%\system32` の形で保存されているので、`%…%` は今の環境変数で置き換えます（`expand_env`）。
+- **ログインの窓が見つけない物**: npm で入れた Claude Code（`claude.cmd` と `claude.ps1` だけ）。受け取り役は `claude.ps1` を PowerShell 7 で動かせますが、ログインの窓は `claude.exe` だけを開きます。そのときの画面の文は「黒い窓（PowerShell など）で `claude auth login` を打ってログインし、［もう一度］→［続ける］」です。
 - **確かめていないこと**: 本物のパソコン版の画面での通し（まっさらな Windows で行う）／`claude auth login` だけでログインが済むか／公式の入れ方の 1 行を、このアプリから動かしたときの実際の結果。
 
 ## 入れる・消す（Windows）
@@ -69,7 +93,7 @@ Claude Code に指示文を貼らない人のための道です。パソコン�
 
 WebView2 の登録簿（レジストリ）の版と、実際の置き場のフォルダが食い違っている PC（2026-12-18 に Windows サンドボックスで実際に起きた）では、そのままだと「Could not find the WebView2 Runtime」で開けません。そのため 0.3.0 から、起動のいちばん最初に、登録簿が指すフォルダに本体（`msedgewebview2.exe`）があるかを確かめ、無いときだけ、実際にある一番新しい版のフォルダを `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` で WebView2 に教えます（`src-tauri/src/webview2.rs`）。入れる側（Tauri の `webviewInstallMode`）は変えていません。入れる側は登録簿に版があると WebView2 を入れずに飛ばし、Microsoft の入れ直しの道具を動かしても食い違いは直らなかった（0x80040902）ためです。
 
-消すときは、先にトレイの「終了」を選びます。その後 Windows の「設定」→「アプリ」→「インストールされているアプリ」（Windows 10 では「アプリと機能」）で「Xandurbolte」を選び、アンインストールします。本番サイト上のデータは消えません。
+消すときは、先にトレイの「終了」を選びます。その後 Windows の「設定」→「アプリ」→「インストールされているアプリ」（Windows 10 では「アプリと機能」）で「Xandurbolte」を選び（アプリの一覧には前の名前で出ます。上の「名前について」）、アンインストールします。本番サイト上のデータは消えません。
 
 ### Web 版のダウンロードのボタン（2026-11-09）
 
@@ -113,6 +137,15 @@ Google Play の内部テスト（指定した人だけが Play から入れら�
 組み立てる前に、自分のユーザーフォルダの下の `.xandurbolte-signing` に `google-services.json`（通知の設定ファイル）を置きます。コードの保管場所には入れないでください。環境変数（組み立てる道具に渡す設定）`XANDURBOLTE_GOOGLE_SERVICES_JSON` にファイルの場所を指定すると、そちらを優先します。ファイルがない、読めない、このアプリの設定がそろわない場合は、通知なしで組み立てます。
 
 Google Play に出し直すときは、組み立てる前に `src-tauri/tauri.conf.json` の `version`（アプリの版）を上げてください。
+
+### 依頼の署名（0.3.3 から）
+
+Pixel など、StrongBox（鍵を守る専用の部品）と強い生体認証（指紋か、Pixel 8 以降の顔）がある Android 12 以降の端末で、依頼に署名できます。鍵はスマホの中だけにあり、署名するたびに指紋か顔で確かめます。決まりと作りは `docs/request-signing.md` の §8 です。
+
+1. アプリでログインし、設定の「依頼の署名」→「このスマホで署名できるようにする」を押します。
+2. 開いた画面で「この端末で署名できるようにする」（鍵を作る）→「見本をサーバーに届ける」を押します。画面に指紋が出ます。
+3. 受け取る各パソコンで受け取り役の `--trust-signers` を打ち、スマホの画面の指紋の最後の 8 字を入れます。
+4. 「署名待ち」の知らせの「署名する」を押すと、全文の画面と指紋か顔の確認が出ます（中身が 1 画面に収まらないときは、最後まで読んでから「署名する」を押します）。
 
 `src-tauri/tauri.android.conf.json` は Android 版のときだけ重なる設定です。パソコン版だけで使う受け取り役の同梱（`externalBin`）と自動更新（`plugins.updater`）を外します。これが無いと、パソコン版にそれらを足した 0.3.0 以降、Android 版は組み立てに失敗します（受け取り役の exe が無い・自動更新の設定を読む部品が Android に入っていないため。2026-12-18 に確かめた）。
 
@@ -211,7 +244,7 @@ Play App Signing（Play が配布するアプリに署名する仕組み）で�
 ### パソコン版との違い
 
 - スマホでは、トレイ・自動起動・窓の記憶・二重起動防止はありません。使っている Tauri の部品がスマホに対応していないため、コードを `#[cfg(desktop)]`（パソコン向けだけに含める指定）で分けています。
-- 画面は本番の https://xandurbolte.pages.dev/ をそのまま全面に出します。本番の外のリンクは、スマホのいつものブラウザで開きます。
+- 画面は本番の https://yuirelay.pages.dev/ をそのまま全面に出します。本番の外のリンクは、スマホのいつものブラウザで開きます。
 - 画面の上はスマホの時計・電池の帯の下から始め、帯の部分はヘッダーと同じ紺で塗ります。Android 15 以降は画面が帯の裏まで広がる決まりのためです。設定は `src-tauri/gen/android/app/src/main/java/com/hachimitsuki/xandurbolte/MainActivity.kt` にあります。キーボードが出たときは、その分だけ画面を縮めます。
 - Android の「戻る」操作は、ページの履歴があれば 1 つ前に戻り、無ければアプリを閉じます。wry（Tauri が Web の画面を表示するために使う部品）の作りです。
 - 「新しいタブで開く」リンクは、パソコン版と扱いが違います。Tauri の別窓の処理がスマホに対応していないため、別窓を作る処理はパソコンだけに付けています。スマホでは同じ画面での移動として扱われ、本番の外ならブラウザへ渡る見込みです（実物では未確認）。

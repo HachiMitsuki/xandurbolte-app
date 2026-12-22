@@ -90,7 +90,7 @@ export function ConnectPanel({ onDone }: { onDone?: () => void }) {
     catch (cause) { if (mounted.current) setError(message(cause)); }
     finally { if (mounted.current) setBusy(false); }
   }
-  const copyButton = (label: string, lime = true) => <button className={`goal-button${lime ? ' lime' : ''}`} disabled={busy} onClick={() => { void copyInstructions(); }}>{label}</button>;
+  const copyButton = (label: string, primary = true) => <button className={`goal-button${primary ? ' primary' : ''}`} disabled={busy} onClick={() => { void copyInstructions(); }}>{label}</button>;
   // パソコン版の中ではボタンを出す。ふつうのブラウザでは、Codex の人にパソコン版のボタンを案内する（指示文は Claude Code だけ）。
   const desktopButton = nonce ? <div className="connect-desktop">
     <div className="goal-actions"><button className="goal-button" disabled={busy} onClick={() => { void receiveHere(); }}>{desktopButtonLabel}（パソコン版）</button></div>
@@ -113,14 +113,14 @@ export function ConnectPanel({ onDone }: { onDone?: () => void }) {
       <p role="status">指示文の期限が切れました</p><div className="goal-actions">{copyButton('もう一度コピー')}</div>{desktopButton}</>}
     {view === 'waiting-machine' && <p role="status">パソコン（{name}）を足しました。受け取り役が最初に見に来るのを待っています…</p>}
     {view === 'not-seen' && <p role="status">パソコン（{name}）が見に来ていません。スリープしていないか、受け取り役が止まっていないかを見てください。</p>}
-    {view === 'testing' && <p role="status">つながりました（{name}）。テストの依頼を送りました（1〜2 分で返ります）</p>}
+    {view === 'testing' && <p role="status">つながりました（{name}）。{status.test?.status === 'signing' ? 'テストの依頼は署名待ちです。下の「Claude への依頼」で署名してください。' : 'テストの依頼を送りました（1〜2 分で返ります）'}</p>}
     {view === 'done' && <>
       <p className="connect-ok" role="status">完了。ゴールの画面から Claude に頼めます。</p>
       <p className="muted">別のパソコンもつなぐときは、<a href="#/ai">「AI の口」</a>の「パソコンを足す」から（このゴールの緑はそのまま残ります）。</p></>}
     {view === 'failed' && <>
       <p role="alert">テストの依頼が終わりませんでした。{status.test?.error ? `エラー: ${status.test.error}` : ''}</p>
       <p className="muted">受け取り役のパソコンが起きているかと、そのパソコンのターミナル版 Claude Code にログインしているか（ターミナルで claude auth login。Claude のアプリのログインとは別です）を見てください。Codex で動かしているパソコンなら、ターミナルで codex login をしているかを見てください。</p>
-      <div className="goal-actions"><button className="goal-button lime" disabled={busy} onClick={() => { void retest(); }}>テストをやり直す</button></div></>}
+      <div className="goal-actions"><button className="goal-button primary" disabled={busy} onClick={() => { void retest(); }}>テストをやり直す</button></div></>}
     {note && ['idle', 'code', 'expired'].includes(view) && <p role="status" className="muted">{note}</p>}
     {manual && ['idle', 'code', 'expired'].includes(view) && <textarea className="connect-manual" readOnly rows={8} value={manual} aria-label="指示文" onFocus={(event) => event.currentTarget.select()} />}
     {error && <p role="alert" className="error-message">{error}</p>}

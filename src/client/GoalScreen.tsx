@@ -3,7 +3,9 @@ import type { SessionUser } from '../shared/auth';
 import type { Goal, GoalComment, GoalPatch, GoalSummary } from '../shared/goals';
 import { ApiError, goalApi, teamApi, todayApi } from './api';
 import type { TodayState } from './useTodayTodos';
-import { GoalTree, descendantIds, goalMark, goalPath, goalState, goalsInTreeOrder } from './GoalTree';
+import { GoalTree, descendantIds, goalPath, goalsInTreeOrder } from './GoalTree';
+import { TreeResizer } from './TreeResizer';
+import { GoalStatusBadge, GoalStatusMark } from './StatusBadge';
 import { GoalDueDate, GoalEditor, GoalMarkdown } from './GoalEditor';
 import { GoalDialog } from './GoalDialog';
 import { aiTimeLabel } from './ai-view';
@@ -159,6 +161,7 @@ export function GoalScreen({ user, today, teams = [] }: { user: SessionUser; tod
       }}>読み直す</button></p>}
     </div>}
     <GoalTree goals={goals} selected={selected} busy={busy} onSelect={(id) => { if (selected !== id) navigate(id); }} onCreate={() => openCreate(null)} onMove={move} />
+    <TreeResizer />
     <div className="goal-detail">
       {selected && <button className="goal-button back-to-tree" onClick={() => navigate(null)} disabled={busy}>← 木へ戻る</button>}
       {selected && error && !modal && <div role="alert" className="error-message">{error}<button className="goal-button" disabled={busy} onClick={() => {
@@ -172,21 +175,20 @@ export function GoalScreen({ user, today, teams = [] }: { user: SessionUser; tod
         </nav>
         <div className="goal-title"><GoalEditor label="名前" value={goal.title} max={128} required busy={busy} onSave={(title) => patch({ title })}><span>{goal.title}</span></GoalEditor></div>
         <div className="goal-chips">
-          <label className="goal-chip">状態 <select aria-label="状態" value={goal.status} disabled={busy} onChange={(event) => { void patch({ status: event.target.value as Goal['status'] }); }}><option value="none">○ まだ</option><option value="doing">◐ 進行中</option></select></label>
-          {goal.completed_at && <span className="goal-chip completed">● 完了</span>}
+          <label className={`goal-chip status-chip goal-chip-${goal.status}`}><GoalStatusMark tone={goal.status} />状態 <select aria-label="状態" value={goal.status} disabled={busy} onChange={(event) => { void patch({ status: event.target.value as Goal['status'] }); }}><option value="none">まだ</option><option value="doing">進行中</option></select></label>
+          {goal.completed_at && <span className="goal-chip completed"><GoalStatusMark tone="done" />完了</span>}
           {goal.last_ai_at && <span className="goal-chip ai-stamp">最後に AI が書いた: {aiTimeLabel(goal.last_ai_at)}（{goal.last_ai_name}）</span>}
           <GoalDueDate value={goal.due_date} busy={busy} onSave={(due_date) => patch({ due_date })} />
-          {goal.due_date && <button className="goal-button clear-date" disabled={busy} onClick={() => { void patch({ due_date: null }); }}>期限を消す</button>}
         </div>
         <div className="goal-actions main-actions">
           <button className="goal-button" disabled={busy || today.loading || !!today.error} onClick={() => {
             void run(async () => { if (inToday) await todayApi.remove(goal.id); else await todayApi.add(goal.id); });
           }}>{inToday ? '今日のToDoから外す' : '今日のToDoに入れる'}</button>
-          <button className="goal-button lime" disabled={busy} onClick={() => { void patch({ completed: !goal.completed_at }); }}>{goal.completed_at ? '完了を取り消す' : '完了にする'}</button>
+          <button className={goal.completed_at ? "goal-button" : "goal-button primary"} disabled={busy} onClick={() => { void patch({ completed: !goal.completed_at }); }}>{goal.completed_at ? '完了を取り消す' : '完了にする'}</button>
           <button className="goal-button" disabled={busy} onClick={() => openCreate(goal.id)}>＋ 子ゴール</button>
           <button className="goal-button" disabled={busy} onClick={() => { setParentChoice(goal.parent_id ?? ''); setError(''); setModal({ kind: 'move', goal }); }}>移す</button>
           {movableTeams.length > 0 && <button className="goal-button" disabled={busy} onClick={() => { setTeamChoice(movableTeams[0]!.id); setTeamGoals(null); setTeamParent(''); setError(''); setModal({ kind: 'toTeam', goal }); }}>グループへ移す</button>}
-          <button className="goal-button" disabled={busy} onClick={() => { setError(''); setModal({ kind: 'delete', goal }); }}>消す</button>
+          <button className="goal-button danger" disabled={busy} onClick={() => { setError(''); setModal({ kind: 'delete', goal }); }}>消す</button>
         </div>
         {goal.id === user.connect_goal_id && <ConnectPanel onDone={() => { void refresh().catch(() => {}); }} />}
         <section className="goal-ideal" aria-labelledby="ideal-title"><h2 id="ideal-title">理想</h2><GoalEditor label="理想" value={goal.ideal} max={4000} multiline busy={busy} onSave={(ideal) => patch({ ideal })}>
@@ -203,7 +205,7 @@ export function GoalScreen({ user, today, teams = [] }: { user: SessionUser; tod
         <section id="goal-children" className="goal-section" aria-labelledby="children-title"><div className="section-heading"><h2 id="children-title">子ゴール <span>{children.length}</span></h2><button className="goal-button" disabled={busy} onClick={() => openCreate(goal.id)}>＋ 子ゴール</button></div>
           {children.length === 0 && <p className="muted">子ゴールはまだありません。</p>}
           <ul className="child-goals">{children.map((child, index) => <li key={child.id}>
-            <button className="child-select" disabled={busy} onClick={() => navigate(child.id)}><span aria-label={goalState(child)}>{goalMark(child)}</span><span>{child.title}</span></button>
+            <button className="child-select" disabled={busy} onClick={() => navigate(child.id)}><GoalStatusBadge goal={child} /><span>{child.title}</span></button>
             <div className="child-order"><button className="goal-button" aria-label={`${child.title}を上へ`} disabled={busy || index === 0} onClick={() => { void move(child.id, goal.id, index - 1); }}>↑</button><button className="goal-button" aria-label={`${child.title}を下へ`} disabled={busy || index === children.length - 1} onClick={() => { void move(child.id, goal.id, index + 1); }}>↓</button></div>
           </li>)}</ul>
         </section>
@@ -211,8 +213,10 @@ export function GoalScreen({ user, today, teams = [] }: { user: SessionUser; tod
         <section id="goal-comments" className="goal-section" aria-labelledby="comments-title"><h2 id="comments-title">コメント <span>{comments.length}</span></h2>
           {comments.length === 0 && <p className="muted">コメントはまだありません。</p>}
           <ul className="goal-comments">{comments.map((comment) => <li key={comment.id}><div className="comment-avatar" aria-hidden="true">{comment.ai_name ? 'AI' : comment.email.slice(0, 1).toUpperCase()}</div><div className="comment-bubble">
-            <div className="comment-meta"><span>{comment.ai_name ? `${comment.ai_name}（AI）` : comment.email}</span><time dateTime={comment.created_at}>{new Date(comment.created_at).toLocaleString('ja-JP')}</time></div>
-            <p>{comment.text}</p>{comment.user_id === user.id && <button className="comment-delete" disabled={busy} onClick={() => { setError(''); setModal({ kind: 'comment', comment }); }}>消す</button>}
+            <div className="comment-meta"><span>{comment.ai_name ? `${comment.ai_name}（AI）` : comment.email}</span><time dateTime={comment.created_at}>{new Date(comment.created_at).toLocaleString('ja-JP')}</time>
+              {comment.user_id === user.id && <button className="comment-delete" disabled={busy} onClick={() => { setError(''); setModal({ kind: 'comment', comment }); }}>消す</button>}
+            </div>
+            <p>{comment.text}</p>
           </div></li>)}</ul>
           <form className="comment-form" onSubmit={(event) => {
             event.preventDefault(); const id = goal.id;
@@ -244,7 +248,7 @@ export function GoalScreen({ user, today, teams = [] }: { user: SessionUser; tod
         </div>}
         {error && <p className="error-message" role="alert">{error}</p>}
         <div className="goal-actions dialog-actions"><button type="button" className="goal-button" disabled={busy} onClick={() => { setModal(null); setError(''); }}>やめる</button>
-          <button className="goal-button primary" disabled={busy || (modal.kind === 'create' && (!newTitle.trim() || [...newTitle.trim()].length > 128)) || (modal.kind === 'toTeam' && (teamGoals === null || !teamChoice))}>{busy ? '保存しています…' : modal.kind === 'create' ? '作る' : modal.kind === 'move' ? '移す' : modal.kind === 'toTeam' ? 'グループへ移す' : '消す'}</button></div>
+          <button className={modal.kind === 'delete' || modal.kind === 'comment' ? "goal-button danger" : "goal-button primary"} disabled={busy || (modal.kind === 'create' && (!newTitle.trim() || [...newTitle.trim()].length > 128)) || (modal.kind === 'toTeam' && (teamGoals === null || !teamChoice))}>{busy ? '保存しています…' : modal.kind === 'create' ? '作る' : modal.kind === 'move' ? '移す' : modal.kind === 'toTeam' ? 'グループへ移す' : '消す'}</button></div>
       </form>
     </GoalDialog>}
   </div>;

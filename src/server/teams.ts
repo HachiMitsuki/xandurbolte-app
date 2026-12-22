@@ -12,8 +12,9 @@ import { logUnexpectedError } from './database-errors';
 import { isObject, readGoalPatch, validDate, validText } from './goal-validation';
 import { hashApiKey } from './keys';
 import { freeGoalLimit, freeTeamLimit, goalLimitMessage, isSignupOpen, isTrusted, teamLimitMessage } from './access';
+import { backgroundPush, type PushRuntime } from './push-routes';
 import { createClaudeRequest, RequestFailure, requestEffortInvalidMessage, requestModelRequiredMessage } from './claude-service';
-import { anyMachineValue, checkCommandGuide, isRequestEffort, isRequestModel } from '../shared/claude-requests';
+import { anyMachineValue, appAuthor, checkCommandGuide, isRequestEffort, isRequestModel } from '../shared/claude-requests';
 
 export const INVITATION_DAYS = 7;
 const rank: Record<TeamRole, number> = { viewer: 1, editor: 2, admin: 3 };
@@ -57,7 +58,7 @@ function readTeamGoalPatch(value: unknown): (GoalPatch & { assignee_user_id?: st
   return { ...patch, assignee_user_id: assignee };
 }
 
-export function createTeamRoutes(now: () => Date) {
+export function createTeamRoutes(now: () => Date, runtime: PushRuntime = {}) {
   const app = new Hono<AppEnv>();
   // メンバーでない・削除したグループは404、役割が足りなければ403。所属は主キーで1行だけ読む。
   async function member(c: Context<AppEnv>, teamId: string, minimum: TeamRole): Promise<{ ok: TeamMembership } | { response: Response }> {
@@ -470,9 +471,10 @@ export function createTeamRoutes(now: () => Date) {
     try {
       // このグループのゴールだけ（別のグループ・個人のゴールは見つからない扱い）。
       // machine_id が 'any' なら「どのパソコンでもよい」（パソコンの ID は UUID なので重ならない）。
-      const request = await createClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('goalId'), data.machine_id === anyMachineValue ? null : data.machine_id, data.text, data.model, '本人',
+      const request = await createClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('goalId'), data.machine_id === anyMachineValue ? null : data.machine_id, data.text, data.model, appAuthor,
         now().toISOString(), null, result.ok.team_id, isRequestEffort(data.effort) ? data.effort : null,
         typeof data.check_command === 'string' && data.check_command.trim() !== '' ? data.check_command : null);
+      if (request.status === 'signing') backgroundPush(c, request.updated_at, runtime, true);
       return c.json({ request }, 201);
     } catch (cause) {
       if (cause instanceof RequestFailure) return c.json({ error: cause.message }, cause.status);

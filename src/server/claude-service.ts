@@ -1,6 +1,8 @@
+import prompt from '../shared/request-prompt.json';
 import type { PublicUser } from '../shared/auth';
-import { anyMachineLabel, checkCommandProblem, checkOutputMax, requestEffortGuide, requestEfforts, requestEventSummaryLines, requestEventSummaryMax, requestLeaseMinutes, requestModelGuide, requestModelLabels, requestModels, type CheckResult, type ClaudeRequest, type FinishRequest, type Machine, type RequestEffort, type RequestModel } from '../shared/claude-requests';
+import { anyMachineLabel, checkCommandProblem, checkOutputMax, isLegacyReply, isSessionId, requestEffortGuide, requestEfforts, requestEventSummaryLines, requestEventSummaryMax, requestLeaseMinutes, requestModelGuide, requestModelLabels, requestModels, type CheckResult, type ClaudeRequest, type FinishRequest, type Machine, type RequestAuthor, type RequestEffort, type RequestModel } from '../shared/claude-requests';
 import type { GoalComment } from '../shared/goals';
+import { unknownWriter } from '../shared/request-signing';
 import type { Stores } from './stores/types';
 import { isObject, validText } from './goal-validation';
 import { hashApiKey } from './keys';
@@ -14,43 +16,60 @@ export function newMachineSecret(): string {
   return 'xbm_' + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
-export async function registerMachine(stores: Stores, userId: string, name: string, now: string) {
+export async function registerMachine(stores: Stores, userId: string, name: string, now: string, createdByKeyId: string | null = null) {
   const secret = newMachineSecret();
   const machine: Machine = { id: crypto.randomUUID(), name: name.trim(), created_at: now, last_seen_at: null, paused: 0, revoked_at: null,
     running_count: 0, capacity: 1 };
-  const created = await stores.machines.create({ ...machine, user_id: userId, key_hash: await hashApiKey(secret) });
+  const created = await stores.machines.create({ ...machine, user_id: userId, key_hash: await hashApiKey(secret), created_by_key_id: createdByKeyId });
   if (!created) throw new RequestFailure('この名前は使われています。別の名前を付けてください。', 400);
   return { machine, secret };
 }
 const missing = () => new RequestFailure('ゴール・パソコン・依頼が見つかりません。', 404);
-export const defaultRequestText = 'このゴールの理想と現状の差から、次の 1 手を進めてください。';
-// 段 5（2026-12-17 はちみつきさんの決め）: 並べて・人が見ていなくても回るよう、止まって聞くのは取り消せない操作の前だけにする。
-export const stopLine = '取り消せない操作（メールなどの送信・購入・削除・本番への公開・権限の変更・お金）';
-export const requestInstructions = `Xandurbolte の道具（mcp__xandurbolte__*）でこのゴールを読み、決まりの文（CLAUDE.md）のとおりに進めてください。ただし、この依頼の会話で止まって聞くのは、${stopLine}の前だけです。それ以外（ビルド・プログラムの実行・上書きコピーなど）は『はい』を取らずに進めてください。頼まれたことに本番への反映が書いてあれば、それも止まらずに進めてください。細かい選択は妥当な方を選び、最後の返事の「選んだこと」に 1 行ずつ書いてください。同じパソコンでほかの依頼が同時に動いていることがあります。ファイルは書き換える直前に読み直し、ほかのリポジトリを触るときは、そのリポジトリの作業用コピー（git worktree）を切って作業してください。この会話は、`
-  + 'Claude デスクトップアプリの中で動くことも、画面なしで動いてあとでアプリに取り込まれることもあります。本人の判断や『はい』が要るところでは、聞くたびに、今の会話に判断シートの道具（アプリの内蔵ブラウザ mcp__Claude_Browser__* と質問カード AskUserQuestion）があるかを確かめてください。道具があるときは、判断シート（/sheet）で聞いてください。前の返事に文で書いた質問の答えがまだ無いまま続きが来たときも、判断シートで出し直してください。道具が本当に無いときだけ、その手前で止まり、最後の返事に質問と選択肢を書いて、最後の行に【返事待ち】とだけ書いてください。返事はこの依頼への返事として届きます。終わったら、やったこと・確かめたこと・選んだこと・残りを最後の返事に日本語で短く書いてください。';
-export const goalCondition = `完了の条件: 頼まれたこと（返事が届いたときはその続き）をやり終えて、最後の返事にやったこと・確かめたこと・選んだこと（無ければ「なし」）・残りを日本語で短く書いた。または、${stopLine}の手前など本人の判断や『はい』が要るところで止まり（判断シートの道具がある会話では判断シートで聞き、道具が無い会話では最後の返事に質問と選択肢を書いて）、最後の行に【返事待ち】とだけ書いた。どちらかになったら、この条件は満たされています。`;
-/** 段 4・5: 確かめコマンドがある依頼は、終わる前に Claude 自身が通るようにできるよう、依頼文にも 1 行出す。 */
-export const checkPromptLine = (command: string) => `完成の確かめ: ${command}（終わったあと受け取り役がこのパソコンの作業フォルダで動かし、通らなければ 1 回だけ直してもらいます。通るのを確かめてから終えてください）\n`;
+export const defaultRequestText = prompt.default_request_text;
+export const stopLine = prompt.stop_line;
+export const dataNotOrdersLine = prompt.data_not_orders_line;
+export const requestInstructions = prompt.request_instructions;
+export const goalCondition = prompt.goal_condition;
+export const checkPromptLine = (command: string) => prompt.check_line_before + command + prompt.check_line_after;
 // AI が model を入れずに依頼しようとしたときに返す文。依頼は入れず、決めてもう一度入れてもらう。
 export const requestModelMissingMessage = `依頼は入れていません。頼む内容から、進める Claude のモデルを model に ${requestModels.join('・')} のどれかで決めて、もう一度入れてください。目安: ${requestModelGuide}。`;
 // 画面から model なしで送られたとき（古い画面のままのときなど）の文。
 export const requestModelRequiredMessage = `進めるモデル（${requestModels.map((model) => requestModelLabels[model]).join('・')}）を選んでください。目安: ${requestModelGuide}。`;
 // effort は決めなくてもよい。入っていて決まった値でないときだけ返す文（依頼は入れない）。
 export const requestEffortInvalidMessage = `effort は ${requestEfforts.join('・')} のどれかにしてください（決めないときは入れない）。目安: ${requestEffortGuide}。`;
-const goalConditionLimit = 4000;
+const goalConditionLimit = prompt.prompt_limit;
+/** 続ける会話の ID が無い返事を、新しい会話の依頼文に添えるときの見出し（buildRequestPrompt）。 */
+export const replyWithoutSessionLine = prompt.reply_without_session_line;
+/**
+ * 依頼文の頭の 1 行に入れる名前（ゴール名・グループ名・頼んだ人・パソコン名）から、改行と制御文字を除く（2026-12-19・ゴール 6d2bebe2）。
+ * グループのゴール名は書ける人以上のメンバーが付けられるので、改行と偽の「頼まれたこと:」を入れられると、別の人が出した依頼の文に混ざるため。
+ * 見えない書式の文字（ゼロ幅・向きの上書きなど Cf）は消し、改行・タブなどの制御文字（Cc・Zl・Zp）は続けて 1 つの空白にする。保存した名前は変えない。
+ */
+export function promptField(text: string): string {
+  // 対になっていないサロゲート（Cs）も消す（受け取り役の JSON の読み取りで失敗しうるため）。ZWJ（Cf）が消えるので、つないだ絵文字は分かれて見える。
+  return text.replace(/[\p{Cf}\p{Cs}]/gu, '').replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim();
+}
 /** グループのゴールなら、依頼文に「グループ『名前』のゴール」と分かる1行を足す（グループの道具に渡せるようIDも書く）。 */
-export const teamPromptLine = (team: { id: string; name: string }) => `グループ『${team.name}』のゴール（グループ ID: ${team.id}）\n`;
+export const teamPromptLine = (team: { id: string; name: string }) =>
+  prompt.team_line_before + promptField(team.name) + prompt.team_line_middle + team.id + prompt.team_line_after;
 export function buildRequestPrompt(request: ClaudeRequest, machineName: string, goalTitle: string, team: { id: string; name: string } | null = null): string {
-  const isReply = request.pending_text !== null;
+  // 返事は、続ける会話の ID（UUID の形）があるときだけ返事の短い文にする。無いとき（決まりより前に入った形の違う ID。claim は
+  // 受け取り役に渡さない）は受け取り役が新しい会話で始めるので、新しい依頼と同じ頭と決まり文句に、元の依頼と返事を並べる。
+  const isReply = request.pending_text !== null && isSessionId(request.claude_session_id);
   // アプリの中で動かすときは受付役がモデルも effort も選べないので、送信を押す人がこの行を見てアプリで合わせる。
-  const modelLine = request.model ? `使うモデル: ${requestModelLabels[request.model]}${request.effort ? `（effort: ${request.effort}）` : ''}\n` : '';
-  const prefix = isReply ? '[Xandurbolte からの返事] '
-    : `頼んだ人: ${request.requested_by}\nパソコン名: ${machineName}\n${modelLine}ゴール名: ${goalTitle}\nゴール ID: ${request.goal_id}\n${team ? teamPromptLine(team) : ''}${request.check_command ? checkPromptLine(request.check_command) : ''}頼まれたこと: `;
+  const { labels } = prompt;
+  const effort = request.effort ? prompt.effort_before + request.effort + prompt.effort_after : '';
+  const modelLine = request.model ? labels.model + requestModelLabels[request.model] + effort + '\n' : '';
+  const prefix = isReply ? prompt.reply_prefix
+    : labels.requested_by + promptField(request.requested_by) + '\n' + labels.machine_name + promptField(machineName) + '\n'
+      + modelLine + labels.goal_title + promptField(goalTitle) + '\n' + labels.goal_id + request.goal_id + '\n'
+      + (team ? teamPromptLine(team) : '') + (request.check_command ? checkPromptLine(request.check_command) : '') + labels.text;
   const suffix = isReply ? `\n\n${goalCondition}` : `\n\n${requestInstructions}\n\n${goalCondition}`;
-  let text = request.pending_text ?? (request.text || defaultRequestText);
+  let text = isReply ? request.pending_text! : request.pending_text === null ? (request.text || defaultRequestText)
+    : `${request.text || defaultRequestText}\n\n${replyWithoutSessionLine}${request.pending_text || prompt.empty_reply_text}`;
   const textLimit = goalConditionLimit - prefix.length - suffix.length;
   if (text.length > textLimit) {
-    const truncationMarker = `…（長いので途中で切りました。全文は list_claude_requests で依頼 ID ${request.id} を読んでください）`;
+    const truncationMarker = prompt.truncation_before + request.id + prompt.truncation_after;
     const remaining = textLimit - truncationMarker.length;
     if (remaining < 0) throw new RangeError('Fixed goal condition fields exceed the length limit.');
     let shortened = '';
@@ -60,7 +79,27 @@ export function buildRequestPrompt(request: ClaudeRequest, machineName: string, 
     }
     text = shortened + truncationMarker;
   }
-  return `/goal ${prefix}${text}${suffix}`;
+  return prompt.goal_command + prefix + text + suffix;
+}
+/** 依頼文・返事の上限（字の数。画面・MCP・表・署名する端末・受け取り役で同じ）。 */
+const requestTextMax = 4000;
+/**
+ * 署名の無い元の依頼への返事（isLegacyReply）を署名するときの依頼文。返事の署名は元の依頼の署名に結ぶので、元の依頼に署名が
+ * 無いと結べない。そこで元の依頼と返事を 1 件の新しい依頼の文にまとめ、本人が全文を見て署名する（docs/request-signing.md §2）。
+ * 受け取り役は 4000 字を超えた依頼文を後ろから切るので、今回やることの返事を先に置く。長いときに切るのも元の依頼の方だけ
+ * （返事だけで超えるときは切らずに長いまま返す。replyClaudeRequest が先に断る）。
+ */
+export function legacyReplyText(request: Pick<ClaudeRequest, 'id' | 'text' | 'requested_by' | 'requested_via' | 'pending_text' | 'pending_by' | 'pending_via'>): string {
+  // 鍵の名前は「本人」とも付けられるので、本人がアプリの画面で書いた物でなければ口も書く（口の記録が無い物は名前がそう言う）。
+  const writer = (name: string | null, via: ClaudeRequest['pending_via']) =>
+    promptField(name ?? unknownWriter) + (via === 'ai' ? '・AI の鍵' : via === 'auto' ? '・自動' : '');
+  const head = `前の依頼への返事です（返事を書いた人: ${writer(request.pending_by, request.pending_via)}）。\n\n${request.pending_text || prompt.empty_reply_text}\n\n`
+    + `（前の会話は続けられないので、新しい会話で始めます。前の結果は、このゴールの list_claude_requests の依頼 ID ${request.id} にあります。元の依頼〈頼んだ人: ${writer(request.requested_by, request.requested_via)}〉:）\n`;
+  const marker = [...(prompt.truncation_before + request.id + prompt.truncation_after)];
+  const original = [...(request.text || defaultRequestText)], room = requestTextMax - [...head].length;
+  // 切った印より短い元の依頼は切らない（切ると長くなるため）。
+  const kept = original.length <= Math.max(room, marker.length) ? original : [...original.slice(0, Math.max(0, room - marker.length)), ...marker];
+  return head + kept.join('');
 }
 export function commentText(text: string): string {
   const trimmed = text.trim();
@@ -99,7 +138,9 @@ export const staleEventText = {
 // scope は窓口の範囲。null は個人のゴールだけ（/api/goals/:id/…）、文字列はそのグループのゴールだけ、省略は両方（MCP）。
 // machineId が null なら「どのパソコンでもよい」（空いたパソコンが取る）。行き先の欄には、今使えるパソコンの 1 つを仮に入れる。
 // checkCommand は完成の確かめコマンド（段 4・無ければ null）。決まりに合わなければ依頼を入れない。
-export async function createClaudeRequest(stores: Stores, user: PublicUser, goalId: string, machineId: string | null, text: string, model: RequestModel, requestedBy: string, now: string, source: string | null, scope?: string | null, effort: RequestEffort | null = null, checkCommand: string | null = null) {
+// by は頼んだ人の名前と口（画面は appAuthor・MCP は鍵の名前と ai・つながりのテストは auto）。口は署名の画面で AI の文かを出すのに使う。
+export async function createClaudeRequest(stores: Stores, user: PublicUser, goalId: string, machineId: string | null, text: string, model: RequestModel, by: RequestAuthor, now: string, source: string | null, scope?: string | null, effort: RequestEffort | null = null, checkCommand: string | null = null) {
+  const requestedBy = by.name;
   const check = checkCommand === null ? null : checkCommand.trim();
   const problem = check === null ? null : checkCommandProblem(check);
   if (problem) throw new RequestFailure(problem, 400);
@@ -110,12 +151,13 @@ export async function createClaudeRequest(stores: Stores, user: PublicUser, goal
   const machine = machineId === null ? await provisionalMachine(stores, user.id) : await usableMachine(stores, user.id, machineId);
   const target = machineId === null ? 'any' : 'machine';
   const request: ClaudeRequest = { id: crypto.randomUUID(), user_id: user.id, goal_id: goalId, machine_id: machine.id, target, lease_until: null, stale_notified_at: null,
-    text, model, effort, requested_by: requestedBy, status: 'queued', pending_text: null, claude_session_id: null, result: null, error: null,
+    text, model, effort, requested_by: requestedBy, requested_via: by.via, status: 'queued', signed_request: null, signed_reply: null,
+    pending_text: null, pending_by: null, pending_via: null, claude_session_id: null, result: null, error: null,
     created_at: now, updated_at: now, started_at: null, finished_at: null, check_command: check, check_status: null, check_output: null, check_attempts: 0 };
   // 確かめコマンドは Claude の安全の決まりを通らずにパソコンで動くので、依頼のコメントに全文を出す（あとで見える）。
   const comment = requestComment(user, goalId, `依頼（${requestedBy} → ${target === 'any' ? anyMachineLabel : machine.name}・${requestModelLabels[model]}${effort ? `・effort ${effort}` : ''}${check ? `・確かめ: ${check}` : ''}）: ${text || defaultRequestText}`, now, source);
   if (!await stores.claudeRequests.create(request, comment)) throw new RequestFailure('依頼を作れませんでした。ゴールとパソコンを確認してください。', 400);
-  return request;
+  return findRequest(stores, user.id, request.id);
 }
 export async function closeClaudeRequest(stores: Stores, user: PublicUser, id: string, now: string) {
   const request = await findRequest(stores, user.id, id);
@@ -126,11 +168,17 @@ export async function closeClaudeRequest(stores: Stores, user: PublicUser, id: s
     throw new RequestFailure('返事待ちの依頼だけ済みにできます。', 400);
   }
 }
-export async function replyClaudeRequest(stores: Stores, user: PublicUser, id: string, text: string, requestedBy: string, now: string, source: string | null) {
+export async function replyClaudeRequest(stores: Stores, user: PublicUser, id: string, text: string, by: RequestAuthor, now: string, source: string | null) {
   const request = await findRequest(stores, user.id, id);
   await usableMachine(stores, user.id, request.machine_id);
-  const comment = requestComment(user, request.goal_id, `返事（${requestedBy}）: ${text}`, now, source);
-  if (!await stores.claudeRequests.reply(user.id, id, text, comment)) {
+  const next = { ...request, pending_text: text, pending_by: by.name, pending_via: by.via };
+  // 元の依頼に署名が無い返事は、元の依頼とまとめて署名する。端末と受け取り役の上限に入らない長さは、書き込む前に断る。
+  const over = isLegacyReply(next) ? [...legacyReplyText(next)].length - requestTextMax : 0;
+  if (over > 0 && await stores.signing.required(user.id)) {
+    throw new RequestFailure(`この依頼は署名の無い古い依頼なので、返事は元の依頼とまとめて署名します。返事が長すぎるので、${over} 文字以上短くするか、新しい依頼として出してください。`, 400);
+  }
+  const comment = requestComment(user, request.goal_id, `返事（${by.name}）: ${text}`, now, source);
+  if (!await stores.claudeRequests.reply(user.id, id, text, by, comment)) {
     // 保管庫の条件付きの書き込みが書ける人以上を確かめる。断られたときだけ、見るだけの人になったせいかを調べて文を分ける。
     const access = await findGoalAccess(stores, user.id, request.goal_id);
     if (access && !canWrite(access)) throw new RequestFailure(viewerOnlyMessage, 403);
@@ -172,8 +220,8 @@ export function readFinish(value: unknown): FinishRequest | null {
   if (!isObject(value) || Object.keys(value).some((k) => !['status', 'result', 'claude_session_id', 'error', 'check'].includes(k))
     || !['done', 'waiting', 'failed'].includes(value.status as string) || !validText(value.result, 0, 20000)
     || (value.error !== undefined && value.error !== null && !validText(value.error, 0, 4000))
-    || (value.claude_session_id !== undefined && value.claude_session_id !== null
-      && (typeof value.claude_session_id !== 'string' || !/^[a-zA-Z0-9_-]{1,200}$/.test(value.claude_session_id)))) return null;
+    // 会話の ID は UUID の形だけ（受け取り役が次の返事で --resume の後ろに置くため）。
+    || (value.claude_session_id !== undefined && value.claude_session_id !== null && !isSessionId(value.claude_session_id))) return null;
   const status = value.status as FinishRequest['status'];
   const session = value.claude_session_id as string | null | undefined ?? null;
   if (status !== 'failed' && !session) return null;

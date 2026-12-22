@@ -2,12 +2,14 @@ import type { PublicUser } from '../../shared/auth';
 import type { GrokQuestion } from '../../shared/grok';
 import type { PushDeliveryStatus, PushDevice, PushInbox, PushInboxEvent, PushPlatform, PushStatus } from '../../shared/push';
 import type { ApiKey } from '../../shared/keys';
-import type { Machine, ClaudeRequest, ClaudeRequestView, FinishRequest, OpenRequest, RequestEventPage } from '../../shared/claude-requests';
+import type { SignedRequest, SignerOffer, SigningDraft } from '../../shared/request-signing';
+import type { Machine, ClaudeRequest, ClaudeRequestView, FinishRequest, OpenRequestBoard, OpenRequest, RequestAuthor, RequestEventPage } from '../../shared/claude-requests';
 import type { TodayTodo } from '../../shared/today';
 import type { Goal, GoalSummary, GoalUpdate, GoalComment, GoalBodyVersion } from '../../shared/goals';
 import type { InvitationRole, TeamComment, TeamGoal, TeamGoalUpdate, TeamInvitation, TeamListItem, TeamMember, TeamRole } from '../../shared/teams';
 
 export interface UserRecord extends PublicUser {
+  signing_required?: 0 | 1;
   password_hash: string;
   password_salt: string;
   password_iterations: number;
@@ -70,7 +72,18 @@ export interface SessionStore {
   delete(id: string): Promise<void>;
 }
 
+export interface SigningStore {
+  required(userId: string): Promise<boolean>;
+  setRequired(userId: string, required: boolean): Promise<void>;
+  addOffer(userId: string, offer: SignerOffer): Promise<void>;
+  offers(userId: string, now: string): Promise<SignerOffer[]>;
+  deleteOffer(userId: string, id: string): Promise<boolean>;
+  drafts(userId: string): Promise<SigningDraft[]>;
+  accept(request: ClaudeRequest, signed: SignedRequest, comment: GoalComment): Promise<boolean>;
+}
+
 export interface Stores {
+  signing: SigningStore;
   pushes: PushStore;
   grokQuestions: GrokQuestionStore;
   lineNotifications: LineNotificationStore;
@@ -79,6 +92,7 @@ export interface Stores {
   claudeRequests: ClaudeRequestStore;
   requestEvents: RequestEventStore;
   apiKeys: ApiKeyStore;
+  oauth: OAuthStore;
   users: UserStore;
   sessions: SessionStore;
   goals: GoalStore;
@@ -118,7 +132,12 @@ export interface LineNotificationStore {
   finish(eventKey: string, status: 'sent' | 'failed'): Promise<void>;
 }
 
-export interface MachineRecord extends Machine { user_id: string; key_hash: string }
+export interface MachineRecord extends Machine {
+  user_id: string;
+  key_hash: string;
+  /** MCP でパソコンを足した AI の鍵の api_keys.id。それ以外は null か未設定。 */
+  created_by_key_id?: string | null;
+}
 /**
  * 受け取り役が取り出し・「生きている」知らせのたびに送る、今動かしている件数と同時に動かす上限（段 2）。
  * null は送ってこない古い受け取り役（件数・上限を書き換えず、先取りの期限も付けない＝今までどおり）。
@@ -171,12 +190,14 @@ export interface ConnectStatusRow {
  * 作る・返事・受け取る（claim）はグループなら書ける人以上、読む・取り消す・結果（finish）はメンバーなら誰でも。
  */
 export interface ClaudeRequestStore {
+  listBoard(userId: string): Promise<Omit<OpenRequestBoard, 'checked_at'>>;
   listVisible(userId: string, goalId?: string): Promise<ClaudeRequestView[]>;
   /** 段 6: まだ終わっていない（待ち・動いている）見える依頼を古い順に overviewRequestsMax 件まで。見回りの材料。 */
   listOpen(userId: string): Promise<OpenRequest[]>;
   findVisible(userId: string, id: string): Promise<ClaudeRequest | null>;
   create(request: ClaudeRequest, comment: GoalComment): Promise<boolean>;
-  reply(userId: string, id: string, text: string, comment: GoalComment): Promise<boolean>;
+  /** by は返事を書いた人と口（pending_by・pending_via に残す。署名の画面が依頼した人と取り違えないため）。 */
+  reply(userId: string, id: string, text: string, by: RequestAuthor, comment: GoalComment): Promise<boolean>;
   close(userId: string, id: string, comment: GoalComment): Promise<boolean>;
   cancel(userId: string, id: string, now: string): Promise<boolean>;
   /**
@@ -216,7 +237,8 @@ export interface DeliveryResult {
   error?: PushError;
 }
 export interface PushStore {
-  registerDevice(userId: string, platform: PushPlatform, token: string, now: string): Promise<PushDevice>;
+  /** 別の人がこの宛先で通知を受け取っているときは null。 */
+  registerDevice(userId: string, platform: PushPlatform, token: string, now: string): Promise<PushDevice | null>;
   removeDevice(userId: string, token: string, now: string): Promise<void>;
   listDevices(userId: string): Promise<PushDevice[]>;
   /** 送る直前だけ宛先を取り出す。画面や MCP には渡さない。 */
@@ -263,6 +285,47 @@ export interface ApiKeyStore {
   create(key: ApiKeyRecord): Promise<void>;
   touch(id: string, now: string): Promise<void>;
   revoke(userId: string, id: string, now: string): Promise<boolean>;
+}
+
+export type OAuthAuthMethod = 'none' | 'client_secret_post' | 'client_secret_basic';
+export interface OAuthClientRecord {
+  id: string; client_name: string; redirect_uris: string[]; token_endpoint_auth_method: OAuthAuthMethod;
+  /** client_secret の SHA-256 の16進。none なら null。 */
+  secret_hash: string | null; registration_ip_hash: string | null; created_at: string;
+}
+export interface OAuthCodeRecord {
+  /** 生のコードではなく SHA-256 の16進表現。 */
+  code_hash: string; client_id: string; client_name: string; user_id: string; redirect_uri: string;
+  code_challenge: string; resource: string; created_at: string; expires_at: string; used_at: string | null;
+  /** コードを使用済みにしたときに決める oauth_tokens.id と、最初に再使用を検出した時刻。 */
+  grant_token_id: string | null; reused_at: string | null;
+}
+export interface OAuthTokenRecord {
+  id: string; api_key_id: string; client_id: string;
+  access_hash: string; access_expires_at: string; refresh_hash: string; refresh_expires_at: string;
+  created_at: string; revoked_at: string | null;
+}
+export interface OAuthStore {
+  /** 回線ごとの上限の確認と登録を一度に行う。上限なら登録せず false。 */
+  createClient(client: OAuthClientRecord, limit: { hourly: number; hourlySince: string; countHashes: string[] }): Promise<boolean>;
+  deleteUnusedClients(before: string, now: string): Promise<number>;
+  findClient(id: string): Promise<OAuthClientRecord | null>;
+  createCode(code: OAuthCodeRecord): Promise<void>;
+  findCode(hash: string): Promise<OAuthCodeRecord | null>;
+  /** 未使用で期限内のときだけ、使用時刻と発行予定のトークンの ID を一緒に記録して true。 */
+  consumeCode(hash: string, now: string, tokenId: string): Promise<boolean>;
+  /** コードの再使用を記録し、発行済みならその許可と API 鍵を止める。 */
+  revokeReusedCode(codeHash: string, now: string): Promise<void>;
+  /** API 鍵とトークンを一度に作る。コードの再使用が記録済みならどちらも作らず false。 */
+  createGrant(key: ApiKeyRecord, token: OAuthTokenRecord, codeHash: string): Promise<boolean>;
+  /** token が未取り消し・access が期限内・鍵が取り消されていないときだけ鍵を返す。 */
+  findByAccessHash(hash: string, now: string): Promise<ApiKeyRecord | null>;
+  /** refresh 側の同じ確かめ。 */
+  findByRefreshHash(hash: string, now: string): Promise<OAuthTokenRecord | null>;
+  /** 古い refresh_hash を元の期限まで記録し、同じ許可の鍵を一度だけ取り替える。 */
+  rotate(id: string, oldRefreshHash: string, next: Pick<OAuthTokenRecord, 'access_hash' | 'access_expires_at' | 'refresh_hash' | 'refresh_expires_at'>, now: string): Promise<boolean>;
+  /** 期限内の使い回しなら、その許可と API 鍵を止める。別のアプリからの要求は除く。 */
+  revokeReusedRefresh(hash: string, now: string, clientId?: string): Promise<boolean>;
 }
 
 export interface TodayTodoStore {

@@ -118,7 +118,7 @@ describe.each(['memory', 'D1 SQL'] as const)('個人の窓口はグループの�
     expect((await machineCall('claim', {})).status).toBe(204);
     for (const action of ['reply', 'cancel']) expect((await api(`claude-requests/${queuedOnSunk.id}/${action}`, 'POST', { text: '返事' })).status).toBe(404);
     expect(await stores.claudeRequests.findVisible('owner', queuedOnSunk.id)).toBeNull();
-    const finish = await machineCall(`requests/${runningOnMoved.id}/finish`, { status: 'done', result: '結果', claude_session_id: 'session' });
+    const finish = await machineCall(`requests/${runningOnMoved.id}/finish`, { status: 'done', result: '結果', claude_session_id: '33333333-3333-4333-8333-333333333333' });
     expect(finish.status).toBe(204);
     expect((await tool('list_claude_requests')).value.requests.map((request: ClaudeRequest) => request.id).sort())
       .toEqual([runningOnMoved.id, queuedOnMoved.id].sort());

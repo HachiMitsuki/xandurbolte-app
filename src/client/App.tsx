@@ -1,8 +1,12 @@
+import { RequestLanes } from './RequestLanes';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AuthConfig, SessionUser } from '../shared/auth';
 import type { InvitationPeek } from '../shared/teams';
 import { ApiError, authConfigApi, authRequest, connectApi, invitationApi, keyApi, teamApi, updateApi } from './api';
 import { NoticeInbox } from './NoticeInbox';
+import { ThemeSettings } from './ThemeSettings';
+import { SigningSettings } from './SigningSettings';
+import { submitSigningHash, takeSigningHash } from './desktop-signing';
 import { NotificationSettings } from './NotificationSettings';
 import { removeAndroidDevice, useAndroidPush } from './useAndroidPush';
 import { setRequestFocus } from './request-focus';
@@ -26,12 +30,10 @@ import { appVersion, appVersionText, updateBranch, updateRepoUrl, updateUpstream
 import { checkForUpdate } from './update-check';
 import { readDismissedVersion, saveDismissedVersion, shouldShowBanner } from './update-view';
 import { readSetup, saveSetup, setupStorage, shouldCheckSetup, shouldOfferSetup } from './setup-view';
-import { mobileLabel, sectionFromHash, sectionIcons, sectionPaths, sections, type Section } from './nav-view';
+import { guideHash, isGuideHash, mobileLabel, sectionFromHash, sectionIcons, sectionPaths, sections, type Section } from './nav-view';
+import { GuideScreen } from './GuideScreen';
 import { invalidInvitationText, invitationPeekText, parseTeamHash, teamHash, teamListHash, validTeamText, type TeamRoute } from './team-view';
-
-function Logo() {
-  return <div className="logo"><span className="logo-mark" aria-hidden="true">X</span><span>Xandurbolte</span></div>;
-}
+import { Logo } from './Logo';
 
 const errorMessage = (error: unknown) => error instanceof ApiError ? error.message : '処理に失敗しました。もう一度お試しください。';
 /** ログインしていない人が招待リンクを開いたときの、招待の中身。 */
@@ -48,8 +50,10 @@ export function App() {
   const [displayName, setDisplayName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [signingResult, setSigningResult] = useState('');
   const [section, setSection] = useState<Section>(() => sectionFromHash(window.location.hash));
   const [route, setRoute] = useState<TeamRoute | null>(() => parseTeamHash(window.location.hash));
+  const [guideOpen, setGuideOpen] = useState(() => isGuideHash(window.location.hash));
   const [invite, setInvite] = useState<InviteState | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
@@ -72,11 +76,32 @@ export function App() {
       if (!window.location.hash || window.location.hash === '#') window.location.replace('#/today');
       setSection(sectionFromHash(window.location.hash));
       setRoute(parseTeamHash(window.location.hash));
+      setGuideOpen(isGuideHash(window.location.hash));
     };
     changed();
     window.addEventListener('hashchange', changed);
     return () => window.removeEventListener('hashchange', changed);
   }, []);
+
+  useEffect(() => {
+    if (checking) return;
+    setSigningResult('');
+    let active = true;
+    const receive = () => {
+      const hash = takeSigningHash(window.location, window.history);
+      if (!hash) return;
+      if (!userId) { setError('ログインしてから、もう一度パソコン版から送ってください。'); return; }
+      setSigningResult('パソコン版から届いた内容を確かめています…');
+      void submitSigningHash(hash).then((message) => {
+        if (!active) return;
+        setSigningResult(message);
+        window.dispatchEvent(new Event('notice-inbox-changed'));
+      }).catch((cause) => { if (active) setSigningResult(errorMessage(cause)); });
+    };
+    receive();
+    window.addEventListener('hashchange', receive);
+    return () => { active = false; window.removeEventListener('hashchange', receive); };
+  }, [checking, userId]);
 
   // ログイン前に登録の設定を 1 回だけ読む（読めなければ restricted＝今までの画面）。
   useEffect(() => {
@@ -213,6 +238,9 @@ export function App() {
     finally { setBusy(false); }
   }
 
+  // 案内はログインの確かめを待たずに出す（登録の前に読む人がいるため）。
+  if (guideOpen) return <GuideScreen />;
+
   if (checking) return <main className="loading" role="status"><Logo /><p>ログイン情報を確認しています…</p></main>;
 
   if (!user) return (
@@ -255,10 +283,12 @@ export function App() {
         <button className="switch-button" type="button" disabled={busy} onClick={() => {
           setMode(mode === 'login' ? 'register' : 'login'); setError(''); setPassword('');
         }}>{mode === 'login' ? 'はじめての方は登録する' : '登録済みの方はログイン'}</button>
+        {/* 別のタブ（パソコン版ではいつものブラウザ）で開き、手を動かしながら読めるようにする。 */}
+        <a className="guide-link" href={guideHash} target="_blank" rel="noopener noreferrer">はじめての方へ：使い方の案内</a>
       </section>
       {!isDesktopApp() && <DesktopDownload variant="card" id="login-download" />}
       {authConfig.signup === 'open' && <p className="auth-footer terms-link"><a href={authConfig.terms_url} target="_blank" rel="noopener noreferrer">利用規約・プライバシー</a></p>}
-      <p className="auth-footer">Xandurbolte · あなたのためのワークスペース</p>
+      <p className="auth-footer">Yuirelay · あなたのためのワークスペース</p>
     </main>
   );
 
@@ -297,9 +327,13 @@ export function App() {
           if (user.connect_goal_id) window.location.hash = `/goals/${user.connect_goal_id}`;
         }} />}
       <main className={`main-content ${section === 'ゴール' || (section === 'グループ' && route?.kind === 'team') ? 'goals-main' : ''}`} id="main" tabIndex={-1}>
-        <NoticeInbox key={user.id} />
+        {signingResult && <div className="notice-inbox" role="status">{signingResult}{' '}
+          <button className="goal-button" onClick={() => setSigningResult('')}>閉じる</button></div>}
+        {/* 隣どうしの目印（key）は必ず別にする。同じだと、画面を移るたびに古い枠が残って増える。 */}
+        <RequestLanes key={'lanes-' + user.id} section={section} />
+        <NoticeInbox key={'inbox-' + user.id} />
         {trusted && latestVersion && shouldShowBanner(appVersion, latestVersion, dismissedVersion) && <UpdateBanner
-          key={user.id} canUpdate={updatePermission?.userId === user.id && updatePermission.allowed}
+          key={'update-' + user.id} canUpdate={updatePermission?.userId === user.id && updatePermission.allowed}
           current={appVersion} latest={latestVersion} upstream={updateUpstream} branch={updateBranch} repoUrl={updateRepoUrl}
           onLater={() => { saveDismissedVersion(setupStorage(), latestVersion); setDismissedVersion(latestVersion); }} />}
         {section === '設定' && <header className="page-header"><p className="eyebrow">マイワークスペース</p><h1>{section}</h1></header>}
@@ -312,7 +346,7 @@ export function App() {
               : route?.kind === 'join' ? <JoinScreen key={route.token} token={route.token} teams={teams} />
                 : <TeamListScreen teams={teams} />)
           : section === 'AI の口' ? <AiScreen onConnectGoal={(id) => setUser((current) => current ? { ...current, connect_goal_id: id, connect_goal_offered: true } : current)} />
-          : section === '設定' ? <NotificationSettings /> : <section className="empty-state" aria-labelledby="preparing-title">
+          : section === '設定' ? <><ThemeSettings /><SigningSettings /><NotificationSettings /></> : <section className="empty-state" aria-labelledby="preparing-title">
           <span className="empty-mark" aria-hidden="true">X</span>
           <p className="status-label">準備中</p>
           <h2 id="preparing-title">{section}を、ここから。</h2>

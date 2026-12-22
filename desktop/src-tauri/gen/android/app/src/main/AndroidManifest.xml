@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 依頼の署名で、指紋か顔の確認を出すため（ふつうの権限・聞く窓は出ない）。 -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
 
     <application
@@ -31,6 +33,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- 依頼の署名の画面と、署名の端末の登録の画面。ほかのアプリからは開けない（知らせとこのアプリの中からだけ）。 -->
+        <!-- 画面を回しても作り直さない（本人確認の途中や送っている途中で、中身を取り直さないため）。 -->
+        <activity
+            android:name=".SignActivity"
+            android:label="依頼の署名"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout"
+            android:exported="false" />
+        <activity
+            android:name=".SignerActivity"
+            android:label="依頼の署名（この端末）"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout"
+            android:exported="false" />
 
         <provider
           android:name="androidx.core.content.FileProvider"

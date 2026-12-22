@@ -102,7 +102,9 @@ pub fn args(request: &Record, remote: bool, settings: &Path) -> Vec<String> {
     if effort(s(request, "effort")) {
         args.extend(["--effort".into(), s(request, "effort").into()]);
     }
-    if !s(request, "claude_session_id").is_empty() {
+    // Only a UUID follows --resume (2026-12-19): an ID such as `--dangerously-skip-permissions` would be read as an
+    // option. `invoke` fails a request with any other ID before Claude starts (see BAD_SESSION).
+    if uuid(s(request, "claude_session_id")) {
         args.extend(["--resume".into(), s(request, "claude_session_id").into()]);
     }
     if remote {
@@ -171,7 +173,7 @@ pub fn parse_output(raw: &str, exit_ok: bool, request: &Record, key: &str) -> Re
     let session = v
         .get("session_id")
         .and_then(Value::as_str)
-        .filter(|s| token(s, 200))
+        .filter(|s| uuid(s))
         .unwrap_or(s(request, "claude_session_id"));
     if (!exit_ok || is_error) && login_failure(&result) {
         return Ok(login_payload(&result, session, key));
@@ -197,6 +199,9 @@ pub fn parse_output(raw: &str, exit_ok: bool, request: &Record, key: &str) -> Re
     ))
 }
 pub fn invoke(config: &Record, dir: &Path, request: &Record, key: &str) -> Value {
+    if !session_ok(s(request, "claude_session_id")) {
+        return failed("", BAD_SESSION);
+    }
     let fallback = || failed(s(request, "claude_session_id"), "Claude could not run or returned invalid JSON.");
     let run = || -> Result<Value> {
         let settings = settings_file(dir)?;

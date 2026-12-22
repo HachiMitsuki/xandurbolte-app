@@ -16,9 +16,9 @@ describe('画面の定期確認', () => {
     const onError = vi.fn(); polling = startPolling({ load, interval, paused, onError }); return { load, onError };
   };
 
-  it('queued/runningだけ15秒、それ以外と空一覧は60秒', () => {
+  it('signing/queued/runningだけ15秒、それ以外と空一覧は60秒', () => {
     expect(requestPollingInterval([])).toBe(60_000);
-    for (const status of ['queued', 'running']) expect(requestPollingInterval([{ status: 'done' }, { status }])).toBe(15_000);
+    for (const status of ['signing', 'queued', 'running']) expect(requestPollingInterval([{ status: 'done' }, { status }])).toBe(15_000);
     for (const status of ['waiting', 'done', 'failed', 'canceled']) expect(requestPollingInterval([{ status }])).toBe(60_000);
   });
   it('非表示中は開始も定期取得も止まり、復帰のfocusとvisibilitychangeをまとめる', async () => {

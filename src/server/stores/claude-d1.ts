@@ -1,5 +1,8 @@
+import { boardItem, type BoardRow } from '../request-board';
+import { legacyRequestModel, offerCutoff, signingDraft } from './signing';
+import type { SignerOffer } from '../../shared/request-signing';
 import type { D1Database } from '@cloudflare/workers-types';
-import { anyMachineLabel, freeMachineWindowMinutes, overviewRequestsMax, requestLeaseMinutes, type Machine, type ClaudeRequest, type ClaudeRequestView, type FinishRequest, type OpenRequest, type RequestEvent, type RequestEventKind } from '../../shared/claude-requests';
+import { anyMachineLabel, boardLimit, boardStatuses, freeMachineWindowMinutes, isLegacyReply, overviewRequestsMax, requestLeaseMinutes, type Machine, type ClaudeRequest, type ClaudeRequestView, type FinishRequest, type OpenRequest, type RequestEvent, type RequestEventKind } from '../../shared/claude-requests';
 import type { GoalComment } from '../../shared/goals';
 import type { MachineRecord, Stores } from './types';
 import { visibilityFromSeeds } from './goals-d1';
@@ -28,7 +31,7 @@ export function requestVisibility(seedSql: string, write: boolean): string {
 }
 const requestSeed = 'SELECT goal_id FROM claude_requests WHERE id = ? AND user_id = ?';
 
-export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 'machineConnectCodes' | 'claudeRequests' | 'requestEvents'> {
+export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | 'machines' | 'machineConnectCodes' | 'claudeRequests' | 'requestEvents'> {
   const seenWithComment = (id: string, comment: GoalComment) =>
     db.prepare(`UPDATE request_events SET seen_at = ? WHERE request_id = ? AND user_id = ? AND seen_at IS NULL
       AND EXISTS (SELECT 1 FROM goal_comments WHERE id = ?)`).bind(comment.created_at, id, comment.user_id, comment.id);
@@ -46,7 +49,69 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
       WHERE id = ? AND team_id IS NOT NULL AND ? IS NOT NULL AND EXISTS (SELECT 1 FROM goal_comments WHERE id = ?)`)
       .bind(comment.created_at, comment.ai_name, comment.goal_id, comment.ai_name, comment.id),
   ];
+  // 設定の読み取り、状態の変更、コメント、知らせを同じ batch で行う。
+  const initialStatus = "(SELECT CASE WHEN signing_required = 1 THEN 'signing' ELSE 'queued' END FROM users WHERE id = ?)";
+  const signingEvent = (id: string, comment: GoalComment) =>
+    db.prepare(`INSERT INTO request_events (user_id, request_id, goal_id, machine_id, kind, summary, created_at)
+      SELECT r.user_id, r.id, r.goal_id, r.machine_id, 'signing', '署名待ち: ' || g.title, ?
+      FROM claude_requests r JOIN goals g ON g.id = r.goal_id
+      WHERE r.id = ? AND r.status = 'signing' AND EXISTS (SELECT 1 FROM goal_comments WHERE id = ?)`)
+      .bind(comment.created_at, id, comment.id);
   return {
+    signing: {
+      async required(userId) {
+        const row = await db.prepare('SELECT signing_required FROM users WHERE id = ?').bind(userId).first<{ signing_required: number }>();
+        return row?.signing_required === 1;
+      },
+      async setRequired(userId, required) {
+        await db.prepare('UPDATE users SET signing_required = ? WHERE id = ?').bind(required ? 1 : 0, userId).run();
+      },
+      async addOffer(userId, offer) {
+        await db.batch([
+          db.prepare('INSERT INTO signer_offers (id, user_id, name, kty, n, e, key_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+            .bind(offer.id, userId, offer.name, offer.kty, offer.n, offer.e, offer.key_id, offer.created_at),
+          db.prepare(`DELETE FROM signer_offers WHERE user_id = ? AND id NOT IN
+            (SELECT id FROM signer_offers WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 10)`).bind(userId, userId),
+        ]);
+      },
+      async offers(userId, now) {
+        const cutoff = offerCutoff(now);
+        await db.prepare('DELETE FROM signer_offers WHERE user_id = ? AND created_at <= ?').bind(userId, cutoff).run();
+        return (await db.prepare(`SELECT id, name, kty, n, e, key_id, created_at FROM signer_offers
+          WHERE user_id = ? AND created_at > ? ORDER BY created_at DESC, rowid DESC`).bind(userId, cutoff).all<SignerOffer>()).results;
+      },
+      async deleteOffer(userId, id) {
+        return (await db.prepare('DELETE FROM signer_offers WHERE user_id = ? AND id = ?').bind(userId, id).run()).meta.changes === 1;
+      },
+      async drafts(userId) {
+        const visibility = requestVisibility("SELECT DISTINCT goal_id FROM claude_requests WHERE user_id = ? AND status = 'signing'", true);
+        const rows = (await db.prepare(`${visibility} SELECT r.*, m.name AS machine_name, g.title AS goal_title, g.team_id, t.name AS team_name
+          FROM claude_requests r JOIN allowed a ON a.id = r.goal_id JOIN goals g ON g.id = r.goal_id
+          JOIN machines m ON m.id = r.machine_id LEFT JOIN teams t ON t.id = g.team_id
+          WHERE r.user_id = ? AND r.status = 'signing' ORDER BY r.updated_at DESC, r.rowid DESC LIMIT 50`)
+          .bind(userId, userId, userId, userId, userId)
+          .all<ClaudeRequestView & { goal_title: string; team_id: string | null; team_name: string }>()).results;
+        return rows.map((r) => signingDraft(r, r.machine_name, r.goal_title, r.team_id ? { id: r.team_id, name: r.team_name } : null));
+      },
+      async accept(r, signed, comment) {
+        // 署名の無い元の依頼への返事は、まとめて署名した 1 件を両方の欄に入れる（ClaudeRequest の signed_reply の説明）。
+        // モデルの欄が空の依頼は、署名したモデルも入れる（空のままだと、次の返事の下書きを端末が断る）。
+        const legacy = isLegacyReply(r);
+        const columns = r.pending_text === null ? ['signed_request'] : legacy ? ['signed_request', 'signed_reply'] : ['signed_reply'];
+        const envelope = JSON.stringify(signed);
+        const user = r.user_id;
+        const results = await db.batch([
+          db.prepare(`${requestVisibility(requestSeed, true)} UPDATE claude_requests SET ${columns.map((column) => column + ' = ?').join(', ')},
+            ${legacy ? `model = COALESCE(model, '${legacyRequestModel}'),` : ''} status = 'queued', updated_at = ?
+            WHERE id = ? AND user_id = ? AND status = 'signing' AND pending_text IS ? AND updated_at = ?
+            AND goal_id IN (SELECT id FROM allowed)`)
+            .bind(r.id, user, user, user, user, ...columns.map(() => envelope), comment.created_at, r.id, user, r.pending_text, r.updated_at),
+          ...commentStatements(comment),
+          seenWithComment(r.id, comment),
+        ]);
+        return results[0]!.meta.changes === 1;
+      },
+    },
     machineConnectCodes: {
       async issue(code, now) {
         // 使える鍵を全部取り消してから入れる。1 回の batch なので、途中で止まっても鍵が 2 本生きることはない。
@@ -112,11 +177,13 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
           WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at, id`).bind(userId).all<Machine>()).results;
       },
       find: (userId, id) => db.prepare('SELECT * FROM machines WHERE user_id = ? AND id = ?').bind(userId, id).first<MachineRecord>(),
-      findActiveByHash: (hash) => db.prepare('SELECT * FROM machines WHERE key_hash = ? AND revoked_at IS NULL').bind(hash).first<MachineRecord>(),
+      findActiveByHash: (hash) => db.prepare(`SELECT * FROM machines m WHERE m.key_hash = ? AND m.revoked_at IS NULL
+        AND (m.created_by_key_id IS NULL OR EXISTS (SELECT 1 FROM api_keys k
+          WHERE k.id = m.created_by_key_id AND k.user_id = m.user_id AND k.revoked_at IS NULL))`).bind(hash).first<MachineRecord>(),
       async create(machine) {
-        return (await db.prepare(`INSERT INTO machines (id, user_id, name, key_hash, created_at, paused)
-          VALUES (?, ?, ?, ?, ?, 0) ON CONFLICT(user_id, name) DO NOTHING`)
-          .bind(machine.id, machine.user_id, machine.name, machine.key_hash, machine.created_at).run()).meta.changes === 1;
+        return (await db.prepare(`INSERT INTO machines (id, user_id, name, key_hash, created_at, paused, created_by_key_id)
+          VALUES (?, ?, ?, ?, ?, 0, ?) ON CONFLICT(user_id, name) DO NOTHING`)
+          .bind(machine.id, machine.user_id, machine.name, machine.key_hash, machine.created_at, machine.created_by_key_id ?? null).run()).meta.changes === 1;
       },
       async touch(id, now, load = null) {
         await db.prepare(`UPDATE machines SET last_seen_at = ?, running_count = COALESCE(?, running_count), capacity = COALESCE(?, capacity)
@@ -141,6 +208,25 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
           WHERE r.user_id = ? AND (? IS NULL OR r.goal_id = ?) ORDER BY r.created_at DESC, r.id DESC LIMIT ?`)
           .bind(goalId ?? userId, userId, userId, userId, anyMachineLabel, userId, goalId ?? null, goalId ?? null, goalId === undefined ? 20 : -1).all<ClaudeRequestView>()).results;
       },
+      async listBoard(userId) {
+        const states = "('signing', 'waiting', 'running', 'queued')";
+        const visibility = requestVisibility(`SELECT DISTINCT goal_id FROM claude_requests WHERE user_id = ? AND status IN ${states}`, false);
+        // 本文は件数・順位を決めた後で、表示する分だけ読む。並びは署名の下書き（drafts）と同じ。
+        // 署名待ち・返事待ちは、署名と返事ができる物だけ（グループで「見るだけ」になった人の分は、押しても進められない）。
+        const rows = (await db.prepare(`${visibility}, ranked AS (
+          SELECT r.id, ROW_NUMBER() OVER (PARTITION BY r.status ORDER BY r.updated_at DESC, r.rowid DESC) AS pos,
+            COUNT(*) OVER (PARTITION BY r.status) AS total
+          FROM claude_requests r JOIN allowed v ON v.id = r.goal_id JOIN goals g ON g.id = r.goal_id WHERE r.user_id = ? AND r.status IN ${states}
+            AND (r.status IN ('running', 'queued') OR g.team_id IS NULL OR EXISTS (SELECT 1 FROM team_members tm
+              WHERE tm.team_id = g.team_id AND tm.user_id = r.user_id AND tm.role IN ('admin', 'editor')))
+        ) SELECT r.*, m.name AS machine_name, g.title AS goal_title, g.team_id, p.total
+          FROM ranked p JOIN claude_requests r ON r.id = p.id JOIN goals g ON g.id = r.goal_id JOIN machines m ON m.id = r.machine_id
+          WHERE p.pos <= ? ORDER BY p.pos`).bind(userId, userId, userId, userId, userId, boardLimit)
+          .all<BoardRow & { status: typeof boardStatuses[number]; total: number }>()).results;
+        const counts = { signing: 0, waiting: 0, running: 0, queued: 0 };
+        for (const row of rows) counts[row.status] = row.total;
+        return { counts, requests: boardStatuses.flatMap((status) => rows.filter((r) => r.status === status).map((r) => boardItem(r, status))) };
+      },
       async listOpen(userId) {
         // 種は待ち・動いている依頼のゴールだけ（終わった依頼が増えても読む行は増えない）。
         const visibility = requestVisibility("SELECT DISTINCT goal_id FROM claude_requests WHERE user_id = ? AND status IN ('queued', 'running')", false);
@@ -156,24 +242,30 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
         WHERE r.user_id = ? AND r.id = ?`).bind(id, userId, userId, userId, userId, userId, id).first<ClaudeRequest>(),
       async create(request, comment) {
         const results = await db.batch([
-          db.prepare(`${requestVisibility('SELECT ?', true)} INSERT INTO claude_requests (id, user_id, goal_id, machine_id, target, text, model, effort, requested_by, status, created_at, updated_at, check_command)
-            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ? WHERE EXISTS (SELECT 1 FROM allowed WHERE id = ?)
+          db.prepare(`${requestVisibility('SELECT ?', true)} INSERT INTO claude_requests (id, user_id, goal_id, machine_id, target, text, model, effort, requested_by, requested_via, status, created_at, updated_at, check_command)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${initialStatus}, ?, ?, ? WHERE EXISTS (SELECT 1 FROM allowed WHERE id = ?)
             AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND user_id = ? AND paused = 0 AND revoked_at IS NULL)`)
             .bind(request.goal_id, request.user_id, request.user_id, request.user_id, request.id, request.user_id, request.goal_id, request.machine_id, request.target, request.text,
-              request.model, request.effort, request.requested_by, request.created_at, request.updated_at, request.check_command, request.goal_id, request.machine_id, request.user_id),
+              request.model, request.effort, request.requested_by, request.requested_via, request.user_id, request.created_at, request.updated_at, request.check_command, request.goal_id, request.machine_id, request.user_id),
           ...commentStatements(comment),
+          signingEvent(request.id, comment),
         ]);
         return results[0]!.meta.changes === 1;
       },
-      async reply(userId, id, text, comment) {
+      async reply(userId, id, text, by, comment) {
         const results = await db.batch([
-          db.prepare(`${requestVisibility(requestSeed, true)} UPDATE claude_requests SET pending_text = ?, status = 'queued', updated_at = ?,
+          // 署名を求めるときは、署名の無い古い依頼への返事も署名待ちにする（元の依頼とまとめて署名する。docs §2・isLegacyReply）。
+          // 返事を書いた人と口は依頼した人と別に残す（本人の依頼に AI が返事を書いたとき、署名の画面が本人の文と出さないように）。
+          db.prepare(`${requestVisibility(requestSeed, true)} UPDATE claude_requests SET pending_text = ?, pending_by = ?, pending_via = ?,
+            status = ${initialStatus}, updated_at = ?,
+            signed_reply = NULL, lease_until = NULL, stale_notified_at = NULL,
             started_at = NULL, finished_at = NULL WHERE id = ? AND user_id = ? AND status IN ('waiting', 'done')
             AND goal_id IN (SELECT id FROM allowed) AND machine_id IN
             (SELECT id FROM machines WHERE user_id = ? AND paused = 0 AND revoked_at IS NULL)`)
-            .bind(id, userId, userId, userId, userId, text, comment.created_at, id, userId, userId),
+            .bind(id, userId, userId, userId, userId, text, by.name, by.via, userId, comment.created_at, id, userId, userId),
           ...commentStatements(comment),
           seenWithComment(id, comment),
+          signingEvent(id, comment),
         ]);
         return results[0]!.meta.changes === 1;
       },
@@ -188,8 +280,13 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
         return results[0]!.meta.changes === 1;
       },
       async cancel(userId, id, now) {
-        return (await db.prepare(`${requestVisibility(requestSeed, false)} UPDATE claude_requests SET status = 'canceled', updated_at = ?, finished_at = ?
-          WHERE id = ? AND user_id = ? AND status = 'queued' AND goal_id IN (SELECT id FROM allowed)`)
+        return (await db.prepare(`${requestVisibility(requestSeed, false)} UPDATE claude_requests SET
+          status = CASE WHEN status = 'signing' AND pending_text IS NOT NULL THEN 'waiting' ELSE 'canceled' END,
+          updated_at = ?, finished_at = CASE WHEN status = 'signing' AND pending_text IS NOT NULL THEN NULL ELSE ? END,
+          pending_text = CASE WHEN status = 'signing' THEN NULL ELSE pending_text END,
+          pending_by = CASE WHEN status = 'signing' THEN NULL ELSE pending_by END,
+          pending_via = CASE WHEN status = 'signing' THEN NULL ELSE pending_via END
+          WHERE id = ? AND user_id = ? AND status IN ('queued','signing') AND goal_id IN (SELECT id FROM allowed)`)
           .bind(id, userId, userId, userId, userId, now, now, id, userId).run()).meta.changes === 1;
       },
       // グループのゴールの依頼は、頼んだ人が今も書ける人以上のときだけ受け取る。
@@ -232,7 +329,7 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'machines' | 
         const results = await db.batch([
           // 確かめの結果（段 4）は送られたときだけ書き換える（返事待ちなど、確かめていない回で前の結果を消さない）。
           db.prepare(`${requestVisibility(requestSeed, false)} UPDATE claude_requests SET status = ?, result = ?, claude_session_id = ?, error = ?,
-            pending_text = NULL, updated_at = ?, finished_at = ?,
+            pending_text = NULL, pending_by = NULL, pending_via = NULL, updated_at = ?, finished_at = ?,
             check_status = CASE WHEN ? THEN ? ELSE check_status END, check_output = CASE WHEN ? THEN ? ELSE check_output END,
             check_attempts = CASE WHEN ? THEN ? ELSE check_attempts END
             WHERE id = ? AND machine_id = ? AND user_id = ?

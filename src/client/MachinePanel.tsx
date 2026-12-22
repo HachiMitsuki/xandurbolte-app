@@ -4,6 +4,7 @@ import { addByDesktopStep, codexMacNote, copiedNote, desktopButtonLabel } from '
 import type { ReceiverManifest } from '../shared/connect-instructions';
 import { buildConnectInstructions } from '../shared/connect-instructions';
 import { ApiError, connectApi, machineApi } from './api';
+import { MachineStatusBadge } from './StatusBadge';
 import { GoalDialog } from './GoalDialog';
 import { lastUsedLabel } from './ai-view';
 import { startPolling } from './polling';
@@ -87,17 +88,19 @@ export function MachinePanel() {
   return <section className="ai-keys machine-panel" aria-labelledby="machines-title" aria-busy={busy}>
     <div className="section-heading"><h2 id="machines-title">パソコン</h2><div className="goal-actions">
       <button className="goal-button" disabled={busy} onClick={() => { setError(''); void refresh().catch((cause) => setError(message(cause))); }}>更新</button>
-      <button className="goal-button lime" disabled={busy || loading} onClick={openAdd}>パソコンを足す</button>
+      <button className="goal-button primary" disabled={busy || loading} onClick={openAdd}>パソコンを足す</button>
     </div></div>
     <p className="muted">ゴールから頼むと、選んだパソコンの Claude Code（無いパソコンでは Codex）が動き、コメントに結果を返します。</p>
     {error && !modal && <p role="alert" className="error-message">{error}</p>}
     {loading && <p role="status">パソコンを読み込んでいます…</p>}
     {!loading && machines.length === 0 && <p className="muted">パソコンはまだありません。</p>}
     <ul className="machine-list">{machines.map((machine) => <li key={machine.id}>
-      <div><strong>{machine.name}</strong><span className="machine-state">{machine.paused ? '止めています' : '受付中'}</span>
-        <p className="muted">最後に見に来た: <time dateTime={machine.last_seen_at ?? undefined} title={machine.last_seen_at ? new Date(machine.last_seen_at).toLocaleString('ja-JP') : undefined}>{machine.last_seen_at ? lastUsedLabel(machine.last_seen_at) : 'まだ来ていません'}</time></p></div>
+      <div><div className="machine-name"><strong>{machine.name}</strong><MachineStatusBadge machine={machine} /></div>
+        <p className="muted">最後に見に来た: <time dateTime={machine.last_seen_at ?? undefined} title={machine.last_seen_at ? new Date(machine.last_seen_at).toLocaleString('ja-JP') : undefined}>{machine.last_seen_at ? lastUsedLabel(machine.last_seen_at) : 'まだ来ていません'}</time>
+          {machine.running_count > 0 && <>　いま {machine.running_count} 件動かしています（上限 {machine.capacity}）</>}
+        </p></div>
       <div className="goal-actions"><button className="goal-button" disabled={busy} onClick={() => { void run(() => machineApi.pause(machine.id, !machine.paused)); }}>{machine.paused ? '再開' : '止める'}</button>
-        <button className="goal-button" disabled={busy} onClick={() => { setError(''); setModal({ kind: 'revoke', machine }); }}>外す</button></div>
+        <button className="goal-button danger" disabled={busy} onClick={() => { setError(''); setModal({ kind: 'revoke', machine }); }}>外す</button></div>
     </li>)}</ul>
     <p className="field-hint">「止める」は次の依頼の受付を止めます。すでに動いている作業は続きます。</p>
     {modal && <GoalDialog title={modal.kind === 'add' ? 'パソコンを足す' : 'パソコンを外す'} busy={busy} onClose={close}>
@@ -111,13 +114,13 @@ export function MachinePanel() {
         <p className="muted">パソコンの名前は、そのパソコンの名前になります（同じ名前があれば「（2）」が付きます）。つながると、下の一覧に出ます。</p>
         {receiver === undefined && <p role="status" className="muted">受け取り役の配布を読み込んでいます…</p>}
         {receiver === null && !error && <p role="status">受け取り役の配布の準備中です。もうしばらくお待ちください。</p>}
-        {receiver && <div className="goal-actions"><button className="goal-button lime" disabled={busy} onClick={() => { void copyInstructions(); }}>{expires ? 'もう一度コピー' : '指示文をコピー'}</button></div>}
+        {receiver && <div className="goal-actions"><button className="goal-button primary" disabled={busy} onClick={() => { void copyInstructions(); }}>{expires ? 'もう一度コピー' : '指示文をコピー'}</button></div>}
         {receiver && nonce && <div className="goal-actions"><button className="goal-button" disabled={busy} onClick={() => { void receiveHere(); }}>{desktopButtonLabel}（パソコン版）</button></div>}
         {expires && <p role="status">AI に貼って待っています（{hhmm(expires)}まで使えます）。もう一度コピーすると新しい鍵になり、前の鍵は使えなくなります。</p>}
         {note && <p role="status" className="muted">{note}</p>}
         {manual && <textarea className="connect-manual" readOnly rows={8} value={manual} aria-label="指示文" onFocus={(event) => event.currentTarget.select()} />}
         {error && <p role="alert" className="error-message">{error}</p>}
-        <div className="dialog-actions goal-actions"><button className="goal-button primary" onClick={close}>閉じる</button></div>
+        <div className="dialog-actions goal-actions"><button className="goal-button" onClick={close}>閉じる</button></div>
       </div> : <form onSubmit={(event) => {
         event.preventDefault(); const current = modal;
         void run(async () => { await machineApi.revoke(current.machine.id); if (mounted.current) close(); });
@@ -125,7 +128,7 @@ export function MachinePanel() {
         <p>「{modal.machine.name}」を外すと、この鍵は使えなくなります。待っている依頼は実行されず、動いている作業の結果も受け取れなくなります。</p>
         {error && <p role="alert" className="error-message">{error}</p>}
         <div className="goal-actions dialog-actions"><button type="button" className="goal-button" disabled={busy} onClick={close}>やめる</button>
-          <button className="goal-button primary" disabled={busy}>{busy ? '保存しています…' : '外す'}</button></div>
+          <button className="goal-button danger" disabled={busy}>{busy ? '保存しています…' : '外す'}</button></div>
       </form>}
     </GoalDialog>}
   </section>;

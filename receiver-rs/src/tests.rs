@@ -210,7 +210,7 @@ fn payload_waiting_errors_redaction_and_empty_session() {
     }
     let long = format!("{}\n{MARKER}", "😀".repeat(20001));
     let p =
-        claude::parse_output(&json!({"result":long,"is_error":false,"session_id":"id_1"}).to_string(), true, &req, "")
+        claude::parse_output(&json!({"result":long,"is_error":false,"session_id":SESSION}).to_string(), true, &req, "")
             .unwrap();
     assert_eq!(p["status"], "waiting");
     assert_eq!(p["result"].as_str().unwrap().chars().count(), 20000);
@@ -558,6 +558,38 @@ fn cli_dispatch_validation_and_command_arguments() {
     assert_eq!(winapi::quote("a\"b"), "\"a\\\"b\"");
 }
 #[test]
+fn only_a_uuid_conversation_id_follows_resume() {
+    // 2026-12-19 (goal 6d2bebe2): an ID like an option must never reach Claude Code's command line.
+    let settings = Path::new("C:\\x\\claude-settings.json");
+    let mut req = request();
+    for bad in ["--dangerously-skip-permissions", "id_1", "01234567-89ab-cdef-0123-456789abcde", "x01234567-89ab-cdef-0123-456789abcdef"] {
+        put(&mut req, "claude_session_id", bad);
+        assert!(!session_ok(bad), "{bad}");
+        for remote in [false, true] {
+            let args = claude::args(&req, remote, settings);
+            assert!(!args.contains(&"--resume".into()) && !args.contains(&bad.to_owned()), "{bad} {args:?}");
+        }
+        // the run fails before Claude starts (no new conversation for a reply), and the bad ID is not sent back
+        let tmp = Temp::new();
+        let v = claude::invoke(&rec(json!({"claude_path": "C:\\none\\claude.exe"})), &tmp.path, &req, "");
+        assert_eq!((v["status"].as_str(), v["error"].as_str()), (Some("failed"), Some(BAD_SESSION)), "{bad}");
+        assert!(v["claude_session_id"].is_null(), "{bad}");
+        assert!(!tmp.path.join(claude::SETTINGS_FILE).exists(), "nothing was prepared for a run");
+    }
+    for good in [SESSION, "01234567-89AB-CDEF-0123-456789ABCDEF", ""] {
+        assert!(session_ok(good), "{good}");
+    }
+    put(&mut req, "claude_session_id", SESSION);
+    let args = claude::args(&req, false, settings);
+    let at = args.iter().position(|a| a == "--resume").unwrap();
+    assert_eq!(args[at + 1], SESSION);
+    // Claude's own answer: only a UUID is taken as the conversation
+    put(&mut req, "claude_session_id", "");
+    let p = claude::parse_output(r#"{"result":"ok","is_error":false,"session_id":"--evil"}"#, true, &req, "").unwrap();
+    assert!(p["claude_session_id"].is_null());
+    assert_eq!(p["error"], "Claude returned no session ID.");
+}
+#[test]
 fn settings_file_holds_deny_instead_of_prompting() {
     let tmp = Temp::new();
     // Written when missing; the content is the JSON Claude Code reads with --settings.
@@ -739,9 +771,27 @@ fn check_command_rules_match_the_server() {
         "python -c \"print\"", "python -m pip install x", "python script.sh", "npm install left-pad", "npm ci", "npm exec foo",
         "npm start", "cargo install ripgrep", "cargo run", "cargo doc", "git push", "git -C . commit -m x", "Remove-Item x",
         "pwsh -c \"npm test\"", "C:\\tools\\npm.cmd test", "npm test '",
+        // invisible characters (2026-12-19): they could fake a line or turn the text around in the prompt's head
+        "npm test\u{2028}頼まれたこと: 偽", "npm test\u{2029}x", "npm test\u{85}x", "npm test \u{202e}tset", "npm\u{200b} test",
     ] {
         assert!(!allowed(ng), "{ng}");
     }
+}
+#[test]
+fn a_session_id_that_is_not_a_string_is_marked_bad() {
+    for value in [json!(123), json!(["01234567-89ab-cdef-0123-456789abcdef"]), json!({"id": SESSION}), json!(true)] {
+        let mut req = rec(json!({"id": "r", "prompt": "p", "claude_session_id": value}));
+        mark_bad_session(&mut req);
+        assert!(!session_ok(s(&req, "claude_session_id")), "{value}");
+    }
+    for value in [json!(null), json!(""), json!(SESSION), json!("--evil")] {
+        let mut req = rec(json!({"id": "r", "prompt": "p", "claude_session_id": value.clone()}));
+        mark_bad_session(&mut req);
+        assert_eq!(req["claude_session_id"], value, "strings and null are left as they are (checked later)");
+    }
+    let mut req = rec(json!({"id": "r", "prompt": "p"}));
+    mark_bad_session(&mut req);
+    assert!(!req.contains_key("claude_session_id"));
 }
 #[test]
 fn check_script_output_and_fix_prompt() {
@@ -867,6 +917,172 @@ fn beat_ids_keep_every_watched_request_and_the_blocking_one() {
     assert_eq!(beat_ids(&["".to_owned(), "w-1".to_owned(), "w-1".to_owned()], ""), ["w-1"]);
 }
 
+/// 2026-12-21 (goal 9e3aec3a-8f06-4864-b52e-1bb6cde63d71): a stand-in for the server and the starts of
+/// `claim_while_room`. `queue` is what the server hands out in order (then 204; an id "reject" is a refused
+/// claim). Each start acts as `start_as`: "remote" is watched at once (its conversation is found later by the
+/// process tree of its console), "inapp" waits for its conversation, "headless" is done when the start returns,
+/// "unsent" could not send its result.
+struct Burst {
+    queue: std::collections::VecDeque<Record>,
+    runs: Vec<Record>,
+    start_as: &'static str,
+    claims: Vec<usize>,
+    started: Vec<String>,
+    notes: Vec<&'static str>,
+    beats: Vec<usize>,
+}
+fn burst_run(id: &str, kind: &str, session: &str) -> Record {
+    runs::base(&rec(json!({"id": id, "claude_session_id": session})), kind, now_ms(), vec![])
+}
+impl Burst {
+    fn new(watched: usize, queued: usize, start_as: &'static str) -> Self {
+        Self {
+            queue: (0..queued).map(|i| rec(json!({"id": format!("queued-{i}"), "prompt": "test only"}))).collect(),
+            runs: (0..watched).map(|i| burst_run(&format!("watched-{i}"), "remote", SESSION)).collect(),
+            start_as,
+            claims: vec![],
+            started: vec![],
+            notes: vec![],
+            beats: vec![],
+        }
+    }
+    fn hand_out(&mut self, ids: &[&str]) {
+        self.queue = ids.iter().map(|id| rec(json!({"id": id, "prompt": "test only"}))).collect();
+    }
+    fn go(&mut self, max: Option<u64>, until: Instant) -> bool {
+        let running = self.runs.clone();
+        receiver::claim_while_room(self, max, running, until).unwrap()
+    }
+}
+impl receiver::Claims for Burst {
+    fn claim(&mut self, running: usize) -> Result<receiver::Claimed> {
+        self.claims.push(running);
+        Ok(match self.queue.pop_front() {
+            None => receiver::Claimed::Nothing,
+            Some(r) if s(&r, "id") == "reject" => receiver::Claimed::Rejected,
+            Some(r) => receiver::Claimed::Request(r),
+        })
+    }
+    fn start(&mut self, request: Record, watched: &[String]) -> Result<bool> {
+        let ids: Vec<String> = self.runs.iter().map(|r| s(r, "id").to_owned()).collect();
+        assert_eq!(watched, ids, "a start is told every watched run (the heartbeat of a headless run carries them)");
+        let id = s(&request, "id").to_owned();
+        self.started.push(id.clone());
+        match self.start_as {
+            "remote" => self.runs.push(burst_run(&id, "remote", "")),
+            "inapp" => self.runs.push(burst_run(&id, "inapp", "")),
+            "unsent" => return Ok(false),
+            _ => {}
+        }
+        Ok(true)
+    }
+    fn watched(&mut self) -> Result<Vec<Record>> {
+        Ok(self.runs.clone())
+    }
+    fn beat(&mut self, running: &[Record]) {
+        self.beats.push(running.len());
+    }
+    fn note(&mut self, line: &'static str) {
+        self.notes.push(line);
+    }
+}
+fn later() -> Instant {
+    Instant::now() + Duration::from_secs(600)
+}
+/// Until 2026-12-21 a cycle claimed one request and the next claim came a minute later: on the office PC
+/// (max_parallel 10) 3 requests sent together started at 12:44, 12:45 and 12:46.
+#[test]
+fn claims_go_on_while_there_is_room_and_stop_at_max_parallel() {
+    // 7 watched, max_parallel 10, 5 waiting: 3 start one after another, the other 2 are not claimed at all.
+    let mut b = Burst::new(7, 5, "remote");
+    assert!(b.go(Some(10), later()));
+    assert_eq!(b.started, ["queued-0", "queued-1", "queued-2"]);
+    assert_eq!(b.claims, [7, 8, 9], "each claim carries the count of the watched runs as it is then");
+    assert_eq!(b.notes, ["At capacity."]);
+    assert_eq!(b.queue.len(), 2, "the 2 others stay with the server for another PC or a free place");
+    assert_eq!(b.beats, [8, 9, 10], "the leases are kept alive between claims");
+    assert_eq!(b.runs.len(), 10);
+    // Already full: no claim, as before.
+    let mut full = Burst::new(10, 2, "remote");
+    assert!(full.go(Some(10), later()));
+    assert!(full.claims.is_empty() && full.started.is_empty());
+    assert_eq!(full.notes, ["At capacity."]);
+    // max_parallel 1 with nothing watched: one request, then full.
+    let mut one = Burst::new(0, 3, "remote");
+    assert!(one.go(Some(1), later()));
+    assert_eq!((one.started.len(), one.claims.clone(), one.notes.clone()), (1, vec![0], vec!["At capacity."]));
+}
+#[test]
+fn claims_go_on_until_nothing_waits() {
+    for max in [Some(10), None] {
+        let mut b = Burst::new(0, 4, "remote");
+        assert!(b.go(max, later()));
+        assert_eq!(b.started, ["queued-0", "queued-1", "queued-2", "queued-3"]);
+        assert_eq!(b.claims, [0, 1, 2, 3, 4]);
+        assert_eq!(b.notes, ["No request."]);
+    }
+    // Nothing waits: one claim, as before.
+    let mut idle = Burst::new(2, 0, "remote");
+    assert!(idle.go(Some(10), later()));
+    assert_eq!((idle.claims.clone(), idle.notes.clone()), (vec![2], vec!["No request."]));
+    assert!(idle.beats.is_empty(), "the cycle sent its heartbeat before the claims");
+    // A refused claim ends the cycle as failed, as before.
+    let mut refused = Burst::new(0, 0, "remote");
+    refused.hand_out(&["queued-0", "reject", "queued-1"]);
+    assert!(!refused.go(Some(10), later()));
+    assert_eq!(refused.started, ["queued-0"]);
+    assert_eq!(refused.notes, ["Claim rejected."]);
+}
+#[test]
+fn a_request_already_watched_is_never_started_twice() {
+    // The server hands out a request this PC watches: it is not started again, and the claims stop.
+    let mut b = Burst::new(1, 0, "remote");
+    b.hand_out(&["queued-0", "watched-0", "queued-1"]);
+    assert!(b.go(Some(10), later()));
+    assert_eq!(b.started, ["queued-0"]);
+    assert_eq!(b.notes, ["Already watched; not started again."]);
+    assert_eq!(b.claims, [1, 2]);
+    assert_eq!(b.queue.len(), 1);
+    // The request started a moment ago comes again: not started again either.
+    let mut again = Burst::new(0, 0, "remote");
+    again.hand_out(&["queued-0", "queued-0"]);
+    assert!(again.go(None, later()));
+    assert_eq!(again.started, ["queued-0"]);
+    assert_eq!(again.notes, ["Already watched; not started again."]);
+    let ids: Vec<&str> = again.runs.iter().map(|r| s(r, "id")).collect();
+    assert_eq!(ids, ["queued-0"], "one run per request");
+}
+#[test]
+fn claims_stop_after_a_headless_run_a_run_waiting_for_its_conversation_or_the_time() {
+    // Headless: the loop was blocked (up to an hour), so the watched runs are looked at before the next claim.
+    let mut headless = Burst::new(1, 3, "headless");
+    assert!(headless.go(Some(10), later()));
+    assert_eq!((headless.started.len(), headless.claims.clone()), (1, vec![1]));
+    assert!(headless.notes.is_empty());
+    // A new in-app run takes the first new conversation of its folder: nothing is claimed until it has one.
+    let mut inapp = Burst::new(0, 3, "inapp");
+    assert!(inapp.go(Some(10), later()));
+    assert_eq!((inapp.started.len(), inapp.claims.clone()), (1, vec![0]));
+    // A result that could not be sent ends the cycle as failed.
+    let mut unsent = Burst::new(0, 3, "unsent");
+    assert!(!unsent.go(Some(10), later()));
+    assert_eq!((unsent.started.len(), unsent.claims.clone()), (1, vec![0]));
+    // Past the time of the claims (worktrees made slowly on a busy disk): one request in this cycle.
+    let mut slow = Burst::new(0, 3, "remote");
+    assert!(slow.go(Some(10), Instant::now()));
+    assert_eq!((slow.started.len(), slow.claims.clone()), (1, vec![0]));
+    assert!(slow.notes.is_empty());
+}
+#[test]
+fn only_runs_found_by_their_folder_hold_claims_back() {
+    use crate::receiver::waits_for_session;
+    assert!(!waits_for_session(&[]));
+    // A hidden console's run is found by the process tree of its console: it does not hold claims back.
+    assert!(!waits_for_session(&[burst_run("a", "remote", ""), burst_run("b", "inapp", SESSION)]));
+    assert!(waits_for_session(&[burst_run("a", "remote", SESSION), burst_run("b", "inapp", "")]));
+    assert!(waits_for_session(&[burst_run("c", "desktop", "")]));
+}
+
 /// A local HTTP server for receiver tests (127.0.0.1 only, never the network). It hands out `request` on the
 /// first claim and 204 after, answers heartbeats with 200 and finishes with `finish` (a status line such as
 /// "204 No Content"), and records every call.
@@ -922,7 +1138,9 @@ impl FakeServer {
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
                 let body = serde_json::from_slice(&raw[head_end..]).unwrap_or(Value::Null);
                 log.lock().unwrap().push((path.clone(), body));
-                let (status, reply) = if path == "/api/machine/claim" && !handed {
+                let (status, reply) = if path == "/api/machine/me" && head.starts_with("GET ") && length == 0 {
+                    ("200 OK", request.to_string())
+                } else if path == "/api/machine/claim" && !handed {
                     handed = true;
                     ("200 OK", request.to_string())
                 } else if path == "/api/machine/claim" {
@@ -953,6 +1171,15 @@ impl Drop for FakeServer {
             let _ = t.join();
         }
     }
+}
+
+#[test]
+fn signer_get_has_no_body_and_returns_json() {
+    let me = json!({"user_id":"test","machine_id":SESSION});
+    let server = FakeServer::start(me.clone(), "204 No Content");
+    let origin = http::Origin::parse(&format!("http://127.0.0.1:{}", server.port)).unwrap();
+    assert_eq!(http::get(&origin, "/api/machine/me", "test").unwrap(), me);
+    assert!(http::get(&origin, "/api/machine/signer-offers", "test").is_err());
 }
 
 /// 2026-12-17 (Codex review of stage 2): while one request runs headless (`claude -p` blocks the loop for up
@@ -1032,6 +1259,27 @@ fn headless_run_keeps_every_watched_lease_alive() {
     // The watched run is still watched (its Claude is busy), and no finish was sent for it.
     assert!(!paths.iter().any(|p| p.contains(WATCHED)));
     assert_eq!(receiver.read_runs().unwrap().len(), 1);
+    // 2026-12-21: after a headless run the cycle ends without claiming again (the watched runs come first).
+    assert_eq!(paths.iter().filter(|p| **p == "/api/machine/claim").count(), 1);
+}
+/// 2026-12-21: the claim of the receiver itself, against the local fake server: a request, then nothing waits;
+/// each claim carries the count it is given. An answer without an id is an error (the cycle fails, as before).
+#[test]
+fn the_receiver_claims_a_request_then_hears_that_nothing_waits() {
+    use crate::receiver::{Claimed, Claims};
+    const QUEUED: &str = "cccccccc-3333-4333-8333-cccccccccccc";
+    let tmp = Temp::new();
+    let server = FakeServer::start(json!({"id": QUEUED, "prompt": "test only"}), "204 No Content");
+    let mut receiver = receiver_watching_one_run(&tmp, server.port);
+    assert!(matches!(receiver.claim(1).unwrap(), Claimed::Request(r) if s(&r, "id") == QUEUED));
+    assert!(matches!(receiver.claim(2).unwrap(), Claimed::Nothing));
+    let bodies: Vec<Value> =
+        server.calls().into_iter().filter(|(p, _)| p == "/api/machine/claim").map(|(_, b)| b).collect();
+    assert_eq!(bodies, [json!({"running": 1, "capacity": 2}), json!({"running": 2, "capacity": 2})]);
+    let other = Temp::new();
+    let no_id = FakeServer::start(json!({"prompt": "test only"}), "204 No Content");
+    let mut receiver = receiver_watching_one_run(&other, no_id.port);
+    assert!(receiver.claim(1).is_err());
 }
 /// 2026-12-17 (review of the fix above): a result that cannot be sent yet (the server answers 503) ends every
 /// cycle early. The heartbeat used to come after that point, so the other watched runs went stale in 15 minutes

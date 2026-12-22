@@ -1,23 +1,48 @@
+import { useSigning, viaNote } from './useSigning';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { anyMachineLabel, anyMachineValue, isRequestEffort, isRequestModel, requestEffortHints, requestEfforts, requestModelHints, requestModelLabels, requestModels, requestStatusLabels, type ClaudeRequestView, type Machine, type RequestEffort, type RequestModel } from '../shared/claude-requests';
+import { anyMachineLabel, anyMachineValue, isRequestEffort, isRequestModel, requestEffortHints, requestEfforts, requestModelHints, requestModelLabels, requestModels, type ClaudeRequestView, type Machine, type RequestEffort, type RequestModel } from '../shared/claude-requests';
+import { RequestStatusBadge, RequestSummary } from './StatusBadge';
+import { requestLook } from './status-view';
 import { ApiError, claudeApi, machineApi } from './api';
-import { requestFocus, setRequestFocus, subscribeRequestFocus } from './request-focus';
+import { requestFocus, setRequestFocus, subscribeRequestFocus, wantsReply } from './request-focus';
+import { signingHint, signOnDesktop } from './desktop-signing';
+import { androidSigning } from './android-push';
 import { GoalDialog } from './GoalDialog';
 import { isPageHidden, requestPollingInterval, startPolling } from './polling';
 
 const message = (cause: unknown) => cause instanceof ApiError ? cause.message : '通信できませんでした。もう一度お試しください。';
-function ReplyForm({ request, busy, onReply }: { request: ClaudeRequestView; busy: boolean; onReply: (text: string) => Promise<boolean> }) {
+export function RequestReply({ request, busy, onReply }: {
+  request: Pick<ClaudeRequestView, 'id' | 'status'>;
+  busy: boolean;
+  onReply: (text: string) => Promise<boolean>;
+}) {
   const [text, setText] = useState('');
+  const [expanded, setExpanded] = useState(false);
+  const continuation = request.status === 'done';
+  if (!continuation && request.status !== 'waiting') return null;
+  if (continuation && !expanded) return <button className="goal-button request-reply" disabled={busy} onClick={() => setExpanded(true)}>続けて頼む</button>;
+
+  const reset = () => { setText(''); setExpanded(false); };
+  const length = [...text].length;
+  const id = 'reply-' + request.id;
   return <form className="request-reply" onSubmit={(event) => {
-    event.preventDefault(); void onReply(text).then((saved) => { if (saved) setText(''); });
-  }}><label htmlFor={`reply-${request.id}`}>この会話に返事をする</label>
-    <textarea id={`reply-${request.id}`} rows={2} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} placeholder="質問への答えや、続けて頼むこと" />
-    <div className="editor-footer"><span className="muted">{[...text].length} / 4000文字</span><button className="goal-button primary" disabled={busy || !text.trim() || [...text].length > 4000}>返事を送る</button></div>
+    event.preventDefault();
+    void onReply(text).then((saved) => { if (saved) reset(); });
+  }}>
+    <label htmlFor={id}>{continuation ? 'この会話で続けて頼む' : 'この会話に返事をする'}</label>
+    <textarea id={id} autoFocus={continuation} rows={2} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} placeholder="質問への答えや、続けて頼むこと" />
+    <div className="editor-footer"><span className="muted">{length} / 4000文字</span>
+      <div className="goal-actions">
+        <button className="goal-button primary" disabled={busy || !text.trim() || length > 4000}>{continuation ? '送る' : '返事を送る'}</button>
+        {continuation && <button type="button" className="goal-button" disabled={busy} onClick={reset}>やめる</button>}
+      </div>
+    </div>
   </form>;
 }
 
 // 依頼と結果は頼んだ本人にだけ見える。teamId を渡すとグループのゴールの窓口を使う（書ける人以上だけが出す）。
 export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalId: string; teamId?: string | null; onChanged: () => Promise<void> }) {
+  const { canSign, phoneSign } = useSigning();
   const [requests, setRequests] = useState<ClaudeRequestView[]>([]);
   const [focused, setFocused] = useState<string | null>(null);
   const pending = useSyncExternalStore(subscribeRequestFocus, requestFocus);
@@ -29,7 +54,9 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
     const card = list.current?.children.item(index);
     if (!card) return;
     setFocused(pending);
-    card.scrollIntoView({ block: 'center' });
+    // 長い依頼でも、上の返事待ちからは入力欄が見える位置に移る。
+    const reply = wantsReply(pending) && card.querySelector('.request-reply textarea');
+    (reply || card).scrollIntoView({ block: 'center' });
     setRequestFocus(null);
   }, [pending, requests]);
   const [machines, setMachines] = useState<Machine[]>([]);
@@ -73,7 +100,11 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
     const signature = JSON.stringify(rows.requests);
     const hasChanges = previous.current !== '' && signature !== previous.current;
     previous.current = signature;
-    if (hasChanges) await changed.current();
+    if (hasChanges) {
+      // 操作中は answer が保存後に知らせるので、二重に読み直さない。
+      if (!locked.current) window.dispatchEvent(new Event('notice-inbox-changed'));
+      await changed.current();
+    }
   }
   useEffect(() => {
     mounted.current = true;
@@ -104,31 +135,45 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
   const available = machines.filter((m) => !m.paused && !m.revoked_at);
   return <section className="goal-section claude-requests" aria-labelledby="claude-requests-title" aria-busy={busy}>
     <div className="section-heading"><h2 id="claude-requests-title">Claude への依頼</h2>
-      <button className="goal-button lime" disabled={busy || loading} onClick={() => {
-        setMachineId(available.length === 1 ? available[0]!.id : ''); setModel(''); setEffort(''); setText(''); setError(''); setOpen(true);
-        void refreshMachines(true).catch((cause) => { if (mounted.current) setError(message(cause)); });
-      }}>Claude に頼む</button></div>
+      <div className="goal-actions">
+        <button className="goal-button" disabled={busy} onClick={() => { setError(''); void refresh().catch((cause) => setError(message(cause))); }}>更新</button>
+        <button className="goal-button primary" disabled={busy || loading} onClick={() => {
+          setMachineId(available.length === 1 ? available[0]!.id : ''); setModel(''); setEffort(''); setText(''); setError(''); setOpen(true);
+          void refreshMachines(true).catch((cause) => { if (mounted.current) setError(message(cause)); });
+        }}>Claude に頼む</button>
+      </div>
+    </div>
     {error && !open && <p role="alert" className="error-message">{error}</p>}
-    <button className="goal-button" disabled={busy} onClick={() => { setError(''); void refresh().catch((cause) => setError(message(cause))); }}>更新</button>
+    {requests.length > 0 && <div className="request-toolbar"><RequestSummary requests={requests} /></div>}
     {loading && <p role="status" className="muted">依頼を読み込んでいます…</p>}
     {!loading && requests.length === 0 && <p className="muted">依頼はまだありません。使うパソコンを選んで、Claude に頼めます。</p>}
     {teamId && <p className="field-hint">ここに出るのは自分の依頼だけです。依頼と結果のコメントは、グループのメンバー全員に見えます。</p>}
-    <ul ref={list} className="request-list">{requests.map((request) => <li key={request.id} className={focused === request.id ? 'request-card request-focus' : 'request-card'}>
-      <div className="request-meta"><strong className={`request-status status-${request.status}`}>{requestStatusLabels[request.status]}</strong>
-        <span>{request.machine_name}</span><span>モデル: {request.model ? requestModelLabels[request.model] : '指定なし'}</span>{request.effort && <span>effort: {request.effort}</span>}<span>頼んだ人: {request.requested_by}</span>
+    <ul ref={list} className="request-list">{requests.map((request) => { const look = requestLook(request); return <li key={request.id} className={`request-card card-${look.tone}${focused === request.id ? ' request-focus' : ''}`}>
+      <div className="request-meta"><RequestStatusBadge request={request} />
+        <span>{request.machine_name}</span><span>モデル: {request.model ? requestModelLabels[request.model] : '指定なし'}</span>{request.effort && <span>effort: {request.effort}</span>}<span>頼んだ人: {request.requested_by}{viaNote(request.requested_via)}</span>
         <time dateTime={request.updated_at} title="最後に変わった時刻">{new Date(request.updated_at).toLocaleString('ja-JP')}</time></div>
       <p className="request-text">{request.text || 'ゴールから次の1手を進める'}</p>
+      {look.hint && <p className="request-hint">{look.hint}</p>}
       {request.result && <details><summary>結果: {[...request.result].slice(0, 120).join('')}{[...request.result].length > 120 ? '…' : ''}</summary><pre>{request.result}</pre></details>}
       {request.error && <p className="error-message">{request.error}</p>}
-      {request.pending_text !== null && <p className="muted request-text">送った返事: {request.pending_text}</p>}
-      {['waiting', 'done'].includes(request.status) && <ReplyForm request={request} busy={busy} onReply={(reply) => answer(() => claudeApi.reply(request.id, reply))} />}
+      {/* 返事を書いた人は依頼した人と別のことがある（本人の依頼に AI の鍵が返事を書くなど）。 */}
+      {request.pending_text !== null && <p className="muted request-text">送った返事{request.pending_by
+        ? `（${request.pending_by}${viaNote(request.pending_via)}）` : ''}: {request.pending_text}</p>}
+      <RequestReply key={request.status} request={request} busy={busy} onReply={(reply) => answer(() => claudeApi.reply(request.id, reply))} />
       {request.status === 'waiting' && <button className="goal-button" disabled={busy} onClick={() => { void answer(() => claudeApi.close(request.id)); }}>済みにする（アプリで答えた）</button>}
-      {request.status === 'queued' && <button className="goal-button" disabled={busy} onClick={() => { void run(() => claudeApi.cancel(request.id)); }}>依頼を取り消す</button>}
-    </li>)}</ul>
+      {request.status === 'signing' && (canSign
+        ? <button className="goal-button primary" disabled={busy} onClick={() => void run(() => signOnDesktop(request.id))}>このパソコンで署名</button>
+        : phoneSign === 'ready'
+          ? <button className="goal-button primary" disabled={busy} onClick={() => androidSigning()?.openSign(request.id)}>このスマホで署名</button>
+          : <p className="field-hint">{signingHint(phoneSign)}</p>)}
+      {(request.status === 'queued' || request.status === 'signing') && <button className="goal-button danger" disabled={busy}
+        onClick={() => void answer(() => claudeApi.cancel(request.id))}>
+        {request.status === 'signing' && request.pending_text !== null ? '返事を取り消す' : '依頼を取り消す'}</button>}
+    </li>; })}</ul>
     {open && <GoalDialog title="Claude に頼む" busy={busy} onClose={() => setOpen(false)}>
       <form onSubmit={(event) => {
         event.preventDefault(); if (!isRequestModel(model)) return;
-        void run(() => claudeApi.create(goalId, machineId, text, model, teamId, isRequestEffort(effort) ? effort : null)).then((saved) => { if (saved && mounted.current) setOpen(false); });
+        void answer(() => claudeApi.create(goalId, machineId, text, model, teamId, isRequestEffort(effort) ? effort : null)).then((saved) => { if (saved && mounted.current) setOpen(false); });
       }}>
         <label>動かすパソコン<select autoFocus required value={machineId} disabled={busy} onChange={(e) => setMachineId(e.target.value)}>
           <option value="">選んでください</option>{available.length > 1 && <option value={anyMachineValue}>{anyMachineLabel}</option>}
