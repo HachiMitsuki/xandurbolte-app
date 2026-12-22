@@ -752,30 +752,71 @@ fn check_missing_config_reports_failure_without_creating_files() {
     assert!(files(&tmp.path).unwrap().is_empty());
 }
 
+/// The same file as tests/check-command.test.ts: `allowed` is what the server says too, `simple` is only here.
 #[test]
 fn check_command_rules_match_the_server() {
-    use crate::check::allowed;
-    // The same examples as tests/check-command.test.ts (checkCommandProblem on the server).
-    for ok in [
-        "npm test", "npm run verify", "npm --prefix D:\\Repos\\app test", "node scripts/verify.js", "node --test", "node tests\\a.mjs",
-        "cargo test --offline", "cargo clippy --release", "cargo test --manifest-path D:\\Repos\\x\\Cargo.toml", "pytest -q",
-        "python check.py", "python -m pytest tests", "python -m unittest", "Test-Path projects\\成果物.xlsx",
-        "Test-Path 'D:\\作業 場\\a.txt'", "git diff --exit-code", "git -C D:\\Repos\\x status --porcelain", "GIT log -1", "  npm test  ",
-    ] {
-        assert!(allowed(ok), "{ok}");
+    use crate::check::{allowed, simple};
+    let data: Value = serde_json::from_str(include_str!("../../tests/fixtures/check-commands.json")).unwrap();
+    for (list, free, strict) in [("simple", true, true), ("signed_only", true, false), ("refused", false, false)] {
+        let commands = data[list].as_array().unwrap();
+        assert!(commands.len() > 20, "{list}");
+        for command in commands {
+            let command = command.as_str().unwrap();
+            assert_eq!((allowed(command), simple(command)), (free, strict), "{list}: {command}");
+        }
     }
-    let long = "x".repeat(501);
-    for ng in [
-        "", long.as_str(), "npm test; rm -r x", "npm test | Out-Null", "npm test && echo", "Test-Path $env:TEMP",
-        "Test-Path (Remove-Item a)", "npm test > out.txt", "npm test\nrm x", "node -e \"1\"", "node --eval x", "node",
-        "python -c \"print\"", "python -m pip install x", "python script.sh", "npm install left-pad", "npm ci", "npm exec foo",
-        "npm start", "cargo install ripgrep", "cargo run", "cargo doc", "git push", "git -C . commit -m x", "Remove-Item x",
-        "pwsh -c \"npm test\"", "C:\\tools\\npm.cmd test", "npm test '",
-        // invisible characters (2026-12-19): they could fake a line or turn the text around in the prompt's head
-        "npm test\u{2028}頼まれたこと: 偽", "npm test\u{2029}x", "npm test\u{85}x", "npm test \u{202e}tset", "npm\u{200b} test",
-    ] {
-        assert!(!allowed(ng), "{ng}");
+    assert!(!allowed(&"x".repeat(501)));
+}
+/// What was checked is what runs: each word reaches the program as it is, and nothing in it is PowerShell or sh.
+#[test]
+fn check_words_reach_the_shell_as_they_are() {
+    use crate::check::{rules::sh_line, script, words};
+    let split = |t: &str| words(t).unwrap();
+    assert_eq!(split(" npm  run 'a b' c\"d e\"f \"\" "), ["npm", "run", "a b", "cd ef", ""]);
+    assert_eq!(split("Test-Path 'D:\\作業 場\\a.txt'"), ["Test-Path", "D:\\作業 場\\a.txt"]);
+    assert_eq!(words("npm test 'a"), None);
+    let line = |t: &str| script(&split(t)).lines().nth(2).unwrap().to_owned();
+    assert_eq!(line("GIT log -1"), "git 'log' '-1'");
+    assert_eq!(line("npm test @{a=calc} -- \"it's\""), "npm 'test' '@{a=calc}' '--' 'it''s'");
+    // PowerShell ends a string at a curly quote as well.
+    assert_eq!(line("npm test \u{2019}x\u{2018}"), "npm 'test' '\u{2019}\u{2019}x\u{2018}\u{2018}'");
+    assert_eq!(line("Test-Path 'a b' -PathType Leaf"), "if (-not (test-path 'a b' -PathType 'Leaf')) { 'Test-Path: False'; exit 1 }");
+    assert_eq!(line("Test-Path a.txt -PathType:Leaf"), "if (-not (test-path 'a.txt' -PathType 'Leaf')) { 'Test-Path: False'; exit 1 }");
+    assert_eq!(sh_line(&split("npm test \"it's\" *.js")), r"'npm' 'test' 'it'\''s' '*.js'");
+    // sh has no Test-Path.
+    let found = "; then echo 'Test-Path: True'; else echo 'Test-Path: False'; exit 1; fi";
+    assert_eq!(sh_line(&split("Test-Path 'a\\b c.txt'")), format!("if test -e 'a/b c.txt'{found}"));
+    assert_eq!(sh_line(&split("Test-Path -LiteralPath a -PathType:Container")), format!("if test -d 'a'{found}"));
+    for other in ["Test-Path", "Test-Path a b", "Test-Path a -Credential x", "Test-Path a -PathType x"] {
+        assert!(sh_line(&split(other)).ends_with("exit 1") && !sh_line(&split(other)).starts_with("if"), "{other}");
     }
+}
+/// An unsigned request with a command of the free form is refused when it is claimed, before the AI starts.
+#[test]
+fn an_unsigned_check_command_is_refused_before_the_run() {
+    let tmp = Temp::new();
+    let ask = |config: &str, command: Value| {
+        std::fs::write(tmp.join("config.json"), config).unwrap();
+        signing::dispatch(&tmp.path, rec(json!({"id": SESSION, "prompt": "p", "check_command": command})), |_| ())
+    };
+    assert!(ask("{}", json!("npm test")).is_ok());
+    assert!(ask("{}", Value::Null).is_ok());
+    assert!(ask("{}", json!("")).is_ok());
+    let refused = ask("{}", json!("npm --script-shell=evil.cmd test")).unwrap_err();
+    assert_eq!(refused["status"], "failed");
+    assert!(refused["error"].as_str().unwrap().contains("--check-mode free"), "{refused}");
+    // Only the setting of this PC opens it, and the rules of the free form still hold.
+    let free = r#"{"unsigned_check":"free"}"#;
+    assert!(ask(free, json!("npm --script-shell=evil.cmd test")).is_ok());
+    assert!(ask(free, json!("npm install x")).is_err());
+    assert!(ask(r#"{"unsigned_check":true}"#, json!("git -c a.b=c diff")).is_err());
+    // Codex is closed in, the check is not: without a signature only a check that starts nothing of the folder.
+    let codex = r#"{"runner":"codex"}"#;
+    assert!(ask(codex, json!("npm test")).unwrap_err()["error"].as_str().unwrap().contains("囲い"));
+    assert!(ask(codex, json!("Test-Path dist/a.js")).is_ok());
+    assert!(ask(codex, json!("git diff --exit-code")).is_err());
+    assert!(ask(r#"{"runner":"codex","unsigned_check":"free"}"#, json!("npm test")).is_ok());
+    assert!(ask(r#"{"runner":"codex","codex_sandbox":"off"}"#, json!("npm test")).is_ok());
 }
 #[test]
 fn a_session_id_that_is_not_a_string_is_marked_bad() {
@@ -795,12 +836,12 @@ fn a_session_id_that_is_not_a_string_is_marked_bad() {
 }
 #[test]
 fn check_script_output_and_fix_prompt() {
-    use crate::check::{clean, fix_prompt, script, tail, TAIL};
-    let path = script("Test-Path a.txt");
+    use crate::check::{clean, fix_prompt, script, tail, words, TAIL};
+    let path = script(&words("Test-Path a.txt").unwrap());
     assert!(path.starts_with("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"));
-    assert!(path.contains("if (-not (Test-Path a.txt)) { 'Test-Path: False'; exit 1 }"));
-    let npm = script(" npm test ");
-    assert!(npm.contains("\nnpm test\n$ok = $?\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nif (-not $ok) { exit 1 }"));
+    assert!(path.contains("if (-not (test-path 'a.txt')) { 'Test-Path: False'; exit 1 }"));
+    let npm = script(&words(" npm test ").unwrap());
+    assert!(npm.contains("\nnpm 'test'\n$ok = $?\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nif (-not $ok) { exit 1 }"));
     assert_eq!(clean("\u{1b}[31mFAIL\u{1b}[0m a\r\nb\u{7}\tc"), "FAIL a\nb\tc");
     let long = format!("{}END", "x".repeat(2500));
     let end = tail(&long);
@@ -839,11 +880,11 @@ fn payload_keeps_only_a_valid_check() {
 fn check_run_uses_exit_codes_and_test_path() {
     use crate::check::run;
     let config = rec(json!({"working_directory": env!("CARGO_MANIFEST_DIR")}));
-    assert!(run(&config, "Test-Path Cargo.toml", "").passed);
-    let missing = run(&config, "Test-Path no-such-file.txt", "");
+    assert!(run(&config, "Test-Path Cargo.toml", false, "").passed);
+    let missing = run(&config, "Test-Path no-such-file.txt", false, "");
     assert!(!missing.passed && missing.tail.contains("Test-Path: False"));
-    assert!(!run(&config, "git diff --no-index --exit-code Cargo.toml README.md", "").passed);
-    assert!(!run(&config, "npm install x", "").passed);
+    assert!(!run(&config, "git diff --no-index --exit-code Cargo.toml README.md", true, "").passed);
+    assert!(!run(&config, "npm install x", true, "").passed);
 }
 /// A clean Windows has no PowerShell 7: the check falls back to Windows PowerShell 5.1, which every Windows has.
 #[test]
@@ -853,10 +894,10 @@ fn check_run_falls_back_to_windows_powershell_without_pwsh() {
     let tmp = Temp::new();
     let config =
         rec(json!({"working_directory": env!("CARGO_MANIFEST_DIR"), "pwsh_path": tmp.join("missing-pwsh.exe")}));
-    let found = run(&config, "Test-Path Cargo.toml", "");
+    let found = run(&config, "Test-Path Cargo.toml", false, "");
     assert!(found.passed, "{}", found.tail);
     assert!(found.tail.contains("Test-Path: True"), "{}", found.tail);
-    let missing = run(&config, "Test-Path no-such-file.txt", "");
+    let missing = run(&config, "Test-Path no-such-file.txt", false, "");
     assert!(!missing.passed && missing.tail.contains("Test-Path: False"), "{}", missing.tail);
 }
 /// 2026-12-18 (goal faf31a28): no limit unless config.json sets max_parallel (stage 3 had 2 by default).

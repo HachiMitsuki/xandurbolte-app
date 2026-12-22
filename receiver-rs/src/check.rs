@@ -5,9 +5,9 @@
 //! passes. A failure asks the same conversation for one fix; a second failure fails the request.
 //!
 //! The command comes from whoever holds an API key (for example Claude Duet) and runs outside Claude's safety
-//! hooks, so only checking tools are allowed: the same rules as `checkCommandProblem` in
-//! src/shared/claude-requests.ts (the server checks first; this side checks again before running anything).
-use crate::{util::*, winapi};
+//! hooks, so only checking tools are allowed, and only in the narrow form when nobody signed it (rules.rs). It is
+//! split into words here and each word is passed on as it is: the shell reads no expression, variable or operator.
+use crate::{codex, util::*, winapi};
 use std::{
     io::Read,
     process::{Command, Stdio},
@@ -15,88 +15,43 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod rules;
+pub use rules::{allowed, only_looks, simple, words};
+
 pub const TIMEOUT: Duration = Duration::from_secs(600);
 /// How much of the output (its end, in characters) is kept, shown to Claude and sent to the server.
 pub const TAIL: usize = 2000;
 
-fn unquote(word: &str) -> &str {
-    let word = word.strip_prefix(['\'', '"']).unwrap_or(word);
-    word.strip_suffix(['\'', '"']).unwrap_or(word)
+/// True when a request without a signature may bring any command of the free form (`"unsigned_check": "free"` in
+/// config.json, written by `--check-mode`). Only this PC can say so, never the server.
+pub fn free_for_unsigned(config: &Record) -> bool {
+    s(config, "unsigned_check") == "free"
 }
-/// True when the command follows the rules (one line, at most 500 characters, no shell operators, an
-/// allowed first word and, for npm, cargo and git, an allowed subcommand).
-pub fn allowed(command: &str) -> bool {
-    let text = command.trim();
-    let length = text.chars().count();
-    if !(1..=500).contains(&length) {
-        return false;
-    }
-    // `invisible` also refuses U+0085, U+2028 / U+2029 and the direction marks (2026-12-19): the command is shown in
-    // the head of the prompt, where such a character could fake a line.
-    if text.chars().any(|c| matches!(c, ';' | '|' | '&' | '`' | '$' | '(' | ')' | '<' | '>') || invisible(c)) {
-        return false;
-    }
-    if text.matches('\'').count() % 2 != 0 || text.matches('"').count() % 2 != 0 {
-        return false;
-    }
-    let words: Vec<String> = text.split_whitespace().map(|w| unquote(w).to_lowercase()).collect();
-    let (first, rest) = (words[0].as_str(), &words[1..]);
-    let has = |names: &[&str]| rest.iter().any(|w| names.contains(&w.as_str()));
-    match first {
-        "test-path" | "pytest" => true,
-        "node" => {
-            !has(&["-e", "--eval", "-p", "--print", "-r", "--require", "--import", "-i", "--interactive"])
-                && rest.first().is_some_and(|w| {
-                    w == "--test" || w.ends_with(".js") || w.ends_with(".mjs") || w.ends_with(".cjs")
-                })
-        }
-        "python" | "py" => {
-            if has(&["-c"]) {
-                return false;
-            }
-            match rest.iter().position(|w| w == "-m") {
-                Some(i) => rest.get(i + 1).is_some_and(|m| m == "pytest" || m == "unittest"),
-                None => rest.first().is_some_and(|w| w.ends_with(".py")),
-            }
-        }
-        "npm" => {
-            !has(&[
-                "install", "i", "add", "ci", "uninstall", "remove", "rm", "un", "update", "up", "publish", "unpublish", "exec",
-                "x", "link", "login", "logout", "adduser", "token", "config", "set", "pkg", "deprecate", "owner", "access",
-            ]) && has(&["test", "t", "run", "run-script"])
-        }
-        "cargo" => {
-            !has(&["install", "uninstall", "publish", "login", "logout", "owner", "yank", "add", "remove", "run", "update"])
-                && has(&["test", "check", "build", "clippy", "fmt"])
-        }
-        "git" => {
-            let mut i = 0;
-            let mut sub = None;
-            while i < rest.len() {
-                let w = rest[i].as_str();
-                if w == "-c" {
-                    i += 2;
-                    continue;
-                }
-                if !w.starts_with('-') {
-                    sub = Some(w);
-                    break;
-                }
-                i += 1;
-            }
-            sub.is_some_and(|s| matches!(s, "diff" | "status" | "log" | "show"))
-        }
-        _ => false,
+/// Why the check command of a request does not run, or None. `free`: signed, or `free_for_unsigned`.
+pub fn refusal(config: &Record, command: &str, free: bool) -> Option<&'static str> {
+    if !allowed(command) {
+        Some("確かめコマンドが受け取り役の決まりに合わないので、動かしていません。")
+    } else if free {
+        None
+    } else if !simple(command) {
+        Some(UNSIGNED)
+    } else if codex::is_codex(config) && s(config, "codex_sandbox") != "off" && !only_looks(command) {
+        // Codex is closed in and the check is not: a test that Codex wrote would run outside with everything this
+        // user may do, so an unsigned request could leave the sandbox with `npm test`.
+        Some(CLOSED_IN)
+    } else {
+        None
     }
 }
-/// The PowerShell script around an allowed command. Test-Path prints True/False and exits 0 either way, so its
-/// answer becomes the exit code. Anything else fails on a non-zero native exit code or a failed cmdlet.
+const UNSIGNED: &str = "署名の無い依頼なので、この確かめコマンドは動かしませんでした。署名が無いときに使えるのは、npm test・npm run（名前に test・check・build などが入る物）・cargo test・pytest・node --test・git diff・Test-Path などを、作業フォルダの中の物に、決まった指定だけで使う形です（unittest は tests/test_a.py のようにファイルで書く）。自由に書くには、Yuirelay の設定で「依頼に署名を求める」を入れて署名するか、このパソコンで受け取り役に --check-mode free を打ってください。";
+const CLOSED_IN: &str = "署名の無い依頼なので、この確かめコマンドは動かしませんでした。このパソコンの Codex は囲いの中で動きますが、確かめは囲いの外で動くので、署名が無いときは、ファイルがあるかの確かめ（Test-Path）だけを使えます。npm test などを使うには、Yuirelay の設定で「依頼に署名を求める」を入れて署名するか、このパソコンで受け取り役に --check-mode free を打ってください。";
+/// The PowerShell script around the words of an allowed command. Test-Path prints True/False and exits 0 either way,
+/// so its answer becomes the exit code. Anything else fails on a non-zero native exit code or a failed cmdlet.
 #[cfg(windows)]
-pub fn script(command: &str) -> String {
-    let command = command.trim();
+pub fn script(words: &[String]) -> String {
+    let command = rules::line(words);
     let head = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$global:LASTEXITCODE = 0\n";
-    let first = command.split_whitespace().next().map(|w| unquote(w).to_lowercase()).unwrap_or_default();
-    if first == "test-path" {
+    if command.starts_with("test-path") {
         format!("{head}if (-not ({command})) {{ 'Test-Path: False'; exit 1 }}\n'Test-Path: True'")
     } else {
         format!("{head}{command}\n$ok = $?\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\nif (-not $ok) {{ exit 1 }}")
@@ -163,29 +118,29 @@ pub fn windows_powershell() -> Option<std::path::PathBuf> {
 /// The program that runs the command. Windows: PowerShell 7 with a wrapping script, or Windows PowerShell 5.1
 /// when PowerShell 7 is not there.
 #[cfg(windows)]
-fn shell(config: &Record, command: &str) -> Option<Command> {
+fn shell(config: &Record, words: &[String]) -> Option<Command> {
     let mut cmd = Command::new(crate::claude::pwsh(config).or_else(windows_powershell)?);
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script(command)]);
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script(words)]);
     Some(cmd)
 }
-/// macOS: /bin/sh -c with the command as it is. Not a login shell, so no personal shell settings are read and
-/// the run behaves the same on every Mac. The rules in `allowed` (no operators, only checking tools) still apply.
+/// macOS: /bin/sh -c with the quoted words (a `*` is not filled in, as on Windows; node --test reads it itself, pytest does not).
+/// Not a login shell, so no personal shell settings are read and the run behaves the same on every Mac.
 #[cfg(target_os = "macos")]
-fn shell(_config: &Record, command: &str) -> Option<Command> {
+fn shell(_config: &Record, words: &[String]) -> Option<Command> {
     let sh = std::path::Path::new("/bin/sh");
     if !sh.is_file() {
         return None;
     }
     let mut cmd = Command::new(sh);
-    cmd.args(["-c", command.trim()]);
+    cmd.args(["-c", &rules::sh_line(words)]);
     Some(cmd)
 }
 /// Runs the command (after checking the rules again) and returns whether it passed and the end of its output.
-pub fn run(config: &Record, command: &str, key: &str) -> Outcome {
-    if !allowed(command) {
-        return not_run("確かめコマンドが受け取り役の決まりに合わないので、動かしていません。");
+pub fn run(config: &Record, command: &str, free: bool, key: &str) -> Outcome {
+    if let Some(why) = refusal(config, command, free) {
+        return not_run(why);
     }
-    let Some(mut cmd) = shell(config, command) else {
+    let Some(mut cmd) = words(command).and_then(|words| shell(config, &words)) else {
         return not_run(SHELL_MISSING);
     };
     no_window(&mut cmd);

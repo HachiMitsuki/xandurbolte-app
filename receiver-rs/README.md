@@ -266,7 +266,7 @@ Claude Code を持たず Codex だけを持つ人も、ゴールから依頼を�
 - **閉じ込め（2026-12-19 から・ゴール 6d2bebe2）**: 既定は `--sandbox workspace-write`。Codex が動かすコマンドは作業フォルダ（と一時フォルダ）にだけ書け、ネットは閉じる（workspace-write の Codex の既定。https://learn.chatgpt.com/docs/agent-approvals-security ）。`codex exec` は止まって聞かないので、閉じ込めで許されない操作は失敗として Codex に返る。`-C` と `--sandbox` は `resume` の前に置く（公式: 「To override the working directory or sandbox, pass `-C` or `--sandbox` before `resume`.」 https://learn.chatgpt.com/docs/non-interactive-mode ）。変えられるのはこの PC の config.json だけ（サーバーからは変えられない）: `"codex_sandbox": "read-only"` でさらに閉じる、`"off"` で前の動かし方（`--dangerously-bypass-approvals-and-sandbox`・閉じ込めも確認もなし）に戻す。ほかの値と書いていないときは既定。
   - 理由: サーバー・鍵・ゴールの文への仕込みのどれか 1 つで、閉じ込めなしの Codex はパソコン全体を読み書きし外へ送れた（洗い出し D2・ゴール ba2a22a4）。OpenAI もこのフラグを「サンドボックスなし・承認なし（非推奨）」と書いている。
   - 口の道具: 閉じ込めありの `codex exec` は、承認の要る MCP の道具（readOnlyHint の無い書く道具。`add_comment` など）を「MCP tool call requires approval, but approval policy is never」で断る（openai/codex issue 24135）。口の道具はパソコンではなくサーバーに働くので、受け取り役が口を渡すときは `default_tools_approval_mode="approve"` も渡す（閉じ込めなしのときと同じく通る）。Codex の設定に自分の xandurbolte の口があり受け取り役が口を渡さない PC は、書く道具が断られる（読む道具は readOnlyHint があるので通る。結果は受け取り役がサーバーへ返すので、依頼そのものは終わる）。書かせたいときは、その節に `default_tools_approval_mode = "approve"` を書く。
-  - **閉じ込めの外で動く物（残っている穴・2026-12-19 の Codex のレビュー）**: 確かめコマンド（段 4）は、Codex の閉じ込めの外で、受け取り役がこの PC のふつうの権限で動かす。閉じ込めの中の Codex が作業フォルダの台本（`package.json` の scripts・テストのファイルなど）を書き換えると、そのあと `npm test` などの確かめが書き換えた中身を外で動かす。前からある道で、Claude Code の自動モードでも同じ。直し方（確かめコマンドも閉じ込めの中で動かす、など）は署名と合わせて決める（ゴール 6d2bebe2）。
+  - **閉じ込めの外で動く物（残っている穴・2026-12-19 の Codex のレビュー）**: 確かめコマンド（段 4）は、Codex の閉じ込めの外で、受け取り役がこの PC のふつうの権限で動かす。閉じ込めの中の Codex が作業フォルダの台本（`package.json` の scripts・テストのファイルなど）を書き換えると、そのあと `npm test` などの確かめが書き換えた中身を外で動かす。前からある道で、Claude Code の自動モードでも同じ。2026-12-22 から、**署名の無い依頼ではこの道を閉じた**（使えるのは `Test-Path` だけ。下の「確かめコマンドの 2 つの形」）。署名した依頼と `--check-mode free` のパソコンでは残っている。
   - 気をつけること: Windows の閉じ込めは、Codex の設定 `[windows] sandbox`（elevated／unelevated）の準備が要る（無指定なら elevated を選ぶ・管理者の許可が要る。https://learn.chatgpt.com/docs/windows/windows-sandbox ）。準備していない PC で `codex exec` がどうなるかは公式に書いてなく、**未確認**（配る前に試す）。前の記録（2026-10-20）では Windows の閉じ込めの中で PowerShell・Python・鍵の暗号化が動かなかった。2026-12-19 に事務所PC（codex-cli 0.179.0・`[windows] sandbox = "elevated"`）で試し、作業フォルダの中への書き込みは通り、外への通信は止まった。作業フォルダの `.git` に書けるかは確かめていない。
 - **前に確認なしで動かしていた理由（0.2.0〜0.3.x）**: 決めたとき（0.2.0）は Claude Code の受け取り役も `bypassPermissions` で動かしていて、同じ扱いにしたため。Windows では Codex のサンドボックスの中で PowerShell・Python・鍵の暗号化が動かない記録があり、サンドボックスありでは多くの依頼が失敗するため。Claude Code の側は 0.2.3 で自動モードに変え、Codex の側は 2026-12-19 に上の閉じ込めに変えた。
 - **モデル**: 依頼のモデル名（haiku・sonnet・opus・fable は Claude の名前）は Codex に渡さず、Codex の設定のモデルで動く。設定のモデルがそのアカウントで使えないときの逃げ道として、config.json に手で `"codex_model": "<名前>"`（英数字と `.` `_` `-` の 64 字まで）を足すと `-m` で渡す（`--setup` は書かない）。
@@ -610,6 +610,39 @@ Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ Comma
   サーバーが知らせ箱に `check_failed` を入れる。
 - 画面なしの形（`claude -p`）でも同じ（1 回目の結果 → 確かめ → 直させる `claude -p --resume` → 確かめ）。アプリの中で動かす形は確かめない。
 - 確かめている間（最大 10 分×2）も、別の流れが 60 秒ごとに生きている知らせを送る（`beat_while`）。
+
+### 確かめコマンドの 2 つの形（2026-12-22・ゴール 58113b45）
+
+確かめは AI の守りの外で、このパソコンのふつうの権限で動く。だから「だれが書いた文か」で、動かせる形を分ける。決めるのは受け取り役（`src/check/rules.rs`）で、サーバーからは変えられない。
+
+| 依頼 | 動かせる形 |
+| --- | --- |
+| 署名した依頼（本人が全文を見て押した） | **自由な形**（`allowed`）。今までと同じ決まり |
+| 署名の無い依頼 | **決まった形**（`simple`）。下の表 |
+| 署名の無い依頼で、このパソコンの持ち主が `--check-mode free` を打ってある | 自由な形 |
+| 署名の無い依頼で、囲いの中の Codex が動かす（`"runner": "codex"`・`"codex_sandbox": "off"` でない） | `Test-Path` だけ（Codex が書き換えたテストを囲いの外で動かさないため） |
+
+- 決まった形で動くのは、作業フォルダの中の物だけ（`D:\…`・`\\サーバー\…`・`/…`・`..`・`~` は不可）。指定は次の物だけで、書いていない指定は断る（断る言葉の一覧だと、`git -c diff.external=…`・`npm init … test`・`cargo --config …`・`pytest --basetemp=…`〈フォルダを空にする〉のような抜け道が残るため）。
+
+| 道具 | 使える形 |
+| --- | --- |
+| npm | `test`・`run <名前>`（`--prefix`・`--workspace` など）。`--` の後ろは、どのテストを・どう出すかの指定だけ |
+| node | `--test`（名前での絞り込みなど）・作業フォルダの `.js`・`.mjs`・`.cjs` |
+| cargo | `test`・`check`・`build`・`clippy`・`fmt` と、よく使う指定（`--manifest-path`・`-p`・`--release` など） |
+| pytest・`python -m pytest`・`python -m unittest` | どのテストを・どう出すかの指定。`python` は作業フォルダの `.py` も |
+| git | `diff`・`status`・`log`・`show`（前に `-C <フォルダ>` を置ける）と、出し方の指定 |
+| Test-Path | 場所と `-PathType` など（Mac では `test -e`・`-f`・`-d` に読み替える。場所 1 つと `-PathType` だけ） |
+
+- 語の形でも断る: 空白が入って `\` で終わる語（Windows PowerShell 5.1 で次の語とくっつく。Test-Path は除く）・git 以外の `{ } % ^`・npm と node の `[ ]`（`{..,x}` のような形で外のフォルダを指せる）・pytest の `@ファイル`（中の行が指定として読まれる）・`python -m unittest` の `tests.test_a` のような点つなぎの名前（フォルダに無い名前は、入っているほかの道具を呼んでしまう。`tests/test_a.py` か `discover -s tests` で書く）。
+- `git show HEAD:<ファイル>` は、作業フォルダがもっと大きなリポジトリの一部なら、フォルダの外の**記録済みの中身**も出せる（確かめの出力は依頼した人に返る）。同じリポジトリの中なので許している。
+- `npm run` の名前と、node・python のファイルの名前には、確かめだと分かる語（test・check・verify・lint・build・確かめ・テスト など）が要り、送る・消す・入れる語（deploy・publish・install・本番 など）があると断る。名前だけを見る目安で、中身は見ていない。
+- 合わない確かめが付いた署名の無い依頼は、**AI を動かす前に**断る（1 時間動かしたあとで分かるのを避けるため）。結果のエラーに、理由と直し方（署名するか、`--check-mode free`）が出る。
+- 設定: `--check-mode free|strict`（端末からだけ。`config.json` の `"unsigned_check": "free"`。書いていなければ決まった形）。今の設定は `--signers` の 1 行目に出る。動いている受け取り役にもすぐ効く。
+- どちらの形でも、コマンドは受け取り役が語に分け、1 語ずつ文字のまま渡す（PowerShell は `npm 'test' '--' 'a b'`・Mac は `'npm' 'test'`）。`@{a=…}` のような PowerShell の書き方や `*` は、シェルでは働かない。`*` を自分で読むのは Windows の `Test-Path` と `node --test`・`unittest` の `-p`。pytest は読まないので、`pytest tests` のようにフォルダで書く。
+- **残る穴**: 決まった形でも、`npm test` は作業フォルダの `package.json` に書いてある物を動かす。Claude Code に「テストを書き換えて」と頼む文と `npm test` を組にすると、書き換えた中身が動く。Claude Code の自動モードの見張りが、書き換えの中身まで止めるかは確かめていない。囲いのある Codex では上の表のとおり閉じた。すべて閉じるには `--signature-mode require` か `box`。
+- 見本は `tests/fixtures/check-commands.json`（サーバーのテストと共通。`simple`＝両方の形で動く・`signed_only`＝自由な形だけ・`refused`＝どちらでも動かない）。
+
+確かめたこと（2026-12-22・事務所PC・手元の偽のサーバーと偽の Codex で、組み立てた exe を `--once`）: 本物の npm・node・python・pytest・cargo・Test-Path を 16 通り。空白・`*`・`@{…}`・`’` の入った語が 1 字も変わらずにプログラムへ届く。`npm --prefix D:\…`・`git -c …`・`npm install` は AI を動かす前に断る。
 
 確かめたこと（2026-12-17・事務所PC）: `cargo test` 27 件（決まりの表はサーバーのテストと同じ例）と、PowerShell 7 を
 本当に動かすテスト 1 件（`--ignored`。Test-Path の真偽・git diff の終わりの番号・決まりに合わない物は動かさない）。
