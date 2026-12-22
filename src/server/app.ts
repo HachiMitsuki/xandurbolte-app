@@ -12,6 +12,7 @@ import { createD1Stores } from './stores/d1';
 import type { SignupLimits, Stores, UserRecord, UserStore } from './stores/types';
 import { parseAllowedEmails, readCredentials } from './validation';
 import { createSigningRoutes } from './request-signing';
+import { createPasskeyRoutes } from './passkey-routes';
 import { createGoalRoutes } from './goals';
 import { createUpdateRoutes } from './update';
 import { createMcpRoutes } from './mcp';
@@ -266,6 +267,7 @@ export function createApp(options: PushRuntime & { stores?: Stores; now?: () => 
   app.route('/api/push', createPushRoutes(now, options));
   app.route('/api/update', createUpdateRoutes(now, options.fetch ?? fetch));
   app.route('/api', createSigningRoutes(now));
+  app.route('/api', createPasskeyRoutes(now, sessionUser));
   app.route('/api', createGoalRoutes(now, options));
   app.route('/api/machine', createMachineRoutes(now, options));
   // ログインも鍵も要らない（つなぐ鍵がその代わり）。/api/machine/* の鍵の確かめの外に置く。

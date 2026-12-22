@@ -19,7 +19,7 @@ export function newMachineSecret(): string {
 export async function registerMachine(stores: Stores, userId: string, name: string, now: string, createdByKeyId: string | null = null) {
   const secret = newMachineSecret();
   const machine: Machine = { id: crypto.randomUUID(), name: name.trim(), created_at: now, last_seen_at: null, paused: 0, revoked_at: null,
-    running_count: 0, capacity: 1 };
+    running_count: 0, capacity: 1, box: 0 };
   const created = await stores.machines.create({ ...machine, user_id: userId, key_hash: await hashApiKey(secret), created_by_key_id: createdByKeyId });
   if (!created) throw new RequestFailure('この名前は使われています。別の名前を付けてください。', 400);
   return { machine, secret };
@@ -37,6 +37,7 @@ export const requestModelMissingMessage = `依頼は入れていません。頼�
 export const requestModelRequiredMessage = `進めるモデル（${requestModels.map((model) => requestModelLabels[model]).join('・')}）を選んでください。目安: ${requestModelGuide}。`;
 // effort は決めなくてもよい。入っていて決まった値でないときだけ返す文（依頼は入れない）。
 export const requestEffortInvalidMessage = `effort は ${requestEfforts.join('・')} のどれかにしてください（決めないときは入れない）。目安: ${requestEffortGuide}。`;
+export const requestBoxInvalidMessage = 'box（箱の中で動かすか）は true か false にしてください。';
 const goalConditionLimit = prompt.prompt_limit;
 /** 続ける会話の ID が無い返事を、新しい会話の依頼文に添えるときの見出し（buildRequestPrompt）。 */
 export const replyWithoutSessionLine = prompt.reply_without_session_line;
@@ -52,6 +53,16 @@ export function promptField(text: string): string {
 /** グループのゴールなら、依頼文に「グループ『名前』のゴール」と分かる1行を足す（グループの道具に渡せるようIDも書く）。 */
 export const teamPromptLine = (team: { id: string; name: string }) =>
   prompt.team_line_before + promptField(team.name) + prompt.team_line_middle + team.id + prompt.team_line_after;
+/**
+ * 箱の依頼の文。道具・作業用フォルダ・判断シートの決まり文句は箱の中では当てはまらないので付けない
+ * （箱で何ができるかは、受け取り役が自分の言葉で前に付ける。サーバーの文に頼ると、乗っ取られたときに書き換えられるため）。
+ */
+export function buildBoxPrompt(request: ClaudeRequest, goalTitle: string): string {
+  if (request.pending_text !== null && isSessionId(request.claude_session_id)) return prompt.reply_prefix + request.pending_text;
+  const { labels } = prompt;
+  return labels.requested_by + promptField(request.requested_by) + '\n' + labels.goal_title + promptField(goalTitle) + '\n' + labels.text + request.text
+    + (request.pending_text === null ? '' : `\n\n${prompt.reply_without_session_line}${request.pending_text}`);
+}
 export function buildRequestPrompt(request: ClaudeRequest, machineName: string, goalTitle: string, team: { id: string; name: string } | null = null): string {
   // 返事は、続ける会話の ID（UUID の形）があるときだけ返事の短い文にする。無いとき（決まりより前に入った形の違う ID。claim は
   // 受け取り役に渡さない）は受け取り役が新しい会話で始めるので、新しい依頼と同じ頭と決まり文句に、元の依頼と返事を並べる。
@@ -115,18 +126,22 @@ export async function findRequest(stores: Stores, userId: string, id: string) {
   if (!request) throw missing();
   return request;
 }
-async function usableMachine(stores: Stores, userId: string, id: string) {
+const boxNotAccepted = '箱（署名なし）の依頼を受け付けているパソコンではありません。受け付けるには、そのパソコンで本人が受け取り役に --signature-mode box を打ちます。箱を使わない依頼としてなら出せます。';
+async function usableMachine(stores: Stores, userId: string, id: string, box = false) {
   const machine = await stores.machines.find(userId, id);
   if (!machine) throw missing();
   if (machine.revoked_at !== null || machine.paused) throw new RequestFailure('このパソコンは止めているか、外されています。', 400);
+  if (box && machine.box !== 1) throw new RequestFailure(boxNotAccepted, 400);
   return machine;
 }
 /** 「どれでも」の依頼の仮の行き先。止めていないパソコンのうち、最後に見に来たのが新しい物（無ければ足した順の最初）。 */
-async function provisionalMachine(stores: Stores, userId: string) {
+async function provisionalMachine(stores: Stores, userId: string, box: boolean) {
   const usable = (await stores.machines.listActive(userId)).filter((m) => !m.paused)
     .sort((a, b) => (b.last_seen_at ?? '').localeCompare(a.last_seen_at ?? ''));
   if (!usable[0]) throw new RequestFailure('動かせるパソコンがありません。パソコンを足すか、止めているパソコンを再開してください。', 400);
-  return usable[0];
+  const machine = box ? usable.find((m) => m.box === 1) : usable[0];
+  if (!machine) throw new RequestFailure(boxNotAccepted, 400);
+  return machine;
 }
 /** 知らせ箱の stale の文（before + パソコン名 + after）。300 字に収まる。 */
 export const staleEventText = {
@@ -138,24 +153,28 @@ export const staleEventText = {
 // scope は窓口の範囲。null は個人のゴールだけ（/api/goals/:id/…）、文字列はそのグループのゴールだけ、省略は両方（MCP）。
 // machineId が null なら「どのパソコンでもよい」（空いたパソコンが取る）。行き先の欄には、今使えるパソコンの 1 つを仮に入れる。
 // checkCommand は完成の確かめコマンド（段 4・無ければ null）。決まりに合わなければ依頼を入れない。
+// box は箱の依頼（requestBoxGuide）。署名を求める設定でも署名待ちにしない。
 // by は頼んだ人の名前と口（画面は appAuthor・MCP は鍵の名前と ai・つながりのテストは auto）。口は署名の画面で AI の文かを出すのに使う。
-export async function createClaudeRequest(stores: Stores, user: PublicUser, goalId: string, machineId: string | null, text: string, model: RequestModel, by: RequestAuthor, now: string, source: string | null, scope?: string | null, effort: RequestEffort | null = null, checkCommand: string | null = null) {
+export async function createClaudeRequest(stores: Stores, user: PublicUser, goalId: string, machineId: string | null, text: string, model: RequestModel, by: RequestAuthor, now: string, source: string | null, scope?: string | null, effort: RequestEffort | null = null, checkCommand: string | null = null, box = false) {
   const requestedBy = by.name;
   const check = checkCommand === null ? null : checkCommand.trim();
   const problem = check === null ? null : checkCommandProblem(check);
   if (problem) throw new RequestFailure(problem, 400);
+  // 確かめコマンドは箱の外で動くので、箱の依頼には付けられない（受け取り役も断る）。
+  if (box && check !== null) throw new RequestFailure('箱の依頼には確かめコマンドを付けられません（箱の外で動くため）。', 400);
+  if (box && text.trim() === '') throw new RequestFailure('箱の依頼は、頼む内容を書いてください（箱の中からはゴールの本文を読めません）。', 400);
   const access = await findGoalAccess(stores, user.id, goalId);
   if (!access || (scope === null && access.kind !== 'personal')
     || (typeof scope === 'string' && (access.kind !== 'team' || access.membership.team_id !== scope))) throw missing();
   if (!canWrite(access)) throw new RequestFailure(viewerOnlyMessage, 403);
-  const machine = machineId === null ? await provisionalMachine(stores, user.id) : await usableMachine(stores, user.id, machineId);
+  const machine = machineId === null ? await provisionalMachine(stores, user.id, box) : await usableMachine(stores, user.id, machineId, box);
   const target = machineId === null ? 'any' : 'machine';
   const request: ClaudeRequest = { id: crypto.randomUUID(), user_id: user.id, goal_id: goalId, machine_id: machine.id, target, lease_until: null, stale_notified_at: null,
     text, model, effort, requested_by: requestedBy, requested_via: by.via, status: 'queued', signed_request: null, signed_reply: null,
     pending_text: null, pending_by: null, pending_via: null, claude_session_id: null, result: null, error: null,
-    created_at: now, updated_at: now, started_at: null, finished_at: null, check_command: check, check_status: null, check_output: null, check_attempts: 0 };
+    created_at: now, updated_at: now, started_at: null, finished_at: null, check_command: check, check_status: null, check_output: null, check_attempts: 0, box: box ? 1 : 0 };
   // 確かめコマンドは Claude の安全の決まりを通らずにパソコンで動くので、依頼のコメントに全文を出す（あとで見える）。
-  const comment = requestComment(user, goalId, `依頼（${requestedBy} → ${target === 'any' ? anyMachineLabel : machine.name}・${requestModelLabels[model]}${effort ? `・effort ${effort}` : ''}${check ? `・確かめ: ${check}` : ''}）: ${text || defaultRequestText}`, now, source);
+  const comment = requestComment(user, goalId, `依頼（${requestedBy} → ${target === 'any' ? anyMachineLabel : machine.name}・${requestModelLabels[model]}${effort ? `・effort ${effort}` : ''}${box ? '・箱' : ''}${check ? `・確かめ: ${check}` : ''}）: ${text || defaultRequestText}`, now, source);
   if (!await stores.claudeRequests.create(request, comment)) throw new RequestFailure('依頼を作れませんでした。ゴールとパソコンを確認してください。', 400);
   return findRequest(stores, user.id, request.id);
 }
@@ -170,10 +189,10 @@ export async function closeClaudeRequest(stores: Stores, user: PublicUser, id: s
 }
 export async function replyClaudeRequest(stores: Stores, user: PublicUser, id: string, text: string, by: RequestAuthor, now: string, source: string | null) {
   const request = await findRequest(stores, user.id, id);
-  await usableMachine(stores, user.id, request.machine_id);
+  await usableMachine(stores, user.id, request.machine_id, request.box === 1);
   const next = { ...request, pending_text: text, pending_by: by.name, pending_via: by.via };
   // 元の依頼に署名が無い返事は、元の依頼とまとめて署名する。端末と受け取り役の上限に入らない長さは、書き込む前に断る。
-  const over = isLegacyReply(next) ? [...legacyReplyText(next)].length - requestTextMax : 0;
+  const over = isLegacyReply(next) && request.box === 0 ? [...legacyReplyText(next)].length - requestTextMax : 0;
   if (over > 0 && await stores.signing.required(user.id)) {
     throw new RequestFailure(`この依頼は署名の無い古い依頼なので、返事は元の依頼とまとめて署名します。返事が長すぎるので、${over} 文字以上短くするか、新しい依頼として出してください。`, 400);
   }

@@ -12,6 +12,8 @@ export interface Machine {
   running_count: number;
   /** 受け取り役が最後に送った「同時に動かす上限」（古い受け取り役は送らないので 1）。 */
   capacity: number;
+  /** 受け取り役が最後に「箱の依頼を受け付けている」と送ったか（受け付けるかを決めるのはパソコンの設定）。 */
+  box: 0 | 1;
 }
 
 export interface CreatedMachine { machine: Machine; secret: string }
@@ -60,6 +62,11 @@ export const appAuthor: RequestAuthor = { name: '本人', via: 'app' };
 /** 「どのパソコンでもよい」を選ぶときの値（画面の選択肢・HTTP の machine_id）。 */
 export const anyMachineValue = 'any';
 export const anyMachineLabel = 'どれでも（空いたパソコン）';
+/**
+ * 箱（docs/request-signing.md §9）。署名の無い依頼を、コマンド・外のファイル・つないだ道具を使えない形で動かす。
+ * サーバーやログインを乗っ取られて偽の依頼が来ても、パソコンの中身に手が届かないようにするため、守りは受け取り役の側にある。
+ */
+export const requestBoxGuide = '箱の中の Claude が使えるのは、その依頼だけの空のフォルダと Web 検索だけ。コマンド・パソコンの中のファイル・ゴールの本文・Yuirelay などのつないだ道具は使えないので、材料は頼む内容に全部書く。向くのは、Web の調べもの・文章の下書き・渡した文のまとめ。署名は要らない';
 /** 先取りの期限（分）。受け取り役の 60 秒ごとの「生きている」知らせで延びる。過ぎたら知らせ箱に stale を出す。 */
 export const requestLeaseMinutes = 15;
 /** 「どれでも」の依頼を譲る相手として数える、最後に見に来てからの時間（分）。 */
@@ -178,6 +185,8 @@ export interface ClaudeRequest {
   check_output: string | null;
   /** 確かめを動かした回数（0〜2。落ちて直させたら 2）。 */
   check_attempts: number;
+  /** 箱の依頼か（requestBoxGuide）。1 なら署名を求めず、箱を受け付けているパソコンだけが取る。 */
+  box: 0 | 1;
 }
 export interface ClaudeRequestView extends ClaudeRequest { machine_name: string }
 /** 元の依頼に署名が無い返事か（署名の仕組みが入る前か、「依頼に署名を求める」が切のときに動いた依頼への返事）。 */
@@ -195,6 +204,8 @@ export interface ClaimedRequest {
   machine_name: string;
   /** 完成の確かめコマンド（段 4）。古い受け取り役は読まない（確かめずに今までどおり終わる）。 */
   check_command: string | null;
+  /** 箱の依頼のときだけ true（箱を受け付けている受け取り役にしか渡さない）。 */
+  box?: true;
 }
 /**
  * 会話の ID（Claude Code の会話・Codex のスレッド）は UUID の形だけ通す（2026-12-19・ゴール 6d2bebe2）。

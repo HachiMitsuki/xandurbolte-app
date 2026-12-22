@@ -891,20 +891,23 @@ fn claim_and_heartbeat_bodies_carry_load_and_only_request_ids() {
     for bad in [json!(0), json!(-1), json!(2.5), json!("3"), Value::Null] {
         assert_eq!(capacity(&rec(json!({ "max_parallel": bad }))), 3);
     }
-    assert_eq!(claim_body(0, 2), json!({"running": 0, "capacity": 2}));
-    assert_eq!(claim_body(150, 1), json!({"running": 99, "capacity": 1}));
+    assert_eq!(claim_body(0, 2, false), json!({"running": 0, "capacity": 2}));
+    assert_eq!(claim_body(150, 1, false), json!({"running": 99, "capacity": 1}));
+    // Said only by a PC that runs unsigned requests in the box.
+    assert_eq!(claim_body(0, 2, true), json!({"running": 0, "capacity": 2, "box": true}));
+    assert_eq!(heartbeat_body(&[], 0, 2, true), json!({"ids": [], "running": 0, "capacity": 2, "box": true}));
     let many: Vec<String> = (0..25).map(|i| format!("{i:08}-0000-0000-0000-000000000000")).collect();
     let mut ids: Vec<&str> = many.iter().map(String::as_str).collect();
     ids.insert(0, "inapp-token");
     ids.insert(1, "");
-    let body = heartbeat_body(&ids, 2, 3);
+    let body = heartbeat_body(&ids, 2, 3, false);
     assert_eq!(body["running"], json!(2));
     assert_eq!(body["capacity"], json!(3));
     let sent = body["ids"].as_array().unwrap();
     assert_eq!(sent.len(), 20);
     assert_eq!(sent[0], json!(many[0]));
     assert!(sent.iter().all(|id| uuid(id.as_str().unwrap())));
-    assert_eq!(heartbeat_body(&[SESSION], 1, 2), json!({"ids": [SESSION], "running": 1, "capacity": 2}));
+    assert_eq!(heartbeat_body(&[SESSION], 1, 2, false), json!({"ids": [SESSION], "running": 1, "capacity": 2}));
 }
 #[test]
 fn beat_ids_keep_every_watched_request_and_the_blocking_one() {
@@ -1079,6 +1082,8 @@ fn only_runs_found_by_their_folder_hold_claims_back() {
     assert!(!waits_for_session(&[]));
     // A hidden console's run is found by the process tree of its console: it does not hold claims back.
     assert!(!waits_for_session(&[burst_run("a", "remote", ""), burst_run("b", "inapp", SESSION)]));
+    // The box reports its conversation with its result.
+    assert!(!waits_for_session(&[burst_run("a", "box", "")]));
     assert!(waits_for_session(&[burst_run("a", "remote", SESSION), burst_run("b", "inapp", "")]));
     assert!(waits_for_session(&[burst_run("c", "desktop", "")]));
 }
@@ -1327,4 +1332,78 @@ fn the_desktop_app_is_not_opened_when_it_is_missing() {
         log.write(line);
         assert_eq!(log.revision, before + 1, "{line}");
     }
+}
+/// The box end to end except for the hidden console (it starts this program, which is the test runner here): a claim
+/// without a signature, the job with a stand-in for Claude Code, the result, and a reply to the same conversation.
+#[test]
+fn a_box_request_runs_with_its_limits_and_goes_on_with_a_reply() {
+    const BOXED: &str = "cccccccc-3333-4333-8333-cccccccccccc";
+    let tmp = Temp::new();
+    if claude::pwsh(&rec(json!({}))).is_none() {
+        eprintln!("skipped: PowerShell 7 (pwsh.exe) was not found on this PC");
+        return;
+    }
+    // Answers with its own folder and arguments.
+    fs::write(
+        tmp.join("fake-claude.ps1"),
+        format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8\n$said = \"$(Get-Location)`n$($args -join ' ')\"\nSet-Content -LiteralPath note.txt -Value x\n@{{result=$said;is_error=$false;session_id='{SESSION}'}} | ConvertTo-Json -Compress\n"),
+    )
+    .unwrap();
+    let config = json!({"claude_path": tmp.join("fake-claude.ps1"), "require_signature": true, "unsigned_box": true});
+    fs::write(tmp.join("config.json"), config.to_string()).unwrap();
+    let mut claim = json!({"id": BOXED, "box": true, "prompt": "test only", "model": "haiku", "effort": "low", "goal": {"title": "t"}});
+    for resumed in [false, true] {
+        if resumed {
+            claim["claude_session_id"] = json!(SESSION);
+        }
+        let request = signing::dispatch(&tmp.path, rec(claim.clone()), |r| r).unwrap();
+        let settings = claude::settings_file(&tmp.path).unwrap();
+        let folder = tmp.join("box").join(BOXED);
+        fs::create_dir_all(&folder).unwrap();
+        let path = tmp.join("box-job-test.dpapi");
+        let job = json!({"id": BOXED, "claude": tmp.join("fake-claude.ps1"), "args": safebox::args(&request, &settings)});
+        winapi::write_protected(&path, &job.to_string()).unwrap();
+        assert_eq!(safebox::job(&tmp.path, &path), Ok(0));
+        assert!(!path.exists(), "the job file goes before Claude starts");
+        let run = runs::base(&request, "box", now_ms(), vec![]);
+        let got = safebox::poll(&tmp.path, &run, "", now_ms()).unwrap().expect("finished");
+        assert_eq!(got["status"], "done", "{got}");
+        let said = got["result"].as_str().unwrap();
+        let mut lines = said.lines();
+        assert!(lines.next().unwrap().ends_with(&format!("\\box\\{BOXED}")), "{said}");
+        assert!(lines.next().unwrap().contains("--restricted --safe-mode --strict-mcp-config"), "{said}");
+        assert_eq!(said.contains(&format!("--resume {SESSION}")), resumed, "{said}");
+        assert!(said.contains("【箱に残したファイル】1 個"), "{said}");
+        safebox::remember(&tmp.path, BOXED, &got);
+        safebox::finished(&tmp.path, BOXED);
+    }
+    // A job file that is not for a request ID never names a folder or a file.
+    let path = tmp.join("box-job-test.dpapi");
+    winapi::write_protected(&path, &json!({"id": "..\\outside", "claude": "x", "args": []}).to_string()).unwrap();
+    assert!(safebox::job(&tmp.path, &path).is_err());
+}
+/// When the box cannot start (here: this test runner is not the receiver's program, and Claude Code is missing) the
+/// request fails with the reason; it is never run the usual way.
+#[test]
+fn a_box_that_cannot_start_fails_the_request() {
+    const BOXED: &str = "cccccccc-3333-4333-8333-cccccccccccc";
+    let tmp = Temp::new();
+    let server = FakeServer::start(json!({"id": BOXED, "box": true, "prompt": "test only", "goal": {"title": "t"}}), "204 No Content");
+    let mut receiver = receiver_watching_one_run(&tmp, server.port);
+    let mut config = read_record(&tmp.join("config.json")).unwrap();
+    put(&mut config, "require_signature", true);
+    put(&mut config, "unsigned_box", true);
+    fs::write(tmp.join("config.json"), Value::Object(config).to_string()).unwrap();
+    // A file where the box folder belongs.
+    fs::write(tmp.join("box"), "x").unwrap();
+    assert!(receiver.cycle());
+    let calls = server.calls();
+    let claim = calls.iter().find(|(p, _)| p == "/api/machine/claim").expect("claimed");
+    assert_eq!(claim.1, json!({"running": 1, "capacity": 2, "box": true}));
+    let finish = format!("/api/machine/requests/{BOXED}/finish");
+    let sent = calls.iter().find(|(p, _)| *p == finish).expect("finished");
+    assert_eq!((sent.1["status"].as_str(), sent.1["error"].as_str()), (Some("failed"), Some(safebox::UNAVAILABLE)));
+    assert_eq!(receiver.read_runs().unwrap().len(), 1, "only the run watched before");
+    let log = fs::read_to_string(tmp.join("receiver.log")).unwrap();
+    assert!(log.contains("Box run unavailable; not started.") && !log.contains("Request started."), "{log}");
 }

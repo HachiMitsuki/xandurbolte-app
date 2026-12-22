@@ -1,6 +1,6 @@
 import { useSigning, viaNote } from './useSigning';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { anyMachineLabel, anyMachineValue, isRequestEffort, isRequestModel, requestEffortHints, requestEfforts, requestModelHints, requestModelLabels, requestModels, type ClaudeRequestView, type Machine, type RequestEffort, type RequestModel } from '../shared/claude-requests';
+import { anyMachineLabel, anyMachineValue, isRequestEffort, isRequestModel, requestEffortHints, requestEfforts, requestBoxGuide, requestModelHints, requestModelLabels, requestModels, type ClaudeRequestView, type Machine, type RequestEffort, type RequestModel } from '../shared/claude-requests';
 import { RequestStatusBadge, RequestSummary } from './StatusBadge';
 import { requestLook } from './status-view';
 import { ApiError, claudeApi, machineApi } from './api';
@@ -66,6 +66,8 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
   const [model, setModel] = useState<RequestModel | ''>('');
   // effort（考える深さ）は決めなくてよい。空のときは指定なしで送る。
   const [effort, setEffort] = useState<RequestEffort | ''>('');
+  // 箱の中で動かすか（箱を受け付けているパソコンを選んだときだけ出す）。
+  const [box, setBox] = useState(false);
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -133,12 +135,14 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
     return saved;
   }
   const available = machines.filter((m) => !m.paused && !m.revoked_at);
+  // 箱の依頼は、受け付けているパソコンだけが取る（「どれでも」なら、そのうちのどれか）。一度付けた印は、受け付けるパソコンが無くなっても黙って外さず、送信を止める（ふつうの依頼に変わらないように）。
+  const boxOffered = available.some((m) => m.box === 1 && (m.id === machineId || machineId === anyMachineValue));
   return <section className="goal-section claude-requests" aria-labelledby="claude-requests-title" aria-busy={busy}>
     <div className="section-heading"><h2 id="claude-requests-title">Claude への依頼</h2>
       <div className="goal-actions">
         <button className="goal-button" disabled={busy} onClick={() => { setError(''); void refresh().catch((cause) => setError(message(cause))); }}>更新</button>
         <button className="goal-button primary" disabled={busy || loading} onClick={() => {
-          setMachineId(available.length === 1 ? available[0]!.id : ''); setModel(''); setEffort(''); setText(''); setError(''); setOpen(true);
+          setMachineId(available.length === 1 ? available[0]!.id : ''); setModel(''); setEffort(''); setBox(false); setText(''); setError(''); setOpen(true);
           void refreshMachines(true).catch((cause) => { if (mounted.current) setError(message(cause)); });
         }}>Claude に頼む</button>
       </div>
@@ -150,7 +154,7 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
     {teamId && <p className="field-hint">ここに出るのは自分の依頼だけです。依頼と結果のコメントは、グループのメンバー全員に見えます。</p>}
     <ul ref={list} className="request-list">{requests.map((request) => { const look = requestLook(request); return <li key={request.id} className={`request-card card-${look.tone}${focused === request.id ? ' request-focus' : ''}`}>
       <div className="request-meta"><RequestStatusBadge request={request} />
-        <span>{request.machine_name}</span><span>モデル: {request.model ? requestModelLabels[request.model] : '指定なし'}</span>{request.effort && <span>effort: {request.effort}</span>}<span>頼んだ人: {request.requested_by}{viaNote(request.requested_via)}</span>
+        <span>{request.machine_name}</span><span>モデル: {request.model ? requestModelLabels[request.model] : '指定なし'}</span>{request.effort && <span>effort: {request.effort}</span>}{request.box === 1 && <span title={requestBoxGuide}>箱の中</span>}<span>頼んだ人: {request.requested_by}{viaNote(request.requested_via)}</span>
         <time dateTime={request.updated_at} title="最後に変わった時刻">{new Date(request.updated_at).toLocaleString('ja-JP')}</time></div>
       <p className="request-text">{request.text || 'ゴールから次の1手を進める'}</p>
       {look.hint && <p className="request-hint">{look.hint}</p>}
@@ -173,7 +177,7 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
     {open && <GoalDialog title="Claude に頼む" busy={busy} onClose={() => setOpen(false)}>
       <form onSubmit={(event) => {
         event.preventDefault(); if (!isRequestModel(model)) return;
-        void answer(() => claudeApi.create(goalId, machineId, text, model, teamId, isRequestEffort(effort) ? effort : null)).then((saved) => { if (saved && mounted.current) setOpen(false); });
+        void answer(() => claudeApi.create(goalId, machineId, text, model, teamId, isRequestEffort(effort) ? effort : null, box)).then((saved) => { if (saved && mounted.current) setOpen(false); });
       }}>
         <label>動かすパソコン<select autoFocus required value={machineId} disabled={busy} onChange={(e) => setMachineId(e.target.value)}>
           <option value="">選んでください</option>{available.length > 1 && <option value={anyMachineValue}>{anyMachineLabel}</option>}
@@ -189,11 +193,14 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
           <option value="">決めない（Claude Code の今の設定のまま）</option>{requestEfforts.map((e) => <option key={e} value={e}>{e}（{requestEffortHints[e]}）</option>)}
         </select></label>
         <p id="request-effort-hint" className="field-hint">考える系（設計・調べもの）は高く、手を動かす系（実装・修正）は低めにすると、Claude の使用枠を食いにくくなります。アプリの中で動くときは、送信を押す前にアプリの effort もこれに合わせてください。</p>
-        <label>ひとこと<textarea rows={4} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} placeholder="空なら、ゴールの理想と現状から次の1手を進めます" /></label>
+        {(boxOffered || box) && <><label className="check-row"><input type="checkbox" checked={box} disabled={busy} aria-describedby="request-box-hint" onChange={(e) => setBox(e.target.checked)} />箱の中で動かす（署名なし・調べもの向け）</label>
+          <p id="request-box-hint" className="field-hint">{requestBoxGuide}。</p>
+          {box && !boxOffered && <p role="alert" className="error-message">選んだパソコンは、箱の依頼を受け付けていません。別のパソコンを選ぶか、「箱の中で動かす」を外してください（外すと、ふつうの依頼として動きます）。</p>}</>}
+        <label>ひとこと<textarea rows={4} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} placeholder={box ? '頼むことと材料を書いてください' : '空なら、ゴールの理想と現状から次の1手を進めます'} /></label>
         <p className="field-hint">{[...text].length} / 4000文字。パソコンが依頼を受け取ると動きはじめます。</p>
         {error && <p role="alert" className="error-message">{error}</p>}
         <div className="goal-actions dialog-actions"><button type="button" className="goal-button" disabled={busy} onClick={() => setOpen(false)}>やめる</button>
-          <button className="goal-button primary" disabled={busy || !(available.some((m) => m.id === machineId) || (machineId === anyMachineValue && available.length > 1)) || !isRequestModel(model) || [...text].length > 4000}>{busy ? '送っています…' : '送る'}</button></div>
+          <button className="goal-button primary" disabled={busy || !(available.some((m) => m.id === machineId) || (machineId === anyMachineValue && available.length > 1)) || !isRequestModel(model) || (box && (!boxOffered || !text.trim())) || [...text].length > 4000}>{busy ? '送っています…' : '送る'}</button></div>
       </form>
     </GoalDialog>}
   </section>;

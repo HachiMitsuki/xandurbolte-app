@@ -98,6 +98,7 @@ export function MachinePanel() {
       <div><div className="machine-name"><strong>{machine.name}</strong><MachineStatusBadge machine={machine} /></div>
         <p className="muted">最後に見に来た: <time dateTime={machine.last_seen_at ?? undefined} title={machine.last_seen_at ? new Date(machine.last_seen_at).toLocaleString('ja-JP') : undefined}>{machine.last_seen_at ? lastUsedLabel(machine.last_seen_at) : 'まだ来ていません'}</time>
           {machine.running_count > 0 && <>　いま {machine.running_count} 件動かしています（上限 {machine.capacity}）</>}
+          {machine.box === 1 && <>　署名なしの依頼は、箱の中でだけ動かします</>}
         </p></div>
       <div className="goal-actions"><button className="goal-button" disabled={busy} onClick={() => { void run(() => machineApi.pause(machine.id, !machine.paused)); }}>{machine.paused ? '再開' : '止める'}</button>
         <button className="goal-button danger" disabled={busy} onClick={() => { setError(''); setModal({ kind: 'revoke', machine }); }}>外す</button></div>

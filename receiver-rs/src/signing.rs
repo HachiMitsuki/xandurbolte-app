@@ -1,4 +1,7 @@
-use crate::util::{self, atomic, now_ms, read_record, s, uuid, Record};
+use crate::{
+    safebox,
+    util::{self, atomic, now_ms, read_record, s, uuid, Record},
+};
 use ring::{digest, signature};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -90,7 +93,7 @@ fn fingerprint(id: &str) -> String {
 mod tests;
 
 mod commands;
-pub use commands::{run, Command};
+pub use commands::{run, Command, Unsigned};
 
 const STORE_ERROR: &str = "署名の記録を読み書きできません。ファイルを確認してください。";
 const CONFIG_ERROR: &str = "config.json の署名設定を確認できません。";
@@ -296,6 +299,10 @@ pub fn inherit(source: &Record, dest: &mut Record) {
     }
 }
 
+/// The conversation kept for a request in a file of `save_session`.
+pub fn session_of(path: &Path, id: &str) -> Result<Option<String>> {
+    Ok(sessions(path)?.into_iter().find(|(key, _)| key == id).map(|(_, session)| session))
+}
 pub fn remember(dir: &Path, source: &Record, result: &Value) -> util::Result<()> {
     let id = s(source, "id");
     if !util::yes(source, BINDING) || !uuid(id) {
@@ -304,8 +311,11 @@ pub fn remember(dir: &Path, source: &Record, result: &Value) -> util::Result<()>
     let Some(session) = result["claude_session_id"].as_str().filter(|id| uuid(id)) else {
         return Ok(());
     };
-    let path = dir.join("signed-sessions.json");
-    let mut pairs = sessions(&path).map_err(|_| ())?;
+    save_session(&dir.join("signed-sessions.json"), id, session)
+}
+/// Keeps the newest 500 pairs of request and conversation. The signed requests and the box have a file each.
+pub fn save_session(path: &Path, id: &str, session: &str) -> util::Result<()> {
+    let mut pairs = sessions(path).map_err(|_| ())?;
     if pairs.last().is_some_and(|(k, v)| k == id && v == session) && pairs.len() <= 500 {
         return Ok(());
     }
@@ -316,7 +326,7 @@ pub fn remember(dir: &Path, source: &Record, result: &Value) -> util::Result<()>
         .skip(pairs.len().saturating_sub(500))
         .map(|(k, v)| format!(r#""{k}":"{v}""#))
         .collect();
-    atomic(&path, format!("{{{}}}", members.join(",\n")).as_bytes())
+    atomic(path, format!("{{{}}}", members.join(",\n")).as_bytes())
 }
 
 /// All runners share this entry point. Only a validated claim reaches the launch callback.
@@ -334,6 +344,14 @@ fn prepare(dir: &Path, request: &mut Record) -> Result<()> {
     let original = request.get("signed_request").filter(|v| !v.is_null());
     let reply = request.get("signed_reply").filter(|v| !v.is_null());
     if original.is_none() && reply.is_none() {
+        // Asked for the box: it runs there or not at all, whatever this PC does with other unsigned requests.
+        if util::yes(request, "box") {
+            if !safebox::enabled(&config) {
+                return Err(safebox::NOT_ACCEPTED);
+            }
+            *request = safebox::admit(dir, request)?;
+            return Ok(());
+        }
         if require {
             return Err(NO_SIGNATURE);
         }
@@ -357,11 +375,7 @@ fn prepare(dir: &Path, request: &mut Record) -> Result<()> {
         }
     }
     let (mark, signed_at, answer, session) = if let Some(r) = &reply {
-        let session = sessions(&dir.join("signed-sessions.json"))?
-            .into_iter()
-            .find(|(key, _)| key == id)
-            .map(|(_, session)| session)
-            .unwrap_or_default();
+        let session = session_of(&dir.join("signed-sessions.json"), id)?.unwrap_or_default();
         (
             format!("reply:{id}:{}", string(r, "reply_id")?),
             string(r, "signed_at")?,
