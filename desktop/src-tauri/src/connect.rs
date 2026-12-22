@@ -373,7 +373,7 @@ fn run_setup(app: &AppHandle) -> SetupOutcome {
     let Some(code) = state.code() else {
         return failure(
             "no-code",
-            "つなぐ鍵がありません。サンダーボルトに戻って、もう一度ボタンを押してください。",
+            "つなぐ鍵がありません。Yuirelay に戻って、もう一度ボタンを押してください。",
         );
     };
     let Some(saved) = app.state::<server::ServerState>().get() else {

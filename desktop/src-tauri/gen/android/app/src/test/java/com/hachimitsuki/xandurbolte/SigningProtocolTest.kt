@@ -253,7 +253,7 @@ class SigningProtocolTest {
     assertEquals("書いた人の記録が無い返事に署名する前に", SigningProtocol.title(unknown))
     assertTrue(SigningProtocol.warningText(unknown)!!.startsWith("この返事を誰がどこで書いたか記録がありません。"))
     val auto = requireNotNull(draft(mapOf("written_via" to "auto")))
-    assertTrue(SigningProtocol.warningText(auto)!!.startsWith("この依頼文はサンダーボルトが自動で作りました。"))
+    assertTrue(SigningProtocol.warningText(auto)!!.startsWith("この依頼文は Yuirelay が自動で作りました。"))
     assertTrue(SigningProtocol.deviceLabel(requireNotNull(draft(mapOf("target" to "any", "machine_name" to SigningProtocol.ANY_MACHINE_LABEL)))).contains("1 回ずつ動く"))
     assertEquals("仕事用", SigningProtocol.deviceLabel(app))
 

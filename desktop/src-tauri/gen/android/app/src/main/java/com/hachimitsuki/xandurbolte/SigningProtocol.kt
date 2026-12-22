@@ -21,7 +21,7 @@ open class SigningProblem(message: String) : Exception(message)
 
 /** 署名を送り始めたあとに通信が切れた（サーバーが受け取ったかどうか分からない）。 */
 class SigningUnsure : SigningProblem(
-  "通信が途中で切れたので、署名が届いたか分かりません。サンダーボルトのアプリで、この依頼がまだ「署名待ち」かを確かめてください。" +
+  "通信が途中で切れたので、署名が届いたか分かりません。Yuirelay のアプリで、この依頼がまだ「署名待ち」かを確かめてください。" +
     "署名待ちのままなら、もう一度「署名する」を押してください（同じ番号で署名し直すので、届いていてもパソコンで 2 回は動きません）。" +
     "署名待ちでなくなっていれば、署名が届いたか、依頼が取り消されています。",
 )
@@ -640,7 +640,7 @@ object SigningProtocol {
         "\"text\":${q(draft.text)},\"check_command\":${Json.quoteOrNull(draft.checkCommand)}," +
         "\"model\":${q(draft.model)},\"effort\":${Json.quoteOrNull(draft.effort)},\"signed_at\":${q(signedAt)}}"
     }
-    if (json.points() > 20_000) throw SigningProblem("署名する内容が長すぎます。サンダーボルトに戻って短くしてください。")
+    if (json.points() > 20_000) throw SigningProblem("署名する内容が長すぎます。Yuirelay に戻って短くしてください。")
     return json
   }
 
@@ -715,7 +715,7 @@ object SigningProtocol {
   fun viaLabel(via: String) = when (via) {
     "app" -> "アプリの画面（本人がログインして書いた）"
     "ai" -> "AI の鍵（MCP）から。上の名前は鍵に付けた名前です"
-    "auto" -> "サンダーボルトが決まった文で自動で作った（パソコンとつなぐテスト）"
+    "auto" -> "Yuirelay が決まった文で自動で作った（パソコンとつなぐテスト）"
     else -> "記録がありません"
   }
 
@@ -732,7 +732,7 @@ object SigningProtocol {
     val subject = if (draft.isReply) "この返事" else "この依頼文"
     return when (draft.writtenVia) {
       "ai" -> "${subject}は AI が書きました。あなたが書いた文ではありません。最後まで読み、自分の意図と合っているときだけ署名してください。"
-      "auto" -> "${subject}はサンダーボルトが自動で作りました。あなたが書いた文ではありません。中身を確かめてから署名してください。"
+      "auto" -> "${subject}は Yuirelay が自動で作りました。あなたが書いた文ではありません。中身を確かめてから署名してください。"
       else -> "${subject}を誰がどこで書いたか記録がありません。あなたが書いた文として扱わず、最後まで読んでから署名してください。"
     }
   }
@@ -756,7 +756,7 @@ object SigningProtocol {
   fun replyWaitText(untilMs: Long, zone: TimeZone = TimeZone.getDefault()): String {
     val until = SimpleDateFormat("M月d日 H:mm", Locale.JAPAN).apply { timeZone = zone }.format(Date(untilMs))
     return "前にこの依頼へ署名した返事が届いたか分からないまま 12 時間を過ぎたので、$until まで、このスマホではこの依頼の返事に署名できません" +
-      "（前の署名が受け取り役でまだ使えるうちに署名し直すと、パソコンで 2 回動くことがあるため）。サンダーボルトのアプリで依頼の状態を確かめてください。"
+      "（前の署名が受け取り役でまだ使えるうちに署名し直すと、パソコンで 2 回動くことがあるため）。Yuirelay のアプリで依頼の状態を確かめてください。"
   }
 
   /** 本人確認の窓の副題（ゴール名。窓は色の枠を付けられないので、見えない字は字の印のまま出す）。 */

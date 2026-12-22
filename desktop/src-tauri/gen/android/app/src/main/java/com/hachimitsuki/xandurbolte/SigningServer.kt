@@ -23,9 +23,9 @@ class SigningServer(private val cookie: String, private val timeoutMs: Int = 20_
   private val origin = APP_ORIGIN
 
   companion object {
-    const val LOGIN = "ログインが切れています。サンダーボルトのアプリでログインし直してから、もう一度お試しください。"
+    const val LOGIN = "ログインが切れています。Yuirelay のアプリでログインし直してから、もう一度お試しください。"
     const val NETWORK = "サーバーにつなげませんでした。ネットワークを確かめて、もう一度お試しください。"
-    const val OFFER_CUT = "通信が途中で切れたので、見本が届いたか分かりません。サンダーボルトのアプリの設定「依頼の署名」で、届いた見本の一覧を確かめてください。"
+    const val OFFER_CUT = "通信が途中で切れたので、見本が届いたか分かりません。Yuirelay のアプリの設定「依頼の署名」で、届いた見本の一覧を確かめてください。"
 
     /** アプリのログインのクッキー（無ければ null）。WebView のクッキーは画面の糸（UI スレッド）で読む。 */
     fun cookie(): String? {

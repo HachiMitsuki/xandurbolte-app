@@ -12,6 +12,10 @@
   --surface: #FFFFFF;
   --steel: #376779;
   --on-steel: #FFFFFF;
+  --logo-mark: #172A37;
+  --logo-main: #172A37;
+  --logo-accent: #376779;
+  --logo-on-dark-main: #E8ECE3;
   --avatar-ink: #F5F7EE;
   --lime-soft: #E6F5A6;
   --lime-hover: #E6F5A6;
@@ -55,12 +59,19 @@ h1, h2, p { margin-top: 0; }
 h2 { font-size: var(--text-section); font-weight: 700; }
 h3 { font-size: var(--text-body); font-weight: 700; }
 h1 { font-size: var(--text-title); font-weight: 700; line-height: 1.4; letter-spacing: -.025em; }
-.logo { display: flex; align-items: center; gap: 9px; font-size: var(--text-section); font-weight: 750; letter-spacing: -.04em; }
-.logo-mark { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 8px; background: var(--lime); color: var(--on-lime); font-weight: 850; }
+/* ロゴ（Logo.tsx）。横並びの形は横幅 120px より小さくしない（それより小さいと「u」がつぶれる）。
+ * 色は白い背景用（濃紺・濃紺・青）が既定。黒い画面では :root[data-theme="dark"] で黒い背景用（ライム・白・ライム）に替え、
+ * 白い画面でもいつも濃い色の左の欄（.sidebar）では、同じ黒い背景用の色を変数で渡す。 */
+.logo { display: flex; align-items: center; }
+.logo-svg { display: block; flex: none; height: 32px; width: auto; aspect-ratio: 476.55 / 116.37; }
+.logo-ink-mark { fill: var(--logo-mark); }
+.logo-ink-main { fill: var(--logo-main); }
+.logo-ink-accent { fill: var(--logo-accent); }
 .eyebrow { color: var(--steel); font-size: var(--text-note); letter-spacing: .06em; }
 .auth-page { min-height: 100svh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 40px 20px 24px; }
 .auth-card { width: 100%; max-width: 400px; padding: 24px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
 .auth-card .logo { justify-content: center; margin-bottom: 16px; }
+.auth-card .logo-svg, .loading .logo-svg { height: 40px; }
 .auth-card .eyebrow { text-align: center; margin-bottom: 24px; }
 .auth-card h1 { font-size: var(--text-title); margin-bottom: 8px; }
 .auth-description { font-size: var(--text-note); color: var(--muted); margin-bottom: 24px; }
@@ -96,7 +107,9 @@ input::placeholder { color: var(--muted); }
 .loading p { font-size: var(--text-body); color: var(--muted); }
 .workspace { display: grid; grid-template-columns: 224px minmax(0, 1fr); min-height: 100svh; }
 .sidebar { display: flex; flex-direction: column; gap: 4px; background: var(--sidebar-bg); color: var(--sidebar-ink); box-shadow: inset -1px 0 var(--sidebar-edge); padding: 26px 14px 16px; min-width: 0; }
-.sidebar .logo { font-size: 18px; margin: 0 4px 34px; }
+.sidebar { --logo-mark: var(--lime); --logo-main: var(--logo-on-dark-main); --logo-accent: var(--lime); }
+.sidebar .logo { margin: 0 4px 34px; }
+.sidebar .logo-svg { height: 34px; }
 .sidebar-caption { font-size: 10px; letter-spacing: .12em; color: rgb(245 247 238 / 55%); margin: 0 12px 9px; }
 .sidebar nav { display: grid; gap: 5px; }
 .nav-button { display: flex; align-items: center; gap: 12px; border: 0; background: transparent; color: rgb(245 247 238 / 80%); text-align: left; border-radius: 8px; padding: 12px; font-size: 13px; min-width: 0; }
@@ -149,8 +162,8 @@ input::placeholder { color: var(--muted); }
     grid-template-rows: auto 1fr;
   }
   .sidebar { box-shadow: inset 0 -1px var(--sidebar-edge); flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; }
-  .sidebar .logo { margin: 0; min-width: 0; gap: 8px; font-size: 16px; }
-  .sidebar .logo-mark { width: 28px; height: 28px; }
+  .sidebar .logo { margin: 0; min-width: 0; }
+  .sidebar .logo-svg { height: 30px; }
   .sidebar-caption, .account-label, .account-email { display: none; }
   .account { flex: none; display: block; border: 0; margin: 0; padding: 0; }
   .logout-button { display: block; margin: 0; min-height: 32px; padding: 8px 8px; white-space: nowrap; }
@@ -308,7 +321,7 @@ select { min-width: 0; font-size: 16px; border: 1px solid var(--line); border-ra
 @media (min-width: 769px) and (max-width: 1100px) {
   .workspace { grid-template-columns: 176px minmax(0, 1fr); }
   .sidebar { padding-inline: 10px; }
-  .sidebar .logo { font-size: 14px; gap: 5px; }
+  .sidebar .logo-svg { height: 32px; }
   .goals-screen { grid-template-columns: 224px minmax(0, 1fr); }
   .goal-detail { padding-inline: 20px; }
 }
@@ -630,6 +643,9 @@ a.goal-button { text-decoration: none; }
  * 待機の琥珀・進行の鋼青・完了の緑・失敗の赤を明るくし、塗った札には濃い字を載せる。 */
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --logo-mark: #B7E64A;
+  --logo-main: #E8ECE3;
+  --logo-accent: #B7E64A;
   --ink: #E8ECE3;
   --base: #0F1C25;
   --surface: #172A37;

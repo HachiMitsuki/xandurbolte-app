@@ -205,7 +205,7 @@ describe.each(['memory', 'D1 SQL'] as const)('Grok MCP (%s)', (kind) => {
       env.XAI_API_KEY = apiKey;
       const question = 'non-owner-private-question-for-test';
       const reserve = vi.spyOn(stores.grokQuestions, 'reserve');
-      expect(await failure('ask_grok', { question })).toBe('Grok Bot はこのサンダーボルトの持ち主だけが使えます。');
+      expect(await failure('ask_grok', { question })).toBe('Grok Bot はこの Yuirelay の持ち主だけが使えます。');
       expect(reserve).not.toHaveBeenCalled();
       expect(fetchGrok).not.toHaveBeenCalled();
       for (const userId of ['owner', 'other']) expect(await stores.grokQuestions.listRecent(userId, 10)).toEqual([]);

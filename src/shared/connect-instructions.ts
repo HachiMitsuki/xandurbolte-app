@@ -33,11 +33,11 @@ export function buildConnectInstructions(input: ConnectInstructionInput): string
   const { code, expires } = input;
   const win = input.receiver.files['windows-x64'], mac = input.receiver.files['macos-universal'];
   const lines: (string | null)[] = [
-    '# サンダーボルト：このパソコンをつなぐ（Claude Code への手順書・v5）',
+    '# Yuirelay：このパソコンをつなぐ（Claude Code への手順書・v5）',
     '',
-    'あなた（このパソコンの Claude Code）へ。持ち主に頼まれて、サンダーボルトの「受け取り役」をこのパソコンに入れます。受け取り役は、持ち主がサンダーボルト（ゴール管理のサイト）で「Claude に頼む」を押すと、このパソコンの Claude Code を動かして結果を返す常駐プログラムです。入れると、持ち主がログオンしている間、1 分おきにサーバーへ依頼を見に行きます。依頼の作業は確認なしで動きます。',
+    'あなた（このパソコンの Claude Code）へ。持ち主に頼まれて、Yuirelay の「受け取り役」をこのパソコンに入れます。受け取り役は、持ち主が Yuirelay（ゴール管理のサイト）で「Claude に頼む」を押すと、このパソコンの Claude Code を動かして結果を返す常駐プログラムです。入れると、持ち主がログオンしている間、1 分おきにサーバーへ依頼を見に行きます。依頼の作業は確認なしで動きます。',
     '',
-    `あなたが Claude Code でない（Codex など）なら、下の手順に進まずにここで止まり、持ち主にこう伝える:「この指示文は Claude Code 用です。Codex を使うときは、Windows のパソコン版でサンダーボルトの「PCとつなぐ」ゴールを開き、「${desktopButtonLabel}」を押してください。${codexMacNote}」`,
+    `あなたが Claude Code でない（Codex など）なら、下の手順に進まずにここで止まり、持ち主にこう伝える:「この指示文は Claude Code 用です。Codex を使うときは、Windows のパソコン版で Yuirelay の「PCとつなぐ」ゴールを開き、「${desktopButtonLabel}」を押してください。${codexMacNote}」`,
     '',
     '## 値（書き換えない・推測で補わない）',
     `- サーバー: ${origin}`,
@@ -51,7 +51,7 @@ export function buildConnectInstructions(input: ConnectInstructionInput): string
     '- コマンドは実行する前に持ち主に見せ、許可を得る（道具の許可の画面でよい）。',
     '',
     '## 手順',
-    `0. 持ち主に 1 つだけ聞く:「サーバーの住所 ${origin} は、あなたがいつも開いているサンダーボルトの住所と同じですか？」違う・分からないなら止まる。`,
+    `0. 持ち主に 1 つだけ聞く:「サーバーの住所 ${origin} は、あなたがいつも開いている Yuirelay の住所と同じですか？」違う・分からないなら止まる。`,
     '1. このパソコンの種類を確かめる。Windows（64bit）か Mac（`uname -s` が Darwin）なら次へ。それ以外なら止まり、「受け取り役は Windows と Mac だけです」と伝える。',
     '2. `claude --version` が動くか確かめる。動かなければ止まり、「指示文で受け取り役を入れるには、ターミナル版 Claude Code（`claude` コマンド）が要ります。Claude Code を入れてログインしてから（https://code.claude.com/docs/en/setup ）、サイトで指示文をもう一度コピーして貼ってください」と伝える。自分で入れない。',
     '   受け取り役が使うのはターミナル版 Claude Code（`claude` コマンド）のログインで、Claude のアプリのログインとは別。手順 5 で RESULT=NG claude-not-logged-in が出たら、持ち主にターミナル（Mac は「ターミナル」アプリ、Windows は PowerShell）で `claude auth login` をしてもらい（あなたが代わりに動かさない）、済んだら手順 5 からやり直す（この NG では鍵はまだ使われていない）。',
@@ -76,7 +76,7 @@ export function buildConnectInstructions(input: ConnectInstructionInput): string
     ] : [`   - Windows: ${missing('Windows')}`]),
     ...(mac ? [`   - Mac: chmod +x "$TMPDIR/${mac.file}" のあと "$TMPDIR/${mac.file}" --setup --runner claude --server ${origin} --code ${code}`] : [`   - Mac: ${missing('Mac')}`]),
     '6. 最後の行で判断する',
-    '   - RESULT=OK: 「つながりました。サンダーボルトの画面に戻ってください。1〜2 分でテストの依頼が返り、緑になります」と伝えて終える。',
+    '   - RESULT=OK: 「つながりました。Yuirelay の画面に戻ってください。1〜2 分でテストの依頼が返り、緑になります」と伝えて終える。',
     '   - RESULT=NG <理由コード>: その前の日本語の 1 行（次にすることも書いてある）をそのまま見せて止まる。日本語が化けて読めないときは、理由コードをそのまま伝える。つなぐ鍵は 1 回しか使えないので、同じコマンドをくり返さない（claude-not-logged-in だけは別。手順 2 の下の行のとおり）。',
     '',
     '## してはいけないこと',

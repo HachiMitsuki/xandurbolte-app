@@ -265,7 +265,7 @@ async function askGrok(stores: Stores, userId: string, keyName: string, now: str
   const via = botConfigured && userId === botOwnerUserId ? 'bot' : 'api';
   if (config && via === 'api' && config.apiAllowed === false) throw new ToolFailure('Grok の API は、持ち主が許可した人だけが使えます。');
   if (!config || (via === 'api' && !apiKey)) {
-    if (botConfigured && userId !== botOwnerUserId) throw new ToolFailure('Grok Bot はこのサンダーボルトの持ち主だけが使えます。');
+    if (botConfigured && userId !== botOwnerUserId) throw new ToolFailure('Grok Bot はこの Yuirelay の持ち主だけが使えます。');
     throw new ToolFailure('Grok につなぐ設定がまだありません（Grok Bot のルーティンなら GROKBOT_WEBHOOK_URL・GROKBOT_WEBHOOK_KEY・GROKBOT_OWNER_USER_ID、xAI の API なら XAI_API_KEY を Cloudflare の秘密に入れてください）。');
   }
   const started = Date.now();
@@ -439,7 +439,7 @@ export async function callTool(stores: Stores, user: PublicUser, keyName: string
     return { minutes: { ...short, body_length: [...body].length } };
   }
   if (name === 'register_machine') {
-    if (context.viaOAuth) throw new ToolFailure('ChatGPT などの接続（OAuth）からはパソコンを足せません。サンダーボルトの画面の「パソコンを足す」から足してください。');
+    if (context.viaOAuth) throw new ToolFailure('ChatGPT などの接続（OAuth）からはパソコンを足せません。Yuirelay の画面の「パソコンを足す」から足してください。');
     try { return await registerMachine(stores, userId, args.name as string, now, context.keyId ?? null); }
     catch (cause) { if (cause instanceof RequestFailure) throw new ToolFailure(cause.message); throw cause; }
   }

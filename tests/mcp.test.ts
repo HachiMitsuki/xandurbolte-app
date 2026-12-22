@@ -220,7 +220,9 @@ describe.each(['memory', 'D1 SQL'] as const)('AI の口 (%s)', (kind) => {
       expect(response.headers.get('Cache-Control')).toBe('no-store');
       expect(await response.json()).toEqual({ jsonrpc: '2.0', id: 1, result: {
         protocolVersion: protocolVersion === 'unknown' ? '2025-06-18' : protocolVersion,
-        capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'xandurbolte', version: '1.0.0' },
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: 'xandurbolte', title: 'Yuirelay', version: '1.0.0' },
+        instructions: 'Yuirelay（ユイリレー。前の名前は Xandurbolte・サンダーボルト）のゴール・今日のToDo・コメント・Claude への依頼を読み書きする道具です。「Yuirelay」「サンダーボルト」と言われたら、この道具を使ってください。',
       } });
     }
     expect((await (await rpc('initialize', {})).json()).result.protocolVersion).toBe('2025-06-18');

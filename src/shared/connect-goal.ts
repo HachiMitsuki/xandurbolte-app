@@ -21,7 +21,7 @@ Codex を使う人は、指示文ではなく、Windows のパソコン版でこ
 - 消してかまいません。消したあとは、AI の口の画面のボタンから作り直せます。`;
 
 export const connectTestText = 'つながりの確かめです。『テストOK』とだけ返してください。ファイルやゴールは変えないでください。';
-export const connectTestRequestedBy = 'サンダーボルト（つながりの確かめ）';
+export const connectTestRequestedBy = 'Yuirelay（つながりの確かめ）';
 
 export interface ConnectStatus {
   goal_id: string | null;

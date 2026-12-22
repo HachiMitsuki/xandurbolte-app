@@ -103,7 +103,7 @@ object SigningKey {
   @RequiresApi(MIN_SDK)
   fun signer(): Signature {
     val key = store().getKey(ALIAS, null) as? PrivateKey
-      ?: throw SigningProblem("この端末の鍵がありません。サンダーボルトの設定「依頼の署名」から、この端末を登録してください。")
+      ?: throw SigningProblem("この端末の鍵がありません。Yuirelay の設定「依頼の署名」から、この端末を登録してください。")
     // 使うたびにも StrongBox の中の鍵かを見直す（作るときの確かめだけに頼らない）。
     if (!insideStrongBox()) throw SigningProblem("この端末の鍵が StrongBox の中にないので、使いません。設定「依頼の署名」で鍵を作り直してください。")
     return try {

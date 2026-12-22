@@ -1,6 +1,6 @@
-# サンダーボルトを新しくする
+# Yuirelay を新しくする
 
-この手引きは、サンダーボルトを自分の GitHub と Cloudflare に用意した人（ふつうは使う人本人）向けです。GitHub に作った写し（fork）を、公開用の元のリポジトリ [HachiMitsuki/xandurbolte-app](https://github.com/HachiMitsuki/xandurbolte-app) の配る版に合わせて新しくします。招待されて使っている人は、更新の帯が出たらサンダーボルトを用意した人に知らせてください。
+この手引きは、Yuirelay を自分の GitHub と Cloudflare に用意した人（ふつうは使う人本人）向けです。GitHub に作った写し（fork）を、公開用の元のリポジトリ [HachiMitsuki/xandurbolte-app](https://github.com/HachiMitsuki/xandurbolte-app) の配る版に合わせて新しくします。招待されて使っている人は、更新の帯が出たら Yuirelay を用意した人に知らせてください。
 
 ## 初めの準備
 

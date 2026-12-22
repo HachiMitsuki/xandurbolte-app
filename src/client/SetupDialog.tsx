@@ -64,7 +64,7 @@ export function SetupDialog({ onConnected, onLater, onClose, connectGoalId = nul
       <p><strong>この画面を閉じると、鍵入りの 1 行は二度と表示されません。</strong>鍵を持つ AI は、あなたのゴールを読み書きできます。他の人に渡さないでください。</p>
       <p role="status">{copied}</p>
       <h3>③ つながったかの確かめ方</h3>
-      <p>ターミナルで <code>claude mcp list</code> を打ち、xandurbolte が出れば完了です。Claude Code の会話では <code>/mcp</code> でも見られます。そのあと「Xandurbolte の今日のToDoを見せて」と話しかけてみてください。</p>
+      <p>ターミナルで <code>claude mcp list</code> を打ち、xandurbolte（Yuirelay の AI の口の名前）が出れば完了です。Claude Code の会話では <code>/mcp</code> でも見られます。そのあと「Yuirelay の今日のToDoを見せて」と話しかけてみてください。</p>
       <h3>④ パソコンを足す（任意）</h3>
       <p className="muted">ゴールの画面から「Claude に頼む」を使うときだけ要ります。AI の口の画面の「パソコン」から足せます。</p>
       <div className="goal-actions dialog-actions">

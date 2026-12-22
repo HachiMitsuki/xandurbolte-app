@@ -265,7 +265,7 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
     const page = await getAuthorize(chatgptId);
     expect(page.status).toBe(200);
     const html = await page.text();
-    expect(html).toContain('<h1>ChatGPT がサンダーボルトにつなごうとしています</h1>');
+    expect(html).toContain('<h1>ChatGPT が Yuirelay につなごうとしています</h1>');
     expect(html).toContain('許可したあと client.example に戻ります');
     expect(html).not.toContain('Evil');
     expect(html).not.toContain('class="warn"');
@@ -274,9 +274,9 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
   it('F8 ChatGPT を名乗る登録には未確認の見出し、警告、送り先と鍵の名前を出す', async () => {
     const client = await registered();
     const html = await (await getAuthorize(client.client_id)).text();
-    expect(html).toContain('<h1>確かめられていないアプリがサンダーボルトにつなごうとしています</h1><div class="warn">');
-    expect(html).not.toContain('ChatGPT がサンダーボルトにつなごうとしています');
-    expect(html.replace(/<\/?strong>/g, '')).toContain('この画面ではなく「ChatGPT がサンダーボルトにつなごうとしています」と出ます。');
+    expect(html).toContain('<h1>確かめられていないアプリが Yuirelay につなごうとしています</h1><div class="warn">');
+    expect(html).not.toContain('ChatGPT が Yuirelay につなごうとしています');
+    expect(html.replace(/<\/?strong>/g, '')).toContain('この画面ではなく「ChatGPT が Yuirelay につなごうとしています」と出ます。');
     expect(html).toContain('このアプリは自分で「ChatGPT」と名乗っています');
     expect(html).toContain('<p class="dest">client.example</p>');
     expect(html).toContain(`<code>${redirect}</code>`);
@@ -301,7 +301,7 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
     env = {};
     const page = await getAuthorize(client.client_id);
     expect(page.status).toBe(200);
-    expect(await page.text()).toContain('<h1>確かめられていないアプリがサンダーボルトにつなごうとしています</h1>');
+    expect(await page.text()).toContain('<h1>確かめられていないアプリが Yuirelay につなごうとしています</h1>');
     await tokens(client.client_id);
   });
 
@@ -311,7 +311,7 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
       expect(response.status).toBe(200);
       expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
       expect(await response.json()).toEqual({ resource: `${origin}/mcp`, authorization_servers: [origin], bearer_methods_supported: ['header'],
-        resource_name: 'サンダーボルト', scopes_supported: ['xandurbolte'] });
+        resource_name: 'Yuirelay', scopes_supported: ['xandurbolte'] });
     }
     const response = await app.request(`${origin}/.well-known/oauth-authorization-server`, {}, env);
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
@@ -358,7 +358,7 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
     const called = await (await rpc(issued.access_token, 'tools/call', { name: 'register_machine', arguments: { name: 'PC' } })).json();
     expect(called.result.isError).toBe(true);
     expect(JSON.parse(called.result.content[0].text)).toEqual({
-      error: 'ChatGPT などの接続（OAuth）からはパソコンを足せません。サンダーボルトの画面の「パソコンを足す」から足してください。',
+      error: 'ChatGPT などの接続（OAuth）からはパソコンを足せません。Yuirelay の画面の「パソコンを足す」から足してください。',
     });
     expect(await stores.machines.listActive('owner')).toEqual([]);
   });
@@ -646,7 +646,7 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
       token_endpoint_auth_methods_supported: ['none'] }), { status: 200 }) : new Response('', { status: 404 });
     const page = await getAuthorize(cimdId);
     expect(page.status).toBe(200);
-    expect(await page.text()).toContain('ChatGPT がサンダーボルトにつなごうとしています');
+    expect(await page.text()).toContain('ChatGPT が Yuirelay につなごうとしています');
     const issued = await tokens(cimdId);
     expect((await rpc(issued.access_token, 'ping')).status).toBe(200);
     cimd = () => new Response(JSON.stringify({ client_id: 'https://client.example/other.json', redirect_uris: [redirect] }), { status: 200 });
@@ -661,7 +661,7 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
     const page = await getAuthorize(chatgptId, { redirect_uri: chatgptRedirect });
     expect(page.status).toBe(200);
     const html = await page.text();
-    expect(html).toContain('ChatGPT がサンダーボルトにつなごうとしています');
+    expect(html).toContain('ChatGPT が Yuirelay につなごうとしています');
     expect(html).toContain('chatgpt.com に戻ります');
     // 写しにない戻り先は通さない。知らない client_id は写しが無いので 400。
     expect((await getAuthorize(chatgptId, { redirect_uri: redirect })).status).toBe(400);
