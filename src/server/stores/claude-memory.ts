@@ -152,6 +152,7 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
       async touch(id, now, load = null) {
         const m = machines.get(id); if (!m || m.revoked_at !== null) return;
         m.last_seen_at = now;
+        m.box = load?.box ? 1 : 0;
         if (load) Object.assign(m, { running_count: load.running, capacity: load.capacity });
       },
       async pause(userId, id, paused) {
@@ -197,7 +198,7 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
       async findVisible(userId, id) { return copy(visible(userId, id) ?? undefined); },
       async create(request, comment) {
         if (!memoryGoalAccessible(state, request.user_id, request.goal_id, true) || !available(request.user_id, request.machine_id)) return false;
-        const r: ClaudeRequest = { ...request, status: required(request.user_id) ? 'signing' : 'queued' };
+        const r: ClaudeRequest = { ...request, status: request.box !== 1 && required(request.user_id) ? 'signing' : 'queued' };
         requests.set(request.id, r);
         try { await saveComment(comment); }
         catch (cause) { requests.delete(request.id); throw cause; }
@@ -210,7 +211,7 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         const before = { ...r };
         // 署名の無い古い依頼への返事も署名待ちにする（D1 と同じ・docs §2）。返事を書いた人と口は依頼した人と別に残す。
         Object.assign(r, { pending_text: text, pending_by: by.name, pending_via: by.via, signed_reply: null,
-          status: required(userId) ? 'signing' : 'queued',
+          status: r.box !== 1 && required(userId) ? 'signing' : 'queued',
           lease_until: null, stale_notified_at: null, updated_at: comment.created_at, started_at: null, finished_at: null });
         try { await saveComment(comment); } catch (cause) { Object.assign(r, before); throw cause; }
         await pushes.markSeen(userId, { requestId: id }, comment.created_at);
@@ -238,11 +239,11 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
       async claim(machine, now, load = null) {
         if (!available(machine.user_id, machine.id)) return null;
         const freeSince = addMinutes(now, -freeMachineWindowMinutes);
-        const otherFree = [...machines.values()].some((o) => o.user_id === machine.user_id && o.id !== machine.id && o.paused === 0
+        const otherFree = (box: 0 | 1) => [...machines.values()].some((o) => (box === 0 || o.box === 1) && o.user_id === machine.user_id && o.id !== machine.id && o.paused === 0
           && o.revoked_at === null && o.running_count === 0 && o.last_seen_at !== null && o.last_seen_at > freeSince);
-        const takesAny = (load?.running ?? 0) === 0 || !otherFree;
-        const r = [...requests.values()].filter((r) => r.user_id === machine.user_id && r.status === 'queued'
-          && ((r.target === 'machine' && r.machine_id === machine.id) || (r.target === 'any' && takesAny))
+        const takesAny = (box: 0 | 1) => (load?.running ?? 0) === 0 || !otherFree(box);
+        const r = [...requests.values()].filter((r) => r.user_id === machine.user_id && r.status === 'queued' && (r.box === 0 || load?.box === true)
+          && ((r.target === 'machine' && r.machine_id === machine.id) || (r.target === 'any' && takesAny(r.box)))
           && memoryGoalAccessible(state, machine.user_id, r.goal_id, true))
           .sort((a, b) => Number(b.target === 'machine') - Number(a.target === 'machine') || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))[0];
         if (!r) return null;

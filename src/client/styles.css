@@ -224,6 +224,8 @@ select { min-width: 0; font-size: 16px; border: 1px solid var(--line); border-ra
 .goal-button:hover:not(:disabled, .disabled) { border-color: var(--steel); background: var(--base); }
 .primary-button, .update-banner-actions .update-banner-primary, .goal-button.primary { background: var(--lime); color: var(--on-lime); font-weight: 700; border: 1px solid var(--lime); }
 .primary-button:hover:not(:disabled), .update-banner-primary:hover:not(:disabled), .goal-button.primary:hover:not(:disabled) { background: var(--lime-hover); border-color: var(--lime); }
+.goal-button.passkey-login { width: 100%; min-height: 46px; margin-top: 12px; }
+.passkey-form input { display: block; width: 100%; max-width: 360px; margin-bottom: 8px; }
 .goal-button.danger { background: var(--surface); color: var(--fail-ink); border-color: var(--fail-line); }
 .goal-button.danger:hover:not(:disabled) { background: var(--fail-soft); border-color: var(--fail-line); }
 .dialog-actions .goal-button.danger:not(:disabled) { background: var(--fail-ink); border-color: var(--fail-ink); color: var(--on-fail); }

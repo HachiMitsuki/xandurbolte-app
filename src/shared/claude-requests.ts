@@ -12,6 +12,8 @@ export interface Machine {
   running_count: number;
   /** 受け取り役が最後に送った「同時に動かす上限」（古い受け取り役は送らないので 1）。 */
   capacity: number;
+  /** 受け取り役が最後に「箱の依頼を受け付けている」と送ったか（受け付けるかを決めるのはパソコンの設定）。 */
+  box: 0 | 1;
 }
 
 export interface CreatedMachine { machine: Machine; secret: string }
@@ -60,6 +62,11 @@ export const appAuthor: RequestAuthor = { name: '本人', via: 'app' };
 /** 「どのパソコンでもよい」を選ぶときの値（画面の選択肢・HTTP の machine_id）。 */
 export const anyMachineValue = 'any';
 export const anyMachineLabel = 'どれでも（空いたパソコン）';
+/**
+ * 箱（docs/request-signing.md §9）。署名の無い依頼を、コマンド・外のファイル・つないだ道具を使えない形で動かす。
+ * サーバーやログインを乗っ取られて偽の依頼が来ても、パソコンの中身に手が届かないようにするため、守りは受け取り役の側にある。
+ */
+export const requestBoxGuide = '箱の中の Claude が使えるのは、その依頼だけの空のフォルダと Web 検索だけ。コマンド・パソコンの中のファイル・ゴールの本文・Yuirelay などのつないだ道具は使えないので、材料は頼む内容に全部書く。向くのは、Web の調べもの・文章の下書き・渡した文のまとめ。署名は要らない';
 /** 先取りの期限（分）。受け取り役の 60 秒ごとの「生きている」知らせで延びる。過ぎたら知らせ箱に stale を出す。 */
 export const requestLeaseMinutes = 15;
 /** 「どれでも」の依頼を譲る相手として数える、最後に見に来てからの時間（分）。 */
@@ -79,29 +86,46 @@ export const unlimitedCapacity = 3;
  * 完成の確かめコマンド（段 4）。依頼に 1 行で書くと、Claude の会話が終わったあとに受け取り役がそのパソコンの作業フォルダで
  * PowerShell 7 から 10 分まで動かし、終わりの番号が 0 なら合格。落ちたら同じ会話に 1 回だけ直させ、また落ちたら失敗にして
  * 知らせ箱に check_failed を入れる。Claude の安全の決まり（フック）を通らずに動くので、確かめに使う道具だけを許す。
- * 受け取り役（receiver-rs/src/check.rs）も同じ決まりで確かめてから動かす。
+ * 受け取り役（receiver-rs/src/check/rules.rs の allowed）も同じ決まりで確かめてから、語に分けて文字のまま渡す（PowerShell の
+ * 書き方は効かない）。署名の無い依頼では、受け取り役がさらに狭い形（同じファイルの simple）だけを動かす。そこを広げられるのは
+ * パソコンの持ち主だけ（--check-mode free）なので、サーバーは狭い形かどうかを見ない。見本は tests/fixtures/check-commands.json。
  */
 export const checkCommandMax = 500;
 export const checkOutputMax = 4000;
-export const checkCommandGuide = '1 行・500 字まで。先頭は npm（test・run）・node（.js などのファイルか --test）・cargo（test・check・build・clippy・fmt）・pytest・python（.py のファイルか -m pytest・-m unittest）・Test-Path・git（diff・status・log・show）のどれか。; | & ` $ ( ) < > と改行・見えない文字は使えない。入れる・消す・送る物は書かない。例: npm test、cargo test --offline、Test-Path projects\\成果物.xlsx、git diff --exit-code';
+export const checkCommandGuide = '1 行・500 字まで。先頭は npm（test・run）・node（.js などのファイルか --test）・cargo（test・check・build・clippy・fmt）・pytest・python（.py のファイルか -m pytest・-m unittest）・Test-Path・git（diff・status・log・show）のどれか。; | & ` $ ( ) < > と改行・見えない文字は使えない。入れる・消す・送る物は書かない。例: npm test、cargo test --offline、Test-Path projects\\成果物.xlsx、git diff --exit-code。署名の無い依頼では、作業フォルダの中の物（D:\\ などから始まる場所と .. は不可）を、よく使う指定だけで確かめる形に限る（合わなければ、パソコンが動かす前に理由を返す）';
 const checkForbidden = /[;|&`$()<>\u0000-\u001f\u007f]/;
 // 見えない文字（2026-12-19）: 制御文字（U+0085 など Cc）・書式（向きの上書き・ゼロ幅など Cf）・行と段落の区切り（U+2028・U+2029）・
 // 対になっていないサロゲート。確かめコマンドは依頼文の頭の行に入るので、偽の行や見た目の乱れを作れないようにする。受け取り役も同じ。
 const checkInvisible = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u;
+/** 語に分ける。引用符はまとめる印で、語には残さない。\ はふつうの字（Windows の場所）。閉じていなければ null。受け取り役の words と同じ。 */
+function checkWords(text: string): string[] | null {
+  const words: string[] = [];
+  let word: string | null = null, quote = '';
+  for (const c of text) {
+    if (quote) { if (c === quote) quote = ''; else word += c; }
+    else if (c === "'" || c === '"') { quote = c; word ??= ''; }
+    else if (/\s/.test(c)) { if (word !== null) words.push(word); word = null; }
+    else word = (word ?? '') + c;
+  }
+  if (word !== null) words.push(word);
+  return quote ? null : words;
+}
 /** 確かめコマンドが決まりに合わないとき、その理由（日本語）を返す。合えば null。 */
 export function checkCommandProblem(command: string): string | null {
   const text = command.trim();
   const bad = (why: string) => `確かめコマンドは使えません（${why}）。${checkCommandGuide}`;
   if (text.length < 1 || text.length > checkCommandMax) return bad('長さ');
   if (checkForbidden.test(text) || checkInvisible.test(text)) return bad('使えない記号か改行');
-  if ((text.split("'").length - 1) % 2 !== 0 || (text.split('"').length - 1) % 2 !== 0) return bad('引用符が閉じていない');
-  const words = text.split(/\s+/).map((word) => word.replace(/^['"]|['"]$/g, '').toLowerCase());
-  const [first, ...rest] = words;
+  const words = checkWords(text);
+  if (!words) return bad('引用符が閉じていない');
+  const [first, ...rest] = words.map((word) => word.replace(/[A-Z]/g, (c) => c.toLowerCase()));
   const has = (...names: string[]) => rest.some((word) => names.includes(word));
   switch (first) {
     case 'test-path': case 'pytest': return null;
     case 'node':
-      if (has('-e', '--eval', '-p', '--print', '-r', '--require', '--import', '-i', '--interactive')) return bad('node で書いた式は動かせない');
+      // `--test` では `--import=x` も `--import x` と同じ node の指定（ファイルを動かすときは、後ろの = つきの語はそのファイルへの指定）。
+      if ((rest[0] === '--test' ? rest.map((word) => word.split('=')[0]!) : rest)
+        .some((word) => ['-e', '--eval', '-p', '--print', '-r', '--require', '--import', '-i', '--interactive'].includes(word))) return bad('node で書いた式は動かせない');
       return rest[0] !== undefined && (rest[0] === '--test' || /\.(c|m)?js$/.test(rest[0])) ? null : bad('node はファイルか --test');
     case 'python': case 'py': {
       if (has('-c')) return bad('python -c は動かせない');
@@ -178,6 +202,8 @@ export interface ClaudeRequest {
   check_output: string | null;
   /** 確かめを動かした回数（0〜2。落ちて直させたら 2）。 */
   check_attempts: number;
+  /** 箱の依頼か（requestBoxGuide）。1 なら署名を求めず、箱を受け付けているパソコンだけが取る。 */
+  box: 0 | 1;
 }
 export interface ClaudeRequestView extends ClaudeRequest { machine_name: string }
 /** 元の依頼に署名が無い返事か（署名の仕組みが入る前か、「依頼に署名を求める」が切のときに動いた依頼への返事）。 */
@@ -195,6 +221,8 @@ export interface ClaimedRequest {
   machine_name: string;
   /** 完成の確かめコマンド（段 4）。古い受け取り役は読まない（確かめずに今までどおり終わる）。 */
   check_command: string | null;
+  /** 箱の依頼のときだけ true（箱を受け付けている受け取り役にしか渡さない）。 */
+  box?: true;
 }
 /**
  * 会話の ID（Claude Code の会話・Codex のスレッド）は UUID の形だけ通す（2026-12-19・ゴール 6d2bebe2）。

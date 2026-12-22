@@ -2,7 +2,7 @@ import { backgroundPush, type PushRuntime } from './push-routes';
 import { Hono } from 'hono';
 import type { AppEnv } from './app';
 import { isObject, validText } from './goal-validation';
-import { closeClaudeRequest, createClaudeRequest, findRequest, registerMachine, replyClaudeRequest, RequestFailure, requestEffortInvalidMessage, requestModelRequiredMessage } from './claude-service';
+import { closeClaudeRequest, createClaudeRequest, findRequest, registerMachine, replyClaudeRequest, RequestFailure, requestBoxInvalidMessage, requestEffortInvalidMessage, requestModelRequiredMessage } from './claude-service';
 import { anyMachineValue, appAuthor, checkCommandGuide, isRequestEffort, isRequestModel } from '../shared/claude-requests';
 import { findGoalAccess } from './goal-access';
 import { connectCodeMinutes, newConnectCode } from './machine-connect';
@@ -61,17 +61,18 @@ export function createClaudeRoutes(now: () => Date, runtime: PushRuntime = {}) {
   });
   app.post('/goals/:id/claude-requests', async (c) => {
     const data: unknown = await c.req.json().catch(() => null);
-    if (!isObject(data) || Object.keys(data).some((k) => !['machine_id', 'text', 'model', 'effort', 'check_command'].includes(k))
+    if (!isObject(data) || Object.keys(data).some((k) => !['machine_id', 'text', 'model', 'effort', 'check_command', 'box'].includes(k))
       || !validText(data.machine_id, 1, 200) || !validText(data.text, 0, 4000)) return c.json({ error: 'パソコンと4000文字以内の本文を指定してください。' }, 400);
     // 完成の確かめコマンド（段 4）は決めなくてよい（無い・null・空は確かめなし）。中身の決まりは createClaudeRequest が確かめる。
     if (data.check_command !== undefined && data.check_command !== null && typeof data.check_command !== 'string') return c.json({ error: checkCommandGuide }, 400);
+    if (data.box !== undefined && typeof data.box !== 'boolean') return c.json({ error: requestBoxInvalidMessage }, 400);
     if (!isRequestModel(data.model)) return c.json({ error: requestModelRequiredMessage }, 400);
     // effort は決めなくてよい（無い・null は指定なし）。入っていて決まった値でないときは依頼を入れない。
     if (data.effort !== undefined && data.effort !== null && !isRequestEffort(data.effort)) return c.json({ error: requestEffortInvalidMessage }, 400);
     // 個人の窓口なので、グループのゴールは自分が作った物でも見つからない扱い（グループは /api/teams/:id/goals/:goalId/claude-requests）。
     // machine_id が 'any' なら「どのパソコンでもよい」（パソコンの ID は UUID なので重ならない）。
     const request = await createClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('id'), data.machine_id === anyMachineValue ? null : data.machine_id, data.text, data.model, appAuthor, now().toISOString(), null, null, isRequestEffort(data.effort) ? data.effort : null,
-      typeof data.check_command === 'string' && data.check_command.trim() !== '' ? data.check_command : null);
+      typeof data.check_command === 'string' && data.check_command.trim() !== '' ? data.check_command : null, data.box === true);
     if (request.status === 'signing') backgroundPush(c, request.updated_at, runtime, true);
     return c.json({ request }, 201);
   });

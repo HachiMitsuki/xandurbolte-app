@@ -173,7 +173,7 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
     },
     machines: {
       async listActive(userId) {
-        return (await db.prepare(`SELECT id, name, created_at, last_seen_at, paused, revoked_at, running_count, capacity FROM machines
+        return (await db.prepare(`SELECT id, name, created_at, last_seen_at, paused, revoked_at, running_count, capacity, box FROM machines
           WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at, id`).bind(userId).all<Machine>()).results;
       },
       find: (userId, id) => db.prepare('SELECT * FROM machines WHERE user_id = ? AND id = ?').bind(userId, id).first<MachineRecord>(),
@@ -186,8 +186,8 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
           .bind(machine.id, machine.user_id, machine.name, machine.key_hash, machine.created_at, machine.created_by_key_id ?? null).run()).meta.changes === 1;
       },
       async touch(id, now, load = null) {
-        await db.prepare(`UPDATE machines SET last_seen_at = ?, running_count = COALESCE(?, running_count), capacity = COALESCE(?, capacity)
-          WHERE id = ? AND revoked_at IS NULL`).bind(now, load?.running ?? null, load?.capacity ?? null, id).run();
+        await db.prepare(`UPDATE machines SET last_seen_at = ?, running_count = COALESCE(?, running_count), capacity = COALESCE(?, capacity), box = ?
+          WHERE id = ? AND revoked_at IS NULL`).bind(now, load?.running ?? null, load?.capacity ?? null, load?.box ? 1 : 0, id).run();
       },
       async pause(userId, id, paused) {
         return (await db.prepare('UPDATE machines SET paused = ? WHERE user_id = ? AND id = ? AND revoked_at IS NULL')
@@ -242,11 +242,11 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
         WHERE r.user_id = ? AND r.id = ?`).bind(id, userId, userId, userId, userId, userId, id).first<ClaudeRequest>(),
       async create(request, comment) {
         const results = await db.batch([
-          db.prepare(`${requestVisibility('SELECT ?', true)} INSERT INTO claude_requests (id, user_id, goal_id, machine_id, target, text, model, effort, requested_by, requested_via, status, created_at, updated_at, check_command)
-            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${initialStatus}, ?, ?, ? WHERE EXISTS (SELECT 1 FROM allowed WHERE id = ?)
+          db.prepare(`${requestVisibility('SELECT ?', true)} INSERT INTO claude_requests (id, user_id, goal_id, machine_id, target, text, model, effort, requested_by, requested_via, status, created_at, updated_at, check_command, box)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${request.box === 1 ? "'queued'" : initialStatus}, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM allowed WHERE id = ?)
             AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND user_id = ? AND paused = 0 AND revoked_at IS NULL)`)
             .bind(request.goal_id, request.user_id, request.user_id, request.user_id, request.id, request.user_id, request.goal_id, request.machine_id, request.target, request.text,
-              request.model, request.effort, request.requested_by, request.requested_via, request.user_id, request.created_at, request.updated_at, request.check_command, request.goal_id, request.machine_id, request.user_id),
+              request.model, request.effort, request.requested_by, request.requested_via, ...(request.box === 1 ? [] : [request.user_id]), request.created_at, request.updated_at, request.check_command, request.box, request.goal_id, request.machine_id, request.user_id),
           ...commentStatements(comment),
           signingEvent(request.id, comment),
         ]);
@@ -257,7 +257,7 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
           // 署名を求めるときは、署名の無い古い依頼への返事も署名待ちにする（元の依頼とまとめて署名する。docs §2・isLegacyReply）。
           // 返事を書いた人と口は依頼した人と別に残す（本人の依頼に AI が返事を書いたとき、署名の画面が本人の文と出さないように）。
           db.prepare(`${requestVisibility(requestSeed, true)} UPDATE claude_requests SET pending_text = ?, pending_by = ?, pending_via = ?,
-            status = ${initialStatus}, updated_at = ?,
+            status = CASE WHEN box = 1 THEN 'queued' ELSE ${initialStatus} END, updated_at = ?,
             signed_reply = NULL, lease_until = NULL, stale_notified_at = NULL,
             started_at = NULL, finished_at = NULL WHERE id = ? AND user_id = ? AND status IN ('waiting', 'done')
             AND goal_id IN (SELECT id FROM allowed) AND machine_id IN
@@ -302,12 +302,13 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
             SET status = 'running', machine_id = ?, target = 'machine', started_at = ?, updated_at = ?, finished_at = NULL,
               lease_until = ?, stale_notified_at = NULL
             WHERE id = (SELECT id FROM claude_requests WHERE user_id = ? AND status = 'queued' AND goal_id IN (SELECT id FROM allowed)
+                AND (box = 0 OR ? = 1)
                 AND ((target = 'machine' AND machine_id = ?) OR (target = 'any' AND (? = 0 OR NOT EXISTS (
                   SELECT 1 FROM machines o WHERE o.user_id = ? AND o.id <> ? AND o.paused = 0 AND o.revoked_at IS NULL
-                    AND o.running_count = 0 AND o.last_seen_at > ?))))
+                    AND o.running_count = 0 AND o.last_seen_at > ? AND (claude_requests.box = 0 OR o.box = 1)))))
               ORDER BY target = 'machine' DESC, created_at, id LIMIT 1)
             AND status = 'queued' AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND paused = 0 AND revoked_at IS NULL)
-            RETURNING *`).bind(user, me, user, user, user, me, now, now, lease, user, me, load?.running ?? 0, user, me,
+            RETURNING *`).bind(user, me, user, user, user, me, now, now, lease, user, load?.box ? 1 : 0, me, load?.running ?? 0, user, me,
             addMinutes(now, -freeMachineWindowMinutes), me)
           .first<ClaudeRequest>();
         // 取れたら件数を 1 足す（次の知らせまでの間、ほかのパソコンから「空いている」と見えないように）。古い受け取り役は件数を書かない。

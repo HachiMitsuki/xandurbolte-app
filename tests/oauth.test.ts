@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp, type Bindings } from '../src/server/app';
-import { allowedCimdClients, isOAuthRegistrationOpen, registrationIpBucket } from '../src/server/oauth';
-import { signupIpHash } from '../src/server/access';
+import { allowedCimdClients, isOAuthRegistrationOpen } from '../src/server/oauth';
+import { ipBucket, signupIpHash } from '../src/server/access';
 import { hashApiKey } from '../src/server/keys';
 import { createMemoryStores } from '../src/server/stores/memory';
 import { createSession } from '../src/server/session';
@@ -152,7 +152,7 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
         const accepted = await register(undefined, first);
         expect(accepted.status).toBe(201);
         const client = await stores.oauth.findClient((await accepted.json()).client_id);
-        expect(client?.registration_ip_hash).toBe(await signupIpHash(registrationIpBucket(first), now));
+        expect(client?.registration_ip_hash).toBe(await signupIpHash(ipBucket(first), now));
       }
       const blocked = await register(undefined, fourth);
       expect(blocked.status).toBe(429);
@@ -193,14 +193,14 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
 
   it('F4 回線の印の元になる IPv6 の省略形・ゾーン・IPv4・不明な値', () => {
     for (const ip of ['2001:db8:0:1:aaaa::1', '2001:0DB8:0:1::2', '2001:db8:0:1:2:3:4:5']) {
-      expect(registrationIpBucket(ip)).toBe('2001:db8:0:1::/64');
+      expect(ipBucket(ip)).toBe('2001:db8:0:1::/64');
     }
-    expect(registrationIpBucket('fe80::1%eth0')).toBe('fe80:0:0:0::/64');
-    expect(registrationIpBucket('::1')).toBe('0:0:0:0::/64');
-    expect(registrationIpBucket(' 203.0.113.5 ')).toBe('203.0.113.5');
-    expect(registrationIpBucket(undefined)).toBe('unknown');
-    expect(registrationIpBucket('  ')).toBe('unknown');
-    expect(registrationIpBucket('1::2::3')).toBe('1::2::3');
+    expect(ipBucket('fe80::1%eth0')).toBe('fe80:0:0:0::/64');
+    expect(ipBucket('::1')).toBe('0:0:0:0::/64');
+    expect(ipBucket(' 203.0.113.5 ')).toBe('203.0.113.5');
+    expect(ipBucket(undefined)).toBe('unknown');
+    expect(ipBucket('  ')).toBe('unknown');
+    expect(ipBucket('1::2::3')).toBe('1::2::3');
   });
 
   it('F5 24 時間を過ぎてトークンのない登録だけを片付ける', async () => {

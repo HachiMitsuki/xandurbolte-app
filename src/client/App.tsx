@@ -1,8 +1,11 @@
 import { RequestLanes } from './RequestLanes';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { AuthConfig, SessionUser } from '../shared/auth';
+import type { AuthConfig, AuthResponse, SessionUser } from '../shared/auth';
 import type { InvitationPeek } from '../shared/teams';
-import { ApiError, authConfigApi, authRequest, connectApi, invitationApi, keyApi, teamApi, updateApi } from './api';
+import { ApiError, authConfigApi, authRequest, connectApi, invitationApi, keyApi, passkeyApi, teamApi, updateApi } from './api';
+import { getPasskey, passkeyErrorMessage, passkeySupported } from './passkey';
+import { PasskeySettings } from './PasskeySettings';
+import { PasswordSettings } from './PasswordSettings';
 import { NoticeInbox } from './NoticeInbox';
 import { ThemeSettings } from './ThemeSettings';
 import { SigningSettings } from './SigningSettings';
@@ -207,18 +210,34 @@ export function App() {
       const data = await authRequest(mode, buildCredentials(authConfig, mode, joining
         ? { email: email.trim(), password, invite: joining.token, display_name: displayName }
         : { email: email.trim(), password }));
-      setPassword('');
-      if (joining) {
-        // 招待付きの登録で入ったグループへ。返事にグループの ID が無いので、入ったばかりの一覧から名前で選ぶ。
-        const joined = await teamApi.list().then(({ teams: list }) => list.find((team) => team.name === joining.peek?.team.name) ?? list[0]).catch(() => undefined);
-        window.location.replace(joined ? teamHash(joined.id) : teamListHash);
-      } else if (!usableInvite) {
-        setSection('今日のToDo');
-        window.location.hash = '/today';
-      }
-      // 招待のある状態でログインしたときは、住所（#/join/…）のまま参加の画面へ進む。
-      setUser(data?.user ?? null);
+      await signedIn(data, joining || null);
     } catch (cause) { setError(errorMessage(cause)); }
+    finally { setBusy(false); }
+  }
+
+  /** ログイン・登録のあとの流れ（パスワードでもパスキーでも同じ）。joining は招待付きの登録のときだけ。 */
+  async function signedIn(data: AuthResponse | null, joining: InviteState | null) {
+    setPassword('');
+    if (joining) {
+      // 招待付きの登録で入ったグループへ。返事にグループの ID が無いので、入ったばかりの一覧から名前で選ぶ。
+      const joined = await teamApi.list().then(({ teams: list }) => list.find((team) => team.name === joining.peek?.team.name) ?? list[0]).catch(() => undefined);
+      window.location.replace(joined ? teamHash(joined.id) : teamListHash);
+    } else if (!usableInvite) {
+      setSection('今日のToDo');
+      window.location.hash = '/today';
+    }
+    // 招待のある状態でログインしたときは、住所（#/join/…）のまま参加の画面へ進む。
+    setUser(data?.user ?? null);
+  }
+
+  async function passkeyLogin() {
+    if (busy) return;
+    setError('');
+    setBusy(true);
+    try {
+      const assertion = await getPasskey(await passkeyApi.loginOptions());
+      await signedIn(await authRequest('passkey', assertion), null);
+    } catch (cause) { setError(passkeyErrorMessage(cause, 'login')); }
     finally { setBusy(false); }
   }
 
@@ -280,6 +299,8 @@ export function App() {
             {busy ? '処理しています…' : mode === 'login' ? 'ログイン' : '登録してはじめる'}
           </button>
         </form>
+        {mode === 'login' && !inviteToken && passkeySupported() && <button className="goal-button passkey-login" type="button"
+          disabled={busy} onClick={() => void passkeyLogin()}>パスキーでログイン</button>}
         <button className="switch-button" type="button" disabled={busy} onClick={() => {
           setMode(mode === 'login' ? 'register' : 'login'); setError(''); setPassword('');
         }}>{mode === 'login' ? 'はじめての方は登録する' : '登録済みの方はログイン'}</button>
@@ -346,7 +367,7 @@ export function App() {
               : route?.kind === 'join' ? <JoinScreen key={route.token} token={route.token} teams={teams} />
                 : <TeamListScreen teams={teams} />)
           : section === 'AI の口' ? <AiScreen onConnectGoal={(id) => setUser((current) => current ? { ...current, connect_goal_id: id, connect_goal_offered: true } : current)} />
-          : section === '設定' ? <><ThemeSettings /><SigningSettings /><NotificationSettings /></> : <section className="empty-state" aria-labelledby="preparing-title">
+          : section === '設定' ? <><ThemeSettings /><PasskeySettings /><PasswordSettings email={user.email} /><SigningSettings /><NotificationSettings /></> : <section className="empty-state" aria-labelledby="preparing-title">
           <span className="empty-mark" aria-hidden="true">X</span>
           <p className="status-label">準備中</p>
           <h2 id="preparing-title">{section}を、ここから。</h2>

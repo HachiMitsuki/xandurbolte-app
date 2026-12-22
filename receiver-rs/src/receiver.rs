@@ -1,7 +1,7 @@
 use crate::{
     check, claude, codex,
     http::{self, Origin},
-    inapp, runs, sessions, signing,
+    inapp, runs, safebox, sessions, signing,
     util::*,
     winapi, worktree,
 };
@@ -70,6 +70,9 @@ impl Log {
                 | "Check passed."
                 | "Check failed; asking for a fix."
                 | "Check failed."
+                | "Box run started."
+                | "Box run unavailable; not started."
+                | "Box run finished."
                 | worktree::LOG_READY
                 | worktree::LOG_MERGED
                 | worktree::LOG_CONFLICT
@@ -108,14 +111,21 @@ pub fn at_capacity(running: usize, limit: Option<u64>) -> bool {
     limit.is_some_and(|n| running as u64 >= n)
 }
 /// The claim body: how many requests this PC is running now and its capacity. The server yields a request
-/// meant for any PC to a free PC when this one is already running something.
-pub fn claim_body(running: usize, capacity: u64) -> Value {
-    json!({"running": running.min(99), "capacity": capacity})
+/// meant for any PC to a free PC when this one is already running something. `unsigned_box`: this PC runs requests
+/// without a signature in the box (safebox.rs); said only when it does, so nothing changes for the other PCs.
+pub fn claim_body(running: usize, capacity: u64, unsigned_box: bool) -> Value {
+    let mut body = json!({"running": running.min(99), "capacity": capacity});
+    if unsigned_box {
+        body["box"] = json!(true);
+    }
+    body
 }
 /// The heartbeat body: the requests this PC still watches (their lease moves 15 minutes ahead) and its load.
-pub fn heartbeat_body(ids: &[&str], running: usize, capacity: u64) -> Value {
+pub fn heartbeat_body(ids: &[&str], running: usize, capacity: u64, unsigned_box: bool) -> Value {
     let ids: Vec<&str> = ids.iter().copied().filter(|id| uuid(id)).take(20).collect();
-    json!({"ids": ids, "running": running.min(99), "capacity": capacity})
+    let mut body = claim_body(running, capacity, unsigned_box);
+    body["ids"] = json!(ids);
+    body
 }
 /// Sends one heartbeat. A server without the endpoint (404, before stage 2) is not a failure.
 fn send_heartbeat(origin: &Origin, key: &str, body: &Value) -> bool {
@@ -139,9 +149,9 @@ pub fn beat_ids(watched: &[String], blocking: &str) -> Vec<String> {
 /// conversation to belong to someone else: a desktop or in-app run takes the first new conversation of its folder
 /// (`runs::find_session`), so no request is claimed meanwhile. A run in a hidden console is told apart by the
 /// process tree of its own console (`update_remote`), so it does not hold claims back (2026-12-21: before, each
-/// new run held the next claim for a minute).
+/// new run held the next claim for a minute). A box run reports its conversation itself (safebox.rs).
 pub fn waits_for_session(running: &[Record]) -> bool {
-    running.iter().any(|r| s(r, "session").is_empty() && s(r, "kind") != "remote")
+    running.iter().any(|r| s(r, "session").is_empty() && !matches!(s(r, "kind"), "remote" | "box"))
 }
 /// One answer of the server to a claim.
 pub enum Claimed {
@@ -271,8 +281,7 @@ impl Receiver {
     fn beat_while<T>(&self, ids: &[String], work: impl FnOnce() -> T) -> T {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (origin, key, flag) = (self.origin.clone(), Secret(self.key.0.clone()), stop.clone());
-        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let body = heartbeat_body(&refs, ids.len(), capacity(&self.config));
+        let (ids, capacity, dir) = (ids.to_vec(), capacity(&self.config), self.dir.clone());
         let every = self.beat_every;
         let tick = every.min(Duration::from_secs(1));
         let beat = thread::spawn(move || {
@@ -281,6 +290,9 @@ impl Receiver {
                 thread::sleep(tick);
                 if last.elapsed() >= every {
                     last = Instant::now();
+                    // The box is asked each time: `--signature-mode` may have changed it since the work began.
+                    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+                    let body = heartbeat_body(&refs, ids.len(), capacity, safebox::enabled_now(&dir));
                     let _ = send_heartbeat(&origin, &key.0, &body);
                 }
             }
@@ -298,7 +310,8 @@ impl Receiver {
         let attempt = l(run, "check_attempts").clamp(0, 8) + 1;
         // The check runs where the run worked: its worktree (before the merge) or the working folder.
         let config = self.config_for(run);
-        let result = self.beat_while(ids, || check::run(&config, &command, &self.key.0));
+        let free = self.free_check(run);
+        let result = self.beat_while(ids, || check::run(&config, &command, free, &self.key.0));
         if result.passed {
             self.log.write("Check passed.");
             return Outcome::Finish(with_check(&payload, true, &result.tail, attempt, ""));
@@ -324,6 +337,12 @@ impl Receiver {
             "The check command failed and Claude could not be asked for a fix."
         };
         Outcome::Finish(with_check(&payload, false, &result.tail, attempt, error))
+    }
+    /// Whether the check command of this request may be of the free form (check.rs). Read from config.json each time,
+    /// so that a running receiver sees `--check-mode`.
+    fn free_check(&self, request: &Record) -> bool {
+        signing::verified(request)
+            || read_record(&self.path("config.json")).is_ok_and(|config| check::free_for_unsigned(&config))
     }
     fn app(&self) -> PathBuf {
         self.path("in-app")
@@ -791,10 +810,10 @@ impl Receiver {
             let updated = if s(run, "kind") == "inapp" {
                 self.update_inapp(run, &taken, &ids)
             } else {
-                let result = if s(run, "kind") == "remote" {
-                    self.update_remote(run, &console, &taken)
-                } else {
-                    self.update_desktop(run, &desktop, &taken)
+                let result = match s(run, "kind") {
+                    "remote" => self.update_remote(run, &console, &taken),
+                    "box" => safebox::poll(&self.dir, run, &self.key.0, now_ms()),
+                    _ => self.update_desktop(run, &desktop, &taken),
                 };
                 result.map(|p| p.map(Outcome::Finish).unwrap_or(Outcome::Pending))
             };
@@ -835,8 +854,16 @@ impl Receiver {
                 Outcome::Finish(payload) => {
                     // A run in its own worktree is committed and merged into the working folder first (worktree.rs).
                     let payload = self.settle(run, payload);
+                    if s(run, "kind") == "box" {
+                        safebox::remember(&self.dir, s(run, "id"), &payload);
+                    }
                     self.save_outbox(run, &payload)?;
-                    self.log.write("Desktop run finished.");
+                    if s(run, "kind") == "box" {
+                        safebox::finished(&self.dir, s(run, "id"));
+                        self.log.write("Box run finished.");
+                    } else {
+                        self.log.write("Desktop run finished.");
+                    }
                     all.remove(index);
                     self.save_runs(&all)?;
                     self.log.write("Request finished; result saved.");
@@ -898,7 +925,26 @@ impl Receiver {
             }
         }
     }
+    /// A request without a signature (safebox.rs). There is no other way to run it: when the box cannot start, the
+    /// request fails instead of running with the rights of this PC.
+    fn start_box(&mut self, request: &Record) -> Result<bool> {
+        let started = safebox::start(&self.dir, &self.config, request).and_then(|run| {
+            let mut all = self.read_runs()?;
+            all.push(run.clone());
+            self.save_runs(&all).inspect_err(|()| runs::stop(&run))
+        });
+        if started.is_ok() {
+            self.log.write("Box run started.");
+            return Ok(true);
+        }
+        self.save_outbox(request, &failed(s(request, "claude_session_id"), safebox::UNAVAILABLE))?;
+        self.log.write("Box run unavailable; not started.");
+        Ok(self.send_outbox())
+    }
     fn start_request(&mut self, request: Record, watched: &[String]) -> Result<bool> {
+        if yes(&request, "box") {
+            return self.start_box(&request);
+        }
         self.log.write("Request started.");
         // Codex only runs headless: in_app / remote_control / run_in_desktop are not looked at.
         let codex_run = codex::is_codex(&self.config);
@@ -943,7 +989,8 @@ impl Receiver {
             if command.is_empty() || first["status"] != "done" {
                 return (first, None);
             }
-            let checked = check::run(&self.config, command, &self.key.0);
+            let free = self.free_check(request);
+            let checked = check::run(&self.config, command, free, &self.key.0);
             if checked.passed {
                 return (with_check(&first, true, &checked.tail, 1, ""), Some(true));
             }
@@ -965,7 +1012,7 @@ impl Receiver {
                     (second, None)
                 };
             }
-            let again = check::run(&self.config, command, &self.key.0);
+            let again = check::run(&self.config, command, free, &self.key.0);
             let error = "The check command failed twice (the second time after asking Claude for a fix).";
             (with_check(&second, again.passed, &again.tail, 2, error), Some(again.passed))
         });
@@ -983,7 +1030,8 @@ impl Receiver {
         if !running.is_empty() && self.beat.is_none_or(|t| t.elapsed() >= Duration::from_secs(50)) {
             self.beat = Some(Instant::now());
             let ids: Vec<&str> = running.iter().map(|r| s(r, "id")).collect();
-            if !send_heartbeat(&self.origin, &self.key.0, &heartbeat_body(&ids, running.len(), capacity(&self.config))) {
+            let body = heartbeat_body(&ids, running.len(), capacity(&self.config), safebox::enabled_now(&self.dir));
+            if !send_heartbeat(&self.origin, &self.key.0, &body) {
                 self.log.write("Heartbeat failed.");
             }
         }
@@ -1002,8 +1050,8 @@ impl Receiver {
 }
 impl Claims for Receiver {
     fn claim(&mut self, running: usize) -> Result<Claimed> {
-        let (status, body) =
-            http::post(&self.origin, "/api/machine/claim", &self.key.0, &claim_body(running, capacity(&self.config)))?;
+        let load = claim_body(running, capacity(&self.config), safebox::enabled_now(&self.dir));
+        let (status, body) = http::post(&self.origin, "/api/machine/claim", &self.key.0, &load)?;
         match status {
             204 => Ok(Claimed::Nothing),
             200 => {

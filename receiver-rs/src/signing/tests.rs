@@ -459,3 +459,49 @@ fn rejects_incomplete_fields_and_unwritable_replay_file() {
     fs::create_dir(f.dir.join("signed-seen.json.tmp")).unwrap();
     f.reject(f.claim());
 }
+
+/// A request without a signature runs with the rights of this PC only under `allow`; one made for the box runs in the
+/// box or not at all (safebox.rs).
+#[test]
+fn an_unsigned_request_reaches_the_box_only_when_it_asks_and_this_pc_agrees() {
+    let f = Fixture::new();
+    let plain = json!({"id":ID,"prompt":"look it up","model":"haiku","effort":"low","goal":{"title":"t"}});
+    let mut boxed = plain.clone();
+    boxed["box"] = json!(true);
+    let set = |config: Value| std::fs::write(f.dir.join("config.json"), config.to_string()).unwrap();
+    // `require`, `allow`, half a setting and Codex: no box, and never the usual way instead.
+    for config in [
+        json!({"require_signature":true}),
+        json!({"require_signature":false}),
+        json!({"unsigned_box":true}),
+        json!({"require_signature":true,"unsigned_box":true,"runner":"codex"}),
+    ] {
+        set(config);
+        f.reject(boxed.clone());
+    }
+    set(json!({"require_signature":true,"unsigned_box":true}));
+    // Without the mark an unsigned request is refused as before, also when the mark is not a plain true.
+    f.reject(plain.clone());
+    for mark in [json!(false), json!("true"), json!(1), json!(null)] {
+        let mut other = plain.clone();
+        other["box"] = mark;
+        f.reject(other);
+    }
+    let r = f.accept(boxed.clone());
+    assert!(util::yes(&r, "box") && !verified(&r));
+    assert!(s(&r, "prompt").starts_with("【受け取り役から】") && s(&r, "prompt").ends_with("look it up"));
+    for (field, value) in [("check_command", json!("npm test")), ("claude_session_id", json!(SESSION))] {
+        let mut bad = boxed.clone();
+        bad[field] = value;
+        f.reject(bad);
+    }
+    // A signed request runs the usual way: the mark of the server does not reach it, and a broken signature is
+    // refused instead of falling into the box.
+    let mut signed = f.claim();
+    signed["box"] = json!(true);
+    let mut broken = signed.clone();
+    broken["signed_request"]["signature"] = json!("bad");
+    f.reject(broken);
+    let r = f.accept(signed);
+    assert!(verified(&r) && !r.contains_key("box"));
+}

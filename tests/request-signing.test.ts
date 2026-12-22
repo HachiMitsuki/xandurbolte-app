@@ -78,7 +78,7 @@ it('下書きの書いた人: 依頼は依頼した人、返事は返事を書�
   const base: ClaudeRequest = { id: 'r', user_id: 'owner', goal_id: 'g', machine_id: 'm', target: 'any', lease_until: null, stale_notified_at: null,
     text: '依頼', model: 'opus', effort: null, requested_by: '本人', requested_via: 'app', status: 'signing', pending_text: null, pending_by: null,
     pending_via: null, signed_request: null, signed_reply: null, claude_session_id: null, result: null, error: null, created_at: timestamp,
-    updated_at: timestamp, started_at: null, finished_at: null, check_command: null, check_status: null, check_output: null, check_attempts: 0 };
+    updated_at: timestamp, started_at: null, finished_at: null, check_command: null, check_status: null, check_output: null, check_attempts: 0, box: 0 };
   const written = (r: ClaudeRequest) => { const d = signingDraft(r, 'PC', '題', null); return [d.kind, d.requested_by, d.written_by, d.written_via]; };
   const signed_request = JSON.stringify({ payload: '{}', signature, key_id });
   assert.deepEqual(written(base), ['request', '本人', '本人', 'app']);
@@ -95,7 +95,7 @@ describe('署名の無い古い依頼への返事の下書き', () => {
     target: 'machine', lease_until: null, stale_notified_at: null, text: '調べて\n"引用"', model: null, effort: null, requested_by: '本人', requested_via: 'app',
     status: 'signing', pending_text: 'Q1 は A で\n進めて', pending_by: 'claude duet', pending_via: 'ai', signed_request: null, signed_reply: null,
     claude_session_id: crypto.randomUUID(), result: '質問', error: null, created_at: '2026-11-20T05:00:00.000Z', updated_at: timestamp,
-    started_at: null, finished_at: null, check_command: null, check_status: null, check_output: null, check_attempts: 0 };
+    started_at: null, finished_at: null, check_command: null, check_status: null, check_output: null, check_attempts: 0, box: 0 };
 
   it('元の依頼とまとめた 1 件の新しい依頼になる（端末と受け取り役のテストと同じ見本）', () => {
     assert.deepEqual(signingDraft(old, '仕事用', '調査', null), sample.draft);

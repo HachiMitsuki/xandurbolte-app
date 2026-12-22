@@ -7,11 +7,15 @@ import type { Stores } from '../src/server/stores/types';
 import { checkCommandProblem, type ClaimedRequest, type ClaudeRequest, type CreatedMachine, type RequestEventPage } from '../src/shared/claude-requests';
 import type { CreatedApiKey } from '../src/shared/keys';
 import type { Goal } from '../src/shared/goals';
+import commands from './fixtures/check-commands.json';
 import { sqliteStores } from './today-sqlite';
 
 // 段 4「完成の確かめコマンド」のサーバー側。決まり（先頭の語・使えない記号）・依頼への保存とコメント・取り出しで渡す・
 // 確かめの結果の受け取りと知らせ（check_failed）。本番には触れず、メモリーと SQLite（D1 と同じ SQL）で確かめる。
 describe('確かめコマンドの決まり', () => {
+  // 受け取り役のテスト（receiver-rs/src/tests.rs）と同じ見本。サーバーは、署名の無いときの狭い形かどうかは見ない。
+  it.each([...commands.simple, ...commands.signed_only])('見本: 通る: %s', (command) => expect(checkCommandProblem(command)).toBeNull());
+  it.each(commands.refused)('見本: 通らない: %s', (command) => expect(checkCommandProblem(command)).toContain('確かめコマンドは使えません'));
   it.each([
     'npm test', 'npm run verify', 'npm --prefix D:\\Repos\\app test', 'node scripts/verify.js', 'node --test', 'node tests\\a.mjs',
     'cargo test --offline', 'cargo clippy --release', 'cargo test --manifest-path D:\\Repos\\x\\Cargo.toml', 'pytest -q', 'python check.py',

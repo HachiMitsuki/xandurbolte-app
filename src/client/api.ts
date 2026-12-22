@@ -1,6 +1,7 @@
 import type { SigningDraft, OfferSummary } from '../shared/request-signing';
 import type { PushDevice, PushInbox, PushStatus } from '../shared/push';
 import type { AuthConfig, AuthResponse } from '../shared/auth';
+import type { PasskeyAssertion, PasskeyLoginOptions, PasskeyRegistration, PasskeyRegistrationOptions, PasskeyView } from '../shared/passkey';
 import { normalizeAuthConfig, restrictedConfig } from './signup-view';
 import type { Goal, GoalSummary, GoalPatch, GoalComment } from '../shared/goals';
 import type { TodayTodo } from '../shared/today';
@@ -67,11 +68,22 @@ export const signingApi = {
   offer: (body: unknown) => goalRequest<{ offer: OfferSummary }>('signer-offers', 'POST', body),
   remove: (id: string) => goalRequest<void>(`signer-offers/${encodeURIComponent(id)}`, 'DELETE'),
 };
+export const passkeyApi = {
+  list: () => goalRequest<{ rp_id: string; passkeys: PasskeyView[] }>('passkeys'),
+  options: (password: string) => goalRequest<PasskeyRegistrationOptions>('passkeys/options', 'POST', { password }),
+  add: (body: PasskeyRegistration) => goalRequest<{ passkey: PasskeyView }>('passkeys', 'POST', body),
+  remove: (id: string) => goalRequest<void>(`passkeys/${encodeURIComponent(id)}`, 'DELETE'),
+  loginOptions: () => goalRequest<PasskeyLoginOptions>('auth/passkey/options', 'POST', {}),
+};
+export const passwordApi = {
+  change: (current: string, password: string) => goalRequest<{ changed: true }>('auth/password', 'POST', { current, password }),
+};
 export const claudeApi = {
   open: () => goalRequest<OpenRequestBoard>('claude-requests/open'),
   close: (id: string) => goalRequest<void>(`claude-requests/${encodeURIComponent(id)}/close`, 'POST', {}),
   list: (goalId: string, teamId?: string | null) => goalRequest<{ requests: ClaudeRequestView[] }>(requestsPath(goalId, teamId)),
-  create: (goalId: string, machine_id: string, text: string, model: RequestModel, teamId?: string | null, effort?: RequestEffort | null) => goalRequest<{ request: ClaudeRequest }>(requestsPath(goalId, teamId), 'POST', effort ? { machine_id, text, model, effort } : { machine_id, text, model }),
+  create: (goalId: string, machine_id: string, text: string, model: RequestModel, teamId?: string | null, effort?: RequestEffort | null, box = false) => goalRequest<{ request: ClaudeRequest }>(requestsPath(goalId, teamId), 'POST',
+    { machine_id, text, model, ...(effort ? { effort } : {}), ...(box ? { box } : {}) }),
   reply: (id: string, text: string) => goalRequest<{ request: ClaudeRequest }>(`claude-requests/${encodeURIComponent(id)}/reply`, 'POST', { text }),
   cancel: (id: string) => goalRequest<void>(`claude-requests/${encodeURIComponent(id)}/cancel`, 'POST', {}),
 };
@@ -179,7 +191,7 @@ export async function authConfigApi(signal?: AbortSignal): Promise<AuthConfig> {
   } catch { return restrictedConfig; }
 }
 
-export async function authRequest(action: 'me' | 'login' | 'register' | 'logout', credentials?: Credentials): Promise<AuthResponse | null> {
+export async function authRequest(action: 'me' | 'login' | 'register' | 'logout' | 'passkey', credentials?: Credentials | PasskeyAssertion): Promise<AuthResponse | null> {
   let response: Response;
   try {
     response = await fetch(`/api/auth/${action}`, {

@@ -241,4 +241,6 @@ wrangler と同じ `d1_migrations` にファイル名で記録するため、手
    2. GitHub の組み立てが終わったら、`gh run download <run-id> -R HachiMitsuki/xandurbolte-app -n receiver-macos -D <フォルダ>` で受け取り、`pwsh -File scripts/release-receiver.ps1 -MacArtifactDir <フォルダ>` で置く（SHA-256 と、Mac の実行ファイルの印を確かめてから写す）。`public/downloads/` をコミットして 2 回目に出す。
    3. `release` へ取り込むのは 2 回目のあと。ほかの人には、Mac 版が入った物だけが届く。
    - 1 回目・2 回目とも「出し方」の 3・4 のとおり、`publish/` の枝に上げて PR で `next` に取り込む（2 回目の枝の名前は `publish/vX.Y.Z-mac` など、1 回目と分ける）。Mac の組み立ては、PR を取り込んだとき（`next` への push）に動く
+   - **`next` に 1 回だけ出すやり方**（2026-12-22 の 1.22.0 から。こちらがおすすめ）: 版のコミットを準備の枝（`publish/vX.Y.Z-mac-build`）に上げ、`gh workflow run receiver-macos.yml -R HachiMitsuki/xandurbolte-app --ref publish/vX.Y.Z-mac-build` で先に Mac 用を組み立てる。できた物を上の 2 と同じ台本で置いてから、`next` へ 1 回で出す。なぜ: 準備の枝は本番につながっていないので、Mac 用が古いままの版が本番に出る時間が無くなる
+   - 組み立てが「The job was not acquired by Runner」で失敗したら、GitHub の Mac の機械が空いていないだけ。`gh run rerun <run-id>` でかけ直す
 4. `-MacArtifactDir` を付けないときは、今ある Mac 用と `receiver.json` の Mac の行をそのまま残す。

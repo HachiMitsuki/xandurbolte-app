@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { AppEnv } from './app';
 import type { MachineLoad, MachineRecord } from './stores/types';
 import { hashApiKey } from './keys';
-import { buildRequestPrompt, checkCommentText, readFinish, requestComment, requestEventSummary } from './claude-service';
+import { buildBoxPrompt, buildRequestPrompt, checkCommentText, readFinish, requestComment, requestEventSummary } from './claude-service';
 import { findGoalAccess } from './goal-access';
 import { logUnexpectedError } from './database-errors';
 import { isObject } from './goal-validation';
@@ -35,12 +35,12 @@ async function announceFirstVisit(stores: Stores, machine: MachineRecord, timest
 /**
  * 受け取り役が送る件数と上限。running（0〜99 の整数）が無ければ古い受け取り役として null。
  * capacity（1〜3 の整数）が無いか範囲の外なら 1。3 は「3 件以上・上限なし」（unlimitedCapacity。0.3.0 からの受け取り役は、
- * 上限を書いていなければ 3 を送り、4 件以上の上限も 3 として送る）。
+ * 上限を書いていなければ 3 を送り、4 件以上の上限も 3 として送る）。box は箱の依頼を受け付けているパソコンだけが送る。
  */
 export function readLoad(data: unknown): MachineLoad {
   if (!isObject(data) || !Number.isSafeInteger(data.running) || (data.running as number) < 0 || (data.running as number) > 99) return null;
   const capacity = Number.isSafeInteger(data.capacity) && (data.capacity as number) >= 1 && (data.capacity as number) <= 3 ? data.capacity as number : 1;
-  return { running: data.running as number, capacity };
+  return { running: data.running as number, capacity, ...(data.box === true ? { box: true } : {}) };
 }
 export function createMachineRoutes(now: () => Date, runtime: PushRuntime = {}) {
   const app = new Hono<MachineEnv>();
@@ -82,7 +82,8 @@ export function createMachineRoutes(now: () => Date, runtime: PushRuntime = {}) 
     // 会話の ID は UUID の形の物だけ渡す（受け取り役が --resume の後ろに置くため。決まりより前に入った形の違う ID は渡さない）。
     const session = request.pending_text !== null && isSessionId(request.claude_session_id) ? request.claude_session_id : null;
     return c.json({ id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: machine.name, model: request.model ?? null, effort: request.effort ?? null,
-      prompt: buildRequestPrompt(request, machine.name, goal.title, team),
+      prompt: request.box === 1 ? buildBoxPrompt(request, goal.title) : buildRequestPrompt(request, machine.name, goal.title, team),
+      ...(request.box === 1 ? { box: true } : {}),
       // 署名なしの返事（設定を切ってから出した物）には元の依頼の署名も付けない。付けると受け取り役は新しい依頼と見て
       // 「すでに受け取りました」で断る。署名を求めるパソコンは「署名の無い依頼」として断る（docs §4）。
       signed_request: request.signed_request === null || (request.pending_text !== null && request.signed_reply === null)

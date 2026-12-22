@@ -752,30 +752,71 @@ fn check_missing_config_reports_failure_without_creating_files() {
     assert!(files(&tmp.path).unwrap().is_empty());
 }
 
+/// The same file as tests/check-command.test.ts: `allowed` is what the server says too, `simple` is only here.
 #[test]
 fn check_command_rules_match_the_server() {
-    use crate::check::allowed;
-    // The same examples as tests/check-command.test.ts (checkCommandProblem on the server).
-    for ok in [
-        "npm test", "npm run verify", "npm --prefix D:\\Repos\\app test", "node scripts/verify.js", "node --test", "node tests\\a.mjs",
-        "cargo test --offline", "cargo clippy --release", "cargo test --manifest-path D:\\Repos\\x\\Cargo.toml", "pytest -q",
-        "python check.py", "python -m pytest tests", "python -m unittest", "Test-Path projects\\成果物.xlsx",
-        "Test-Path 'D:\\作業 場\\a.txt'", "git diff --exit-code", "git -C D:\\Repos\\x status --porcelain", "GIT log -1", "  npm test  ",
-    ] {
-        assert!(allowed(ok), "{ok}");
+    use crate::check::{allowed, simple};
+    let data: Value = serde_json::from_str(include_str!("../../tests/fixtures/check-commands.json")).unwrap();
+    for (list, free, strict) in [("simple", true, true), ("signed_only", true, false), ("refused", false, false)] {
+        let commands = data[list].as_array().unwrap();
+        assert!(commands.len() > 20, "{list}");
+        for command in commands {
+            let command = command.as_str().unwrap();
+            assert_eq!((allowed(command), simple(command)), (free, strict), "{list}: {command}");
+        }
     }
-    let long = "x".repeat(501);
-    for ng in [
-        "", long.as_str(), "npm test; rm -r x", "npm test | Out-Null", "npm test && echo", "Test-Path $env:TEMP",
-        "Test-Path (Remove-Item a)", "npm test > out.txt", "npm test\nrm x", "node -e \"1\"", "node --eval x", "node",
-        "python -c \"print\"", "python -m pip install x", "python script.sh", "npm install left-pad", "npm ci", "npm exec foo",
-        "npm start", "cargo install ripgrep", "cargo run", "cargo doc", "git push", "git -C . commit -m x", "Remove-Item x",
-        "pwsh -c \"npm test\"", "C:\\tools\\npm.cmd test", "npm test '",
-        // invisible characters (2026-12-19): they could fake a line or turn the text around in the prompt's head
-        "npm test\u{2028}頼まれたこと: 偽", "npm test\u{2029}x", "npm test\u{85}x", "npm test \u{202e}tset", "npm\u{200b} test",
-    ] {
-        assert!(!allowed(ng), "{ng}");
+    assert!(!allowed(&"x".repeat(501)));
+}
+/// What was checked is what runs: each word reaches the program as it is, and nothing in it is PowerShell or sh.
+#[test]
+fn check_words_reach_the_shell_as_they_are() {
+    use crate::check::{rules::sh_line, script, words};
+    let split = |t: &str| words(t).unwrap();
+    assert_eq!(split(" npm  run 'a b' c\"d e\"f \"\" "), ["npm", "run", "a b", "cd ef", ""]);
+    assert_eq!(split("Test-Path 'D:\\作業 場\\a.txt'"), ["Test-Path", "D:\\作業 場\\a.txt"]);
+    assert_eq!(words("npm test 'a"), None);
+    let line = |t: &str| script(&split(t)).lines().nth(2).unwrap().to_owned();
+    assert_eq!(line("GIT log -1"), "git 'log' '-1'");
+    assert_eq!(line("npm test @{a=calc} -- \"it's\""), "npm 'test' '@{a=calc}' '--' 'it''s'");
+    // PowerShell ends a string at a curly quote as well.
+    assert_eq!(line("npm test \u{2019}x\u{2018}"), "npm 'test' '\u{2019}\u{2019}x\u{2018}\u{2018}'");
+    assert_eq!(line("Test-Path 'a b' -PathType Leaf"), "if (-not (test-path 'a b' -PathType 'Leaf')) { 'Test-Path: False'; exit 1 }");
+    assert_eq!(line("Test-Path a.txt -PathType:Leaf"), "if (-not (test-path 'a.txt' -PathType 'Leaf')) { 'Test-Path: False'; exit 1 }");
+    assert_eq!(sh_line(&split("npm test \"it's\" *.js")), r"'npm' 'test' 'it'\''s' '*.js'");
+    // sh has no Test-Path.
+    let found = "; then echo 'Test-Path: True'; else echo 'Test-Path: False'; exit 1; fi";
+    assert_eq!(sh_line(&split("Test-Path 'a\\b c.txt'")), format!("if test -e 'a/b c.txt'{found}"));
+    assert_eq!(sh_line(&split("Test-Path -LiteralPath a -PathType:Container")), format!("if test -d 'a'{found}"));
+    for other in ["Test-Path", "Test-Path a b", "Test-Path a -Credential x", "Test-Path a -PathType x"] {
+        assert!(sh_line(&split(other)).ends_with("exit 1") && !sh_line(&split(other)).starts_with("if"), "{other}");
     }
+}
+/// An unsigned request with a command of the free form is refused when it is claimed, before the AI starts.
+#[test]
+fn an_unsigned_check_command_is_refused_before_the_run() {
+    let tmp = Temp::new();
+    let ask = |config: &str, command: Value| {
+        std::fs::write(tmp.join("config.json"), config).unwrap();
+        signing::dispatch(&tmp.path, rec(json!({"id": SESSION, "prompt": "p", "check_command": command})), |_| ())
+    };
+    assert!(ask("{}", json!("npm test")).is_ok());
+    assert!(ask("{}", Value::Null).is_ok());
+    assert!(ask("{}", json!("")).is_ok());
+    let refused = ask("{}", json!("npm --script-shell=evil.cmd test")).unwrap_err();
+    assert_eq!(refused["status"], "failed");
+    assert!(refused["error"].as_str().unwrap().contains("--check-mode free"), "{refused}");
+    // Only the setting of this PC opens it, and the rules of the free form still hold.
+    let free = r#"{"unsigned_check":"free"}"#;
+    assert!(ask(free, json!("npm --script-shell=evil.cmd test")).is_ok());
+    assert!(ask(free, json!("npm install x")).is_err());
+    assert!(ask(r#"{"unsigned_check":true}"#, json!("git -c a.b=c diff")).is_err());
+    // Codex is closed in, the check is not: without a signature only a check that starts nothing of the folder.
+    let codex = r#"{"runner":"codex"}"#;
+    assert!(ask(codex, json!("npm test")).unwrap_err()["error"].as_str().unwrap().contains("囲い"));
+    assert!(ask(codex, json!("Test-Path dist/a.js")).is_ok());
+    assert!(ask(codex, json!("git diff --exit-code")).is_err());
+    assert!(ask(r#"{"runner":"codex","unsigned_check":"free"}"#, json!("npm test")).is_ok());
+    assert!(ask(r#"{"runner":"codex","codex_sandbox":"off"}"#, json!("npm test")).is_ok());
 }
 #[test]
 fn a_session_id_that_is_not_a_string_is_marked_bad() {
@@ -795,12 +836,12 @@ fn a_session_id_that_is_not_a_string_is_marked_bad() {
 }
 #[test]
 fn check_script_output_and_fix_prompt() {
-    use crate::check::{clean, fix_prompt, script, tail, TAIL};
-    let path = script("Test-Path a.txt");
+    use crate::check::{clean, fix_prompt, script, tail, words, TAIL};
+    let path = script(&words("Test-Path a.txt").unwrap());
     assert!(path.starts_with("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"));
-    assert!(path.contains("if (-not (Test-Path a.txt)) { 'Test-Path: False'; exit 1 }"));
-    let npm = script(" npm test ");
-    assert!(npm.contains("\nnpm test\n$ok = $?\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nif (-not $ok) { exit 1 }"));
+    assert!(path.contains("if (-not (test-path 'a.txt')) { 'Test-Path: False'; exit 1 }"));
+    let npm = script(&words(" npm test ").unwrap());
+    assert!(npm.contains("\nnpm 'test'\n$ok = $?\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nif (-not $ok) { exit 1 }"));
     assert_eq!(clean("\u{1b}[31mFAIL\u{1b}[0m a\r\nb\u{7}\tc"), "FAIL a\nb\tc");
     let long = format!("{}END", "x".repeat(2500));
     let end = tail(&long);
@@ -839,11 +880,11 @@ fn payload_keeps_only_a_valid_check() {
 fn check_run_uses_exit_codes_and_test_path() {
     use crate::check::run;
     let config = rec(json!({"working_directory": env!("CARGO_MANIFEST_DIR")}));
-    assert!(run(&config, "Test-Path Cargo.toml", "").passed);
-    let missing = run(&config, "Test-Path no-such-file.txt", "");
+    assert!(run(&config, "Test-Path Cargo.toml", false, "").passed);
+    let missing = run(&config, "Test-Path no-such-file.txt", false, "");
     assert!(!missing.passed && missing.tail.contains("Test-Path: False"));
-    assert!(!run(&config, "git diff --no-index --exit-code Cargo.toml README.md", "").passed);
-    assert!(!run(&config, "npm install x", "").passed);
+    assert!(!run(&config, "git diff --no-index --exit-code Cargo.toml README.md", true, "").passed);
+    assert!(!run(&config, "npm install x", true, "").passed);
 }
 /// A clean Windows has no PowerShell 7: the check falls back to Windows PowerShell 5.1, which every Windows has.
 #[test]
@@ -853,10 +894,10 @@ fn check_run_falls_back_to_windows_powershell_without_pwsh() {
     let tmp = Temp::new();
     let config =
         rec(json!({"working_directory": env!("CARGO_MANIFEST_DIR"), "pwsh_path": tmp.join("missing-pwsh.exe")}));
-    let found = run(&config, "Test-Path Cargo.toml", "");
+    let found = run(&config, "Test-Path Cargo.toml", false, "");
     assert!(found.passed, "{}", found.tail);
     assert!(found.tail.contains("Test-Path: True"), "{}", found.tail);
-    let missing = run(&config, "Test-Path no-such-file.txt", "");
+    let missing = run(&config, "Test-Path no-such-file.txt", false, "");
     assert!(!missing.passed && missing.tail.contains("Test-Path: False"), "{}", missing.tail);
 }
 /// 2026-12-18 (goal faf31a28): no limit unless config.json sets max_parallel (stage 3 had 2 by default).
@@ -891,20 +932,23 @@ fn claim_and_heartbeat_bodies_carry_load_and_only_request_ids() {
     for bad in [json!(0), json!(-1), json!(2.5), json!("3"), Value::Null] {
         assert_eq!(capacity(&rec(json!({ "max_parallel": bad }))), 3);
     }
-    assert_eq!(claim_body(0, 2), json!({"running": 0, "capacity": 2}));
-    assert_eq!(claim_body(150, 1), json!({"running": 99, "capacity": 1}));
+    assert_eq!(claim_body(0, 2, false), json!({"running": 0, "capacity": 2}));
+    assert_eq!(claim_body(150, 1, false), json!({"running": 99, "capacity": 1}));
+    // Said only by a PC that runs unsigned requests in the box.
+    assert_eq!(claim_body(0, 2, true), json!({"running": 0, "capacity": 2, "box": true}));
+    assert_eq!(heartbeat_body(&[], 0, 2, true), json!({"ids": [], "running": 0, "capacity": 2, "box": true}));
     let many: Vec<String> = (0..25).map(|i| format!("{i:08}-0000-0000-0000-000000000000")).collect();
     let mut ids: Vec<&str> = many.iter().map(String::as_str).collect();
     ids.insert(0, "inapp-token");
     ids.insert(1, "");
-    let body = heartbeat_body(&ids, 2, 3);
+    let body = heartbeat_body(&ids, 2, 3, false);
     assert_eq!(body["running"], json!(2));
     assert_eq!(body["capacity"], json!(3));
     let sent = body["ids"].as_array().unwrap();
     assert_eq!(sent.len(), 20);
     assert_eq!(sent[0], json!(many[0]));
     assert!(sent.iter().all(|id| uuid(id.as_str().unwrap())));
-    assert_eq!(heartbeat_body(&[SESSION], 1, 2), json!({"ids": [SESSION], "running": 1, "capacity": 2}));
+    assert_eq!(heartbeat_body(&[SESSION], 1, 2, false), json!({"ids": [SESSION], "running": 1, "capacity": 2}));
 }
 #[test]
 fn beat_ids_keep_every_watched_request_and_the_blocking_one() {
@@ -1079,6 +1123,8 @@ fn only_runs_found_by_their_folder_hold_claims_back() {
     assert!(!waits_for_session(&[]));
     // A hidden console's run is found by the process tree of its console: it does not hold claims back.
     assert!(!waits_for_session(&[burst_run("a", "remote", ""), burst_run("b", "inapp", SESSION)]));
+    // The box reports its conversation with its result.
+    assert!(!waits_for_session(&[burst_run("a", "box", "")]));
     assert!(waits_for_session(&[burst_run("a", "remote", SESSION), burst_run("b", "inapp", "")]));
     assert!(waits_for_session(&[burst_run("c", "desktop", "")]));
 }
@@ -1327,4 +1373,78 @@ fn the_desktop_app_is_not_opened_when_it_is_missing() {
         log.write(line);
         assert_eq!(log.revision, before + 1, "{line}");
     }
+}
+/// The box end to end except for the hidden console (it starts this program, which is the test runner here): a claim
+/// without a signature, the job with a stand-in for Claude Code, the result, and a reply to the same conversation.
+#[test]
+fn a_box_request_runs_with_its_limits_and_goes_on_with_a_reply() {
+    const BOXED: &str = "cccccccc-3333-4333-8333-cccccccccccc";
+    let tmp = Temp::new();
+    if claude::pwsh(&rec(json!({}))).is_none() {
+        eprintln!("skipped: PowerShell 7 (pwsh.exe) was not found on this PC");
+        return;
+    }
+    // Answers with its own folder and arguments.
+    fs::write(
+        tmp.join("fake-claude.ps1"),
+        format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8\n$said = \"$(Get-Location)`n$($args -join ' ')\"\nSet-Content -LiteralPath note.txt -Value x\n@{{result=$said;is_error=$false;session_id='{SESSION}'}} | ConvertTo-Json -Compress\n"),
+    )
+    .unwrap();
+    let config = json!({"claude_path": tmp.join("fake-claude.ps1"), "require_signature": true, "unsigned_box": true});
+    fs::write(tmp.join("config.json"), config.to_string()).unwrap();
+    let mut claim = json!({"id": BOXED, "box": true, "prompt": "test only", "model": "haiku", "effort": "low", "goal": {"title": "t"}});
+    for resumed in [false, true] {
+        if resumed {
+            claim["claude_session_id"] = json!(SESSION);
+        }
+        let request = signing::dispatch(&tmp.path, rec(claim.clone()), |r| r).unwrap();
+        let settings = claude::settings_file(&tmp.path).unwrap();
+        let folder = tmp.join("box").join(BOXED);
+        fs::create_dir_all(&folder).unwrap();
+        let path = tmp.join("box-job-test.dpapi");
+        let job = json!({"id": BOXED, "claude": tmp.join("fake-claude.ps1"), "args": safebox::args(&request, &settings)});
+        winapi::write_protected(&path, &job.to_string()).unwrap();
+        assert_eq!(safebox::job(&tmp.path, &path), Ok(0));
+        assert!(!path.exists(), "the job file goes before Claude starts");
+        let run = runs::base(&request, "box", now_ms(), vec![]);
+        let got = safebox::poll(&tmp.path, &run, "", now_ms()).unwrap().expect("finished");
+        assert_eq!(got["status"], "done", "{got}");
+        let said = got["result"].as_str().unwrap();
+        let mut lines = said.lines();
+        assert!(lines.next().unwrap().ends_with(&format!("\\box\\{BOXED}")), "{said}");
+        assert!(lines.next().unwrap().contains("--restricted --safe-mode --strict-mcp-config"), "{said}");
+        assert_eq!(said.contains(&format!("--resume {SESSION}")), resumed, "{said}");
+        assert!(said.contains("【箱に残したファイル】1 個"), "{said}");
+        safebox::remember(&tmp.path, BOXED, &got);
+        safebox::finished(&tmp.path, BOXED);
+    }
+    // A job file that is not for a request ID never names a folder or a file.
+    let path = tmp.join("box-job-test.dpapi");
+    winapi::write_protected(&path, &json!({"id": "..\\outside", "claude": "x", "args": []}).to_string()).unwrap();
+    assert!(safebox::job(&tmp.path, &path).is_err());
+}
+/// When the box cannot start (here: this test runner is not the receiver's program, and Claude Code is missing) the
+/// request fails with the reason; it is never run the usual way.
+#[test]
+fn a_box_that_cannot_start_fails_the_request() {
+    const BOXED: &str = "cccccccc-3333-4333-8333-cccccccccccc";
+    let tmp = Temp::new();
+    let server = FakeServer::start(json!({"id": BOXED, "box": true, "prompt": "test only", "goal": {"title": "t"}}), "204 No Content");
+    let mut receiver = receiver_watching_one_run(&tmp, server.port);
+    let mut config = read_record(&tmp.join("config.json")).unwrap();
+    put(&mut config, "require_signature", true);
+    put(&mut config, "unsigned_box", true);
+    fs::write(tmp.join("config.json"), Value::Object(config).to_string()).unwrap();
+    // A file where the box folder belongs.
+    fs::write(tmp.join("box"), "x").unwrap();
+    assert!(receiver.cycle());
+    let calls = server.calls();
+    let claim = calls.iter().find(|(p, _)| p == "/api/machine/claim").expect("claimed");
+    assert_eq!(claim.1, json!({"running": 1, "capacity": 2, "box": true}));
+    let finish = format!("/api/machine/requests/{BOXED}/finish");
+    let sent = calls.iter().find(|(p, _)| *p == finish).expect("finished");
+    assert_eq!((sent.1["status"].as_str(), sent.1["error"].as_str()), (Some("failed"), Some(safebox::UNAVAILABLE)));
+    assert_eq!(receiver.read_runs().unwrap().len(), 1, "only the run watched before");
+    let log = fs::read_to_string(tmp.join("receiver.log")).unwrap();
+    assert!(log.contains("Box run unavailable; not started.") && !log.contains("Request started."), "{log}");
 }

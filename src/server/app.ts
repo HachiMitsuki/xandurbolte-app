@@ -6,12 +6,15 @@ import {
   DEFAULT_SIGNUP_DAILY_LIMIT, DEFAULT_SIGNUP_IP_HOURLY_LIMIT, DEFAULT_SIGNUP_TOTAL_LIMIT,
   isSignupOpen, isTrusted, readLimit, signupIpHash,
 } from './access';
-import { hashPassword, PASSWORD_ITERATIONS, verifyPassword } from './password';
-import { createSession, hashSessionToken, SESSION_COOKIE, SESSION_COOKIE_OPTIONS, SESSION_MAX_AGE, validSessionToken } from './session';
+import { hashPassword } from './password';
+import { checkPassword, loginWaitMessage } from './password-check';
+import { createPasswordRoutes } from './password-routes';
+import { createPasswordSession, createSession, hashSessionToken, SESSION_COOKIE, SESSION_COOKIE_OPTIONS, SESSION_MAX_AGE, validSessionToken } from './session';
 import { createD1Stores } from './stores/d1';
 import type { SignupLimits, Stores, UserRecord, UserStore } from './stores/types';
 import { parseAllowedEmails, readCredentials } from './validation';
 import { createSigningRoutes } from './request-signing';
+import { createPasskeyRoutes } from './passkey-routes';
 import { createGoalRoutes } from './goals';
 import { createUpdateRoutes } from './update';
 import { createMcpRoutes } from './mcp';
@@ -224,13 +227,10 @@ export function createApp(options: PushRuntime & { stores?: Stores; now?: () => 
     if (!credentials) return c.json({ error: 'メールアドレスと10〜200文字のパスワードを入力してください。' }, 400);
     const stores = c.get('stores');
     const user = await stores.users.findByEmail(credentials.email);
-    // 存在しないメールも同じ回数の PBKDF2 を通す。これは認証用の秘密値ではない。
-    const matches = await verifyPassword(credentials.password, {
-      hash: user?.password_hash ?? '0'.repeat(64), salt: user?.password_salt ?? '0'.repeat(32),
-      iterations: user?.password_iterations ?? PASSWORD_ITERATIONS,
-    });
-    if (!user || !matches) return c.json({ error: invalidCredentials }, 401);
-    const token = await createSession(stores.sessions, user.id, now());
+    const checked = await checkPassword(c, now(), { email: credentials.email }, user, credentials.password);
+    if (typeof checked === 'number') return c.json({ error: loginWaitMessage(checked) }, 429, { 'Retry-After': String(checked) });
+    const token = user && checked === 'ok' ? await createPasswordSession(stores.sessions, user, now()) : null;
+    if (!user || !token) return c.json({ error: invalidCredentials }, 401);
     setCookie(c, SESSION_COOKIE, token, { ...SESSION_COOKIE_OPTIONS, maxAge: SESSION_MAX_AGE });
     return c.json({ user: sessionUser(c.env, user) });
   });
@@ -266,6 +266,8 @@ export function createApp(options: PushRuntime & { stores?: Stores; now?: () => 
   app.route('/api/push', createPushRoutes(now, options));
   app.route('/api/update', createUpdateRoutes(now, options.fetch ?? fetch));
   app.route('/api', createSigningRoutes(now));
+  app.route('/api', createPasskeyRoutes(now, sessionUser));
+  app.route('/api', createPasswordRoutes(now));
   app.route('/api', createGoalRoutes(now, options));
   app.route('/api/machine', createMachineRoutes(now, options));
   // ログインも鍵も要らない（つなぐ鍵がその代わり）。/api/machine/* の鍵の確かめの外に置く。

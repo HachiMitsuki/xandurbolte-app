@@ -207,59 +207,60 @@ pub fn invoke(config: &Record, dir: &Path, request: &Record, key: &str) -> Value
         let settings = settings_file(dir)?;
         let mut cmd = command(config, s(config, "claude_path"), false)?;
         no_window(&mut cmd);
-        cmd.args(args(request, false, &settings))
-            .current_dir(s(config, "working_directory"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(|_| ())?;
-        let mut stdout = child.stdout.take().ok_or(())?;
-        let mut stderr = child.stderr.take().ok_or(())?;
-        let out = thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stdout.read_to_end(&mut bytes).map(|_| bytes).map_err(|_| ())
-        });
-        // The start of the error output is kept only to tell a login failure printed instead of JSON.
-        let err = thread::spawn(move || {
-            let mut head = Vec::new();
-            (&mut stderr).take(16384).read_to_end(&mut head).map_err(|_| ())?;
-            std::io::copy(&mut stderr, &mut std::io::sink()).map(|_| head).map_err(|_| ())
-        });
-        let start = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(code)) => break Ok(code),
-                Ok(None) if start.elapsed() < Duration::from_secs(3600) => thread::sleep(Duration::from_millis(100)),
-                Ok(None) => break Err(true),
-                Err(_) => break Err(false),
-            }
-        };
-        match status {
-            Ok(code) => {
-                let raw = out.join().map_err(|_| ())??;
-                let head = err.join().map_err(|_| ())??;
-                let raw = String::from_utf8_lossy(&raw);
-                parse_output(&raw, code.success(), request, key).or_else(|()| {
-                    not_json_login(&raw, &String::from_utf8_lossy(&head), code.success(), request, key).ok_or(())
-                })
-            }
-            Err(timeout) => {
-                winapi::kill_tree(child.id());
-                let _ = child.kill();
-                let stopped = Instant::now();
-                while matches!(child.try_wait(), Ok(None)) && stopped.elapsed() < Duration::from_secs(10) {
-                    thread::sleep(Duration::from_millis(100));
-                }
-                // Pipe readers own their handles and drain asynchronously even if a child resists termination.
-                if timeout {
-                    Ok(failed(s(request, "claude_session_id"), "Claude timed out after 60 minutes."))
-                } else {
-                    Err(())
-                }
-            }
-        }
+        cmd.args(args(request, false, &settings)).current_dir(s(config, "working_directory"));
+        collect(cmd, request, key)
     };
     run().unwrap_or_else(|_| fallback())
+}
+/// Runs a headless Claude (`-p --output-format json`) to its end, at most 60 minutes, and reads its answer.
+pub fn collect(mut cmd: Command, request: &Record, key: &str) -> Result<Value> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|_| ())?;
+    let mut stdout = child.stdout.take().ok_or(())?;
+    let mut stderr = child.stderr.take().ok_or(())?;
+    let out = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes).map(|_| bytes).map_err(|_| ())
+    });
+    // The start of the error output is kept only to tell a login failure printed instead of JSON.
+    let err = thread::spawn(move || {
+        let mut head = Vec::new();
+        (&mut stderr).take(16384).read_to_end(&mut head).map_err(|_| ())?;
+        std::io::copy(&mut stderr, &mut std::io::sink()).map(|_| head).map_err(|_| ())
+    });
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(code)) => break Ok(code),
+            Ok(None) if start.elapsed() < Duration::from_secs(3600) => thread::sleep(Duration::from_millis(100)),
+            Ok(None) => break Err(true),
+            Err(_) => break Err(false),
+        }
+    };
+    match status {
+        Ok(code) => {
+            let raw = out.join().map_err(|_| ())??;
+            let head = err.join().map_err(|_| ())??;
+            let raw = String::from_utf8_lossy(&raw);
+            parse_output(&raw, code.success(), request, key).or_else(|()| {
+                not_json_login(&raw, &String::from_utf8_lossy(&head), code.success(), request, key).ok_or(())
+            })
+        }
+        Err(timeout) => {
+            winapi::kill_tree(child.id());
+            let _ = child.kill();
+            let stopped = Instant::now();
+            while matches!(child.try_wait(), Ok(None)) && stopped.elapsed() < Duration::from_secs(10) {
+                thread::sleep(Duration::from_millis(100));
+            }
+            // Pipe readers own their handles and drain asynchronously even if a child resists termination.
+            if timeout {
+                Ok(failed(s(request, "claude_session_id"), "Claude timed out after 60 minutes."))
+            } else {
+                Err(())
+            }
+        }
+    }
 }
 pub fn remote_job(config_dir: &Path, path: &Path, home: &Path) -> Result<i32> {
     let raw = winapi::read_protected(path)?;
