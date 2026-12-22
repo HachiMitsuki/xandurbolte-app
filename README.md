@@ -60,7 +60,9 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 | `FREE_GOAL_LIMIT` | 無料の人（許可リスト以外）が持てるゴールの数（消した分は数えない・完了したゴールは数える） | 100 |
 | `FREE_TEAM_LIMIT` | 無料の人（許可リスト以外）が作れるグループの数（消した分は数えない・参加するだけなら数えない） | 3 |
 
-上限は 0 以上の整数で、0 はその上限を使わない。ゴールとグループの上限は、`open` のときだけ、許可リスト以外の人に掛かります（許可リストの人は有料プラン相当の「上限なし」）。登録人数の上限（`SIGNUP_*`）は、メール確認が無い間の荒らし除けです。メールを送る仕組み（メール確認・パスワードの再設定）と、自分でアカウントを消す機能は、まだありません。
+上限は 0 以上の整数で、0 はその上限を使わない。ゴールとグループの上限は、`open` のときだけ、許可リスト以外の人に掛かります（許可リストの人は有料プラン相当の「上限なし」）。登録人数の上限（`SIGNUP_*`）は、メール確認が無い間の荒らし除けです。メールを送る仕組み（メール確認・忘れたパスワードの再設定）と、自分でアカウントを消す機能は、まだありません。
+
+パスワードは、続けて間違えるとしばらく確かめなくなります（同じ人・同じ回線で 15 分に 5 回など。設定は要りません）。パスワードは「設定」の「パスワード」で変えられます。決まりは `docs/password-limits.md`。
 
 ## フォルダの地図
 
@@ -593,8 +595,9 @@ finishのstatusはdone/waiting/failed、resultは0〜20000文字、errorはnull�
 
 - **流れ**: Claude の会話が結果で終わったら（返事待ち・失敗のときは確かめない）、受付役がそのパソコンの作業フォルダで PowerShell 7 から 10 分まで動かし、終わりの番号が 0 なら合格。落ちたら、出力の最後（2,000 字・鍵は伏せる）を付けて**同じ会話に 1 回だけ**「この確かめが通るように直して」と送り（返事の続きと同じ道）、もう一度動かします。また落ちたら依頼を失敗にし、知らせ箱に `check_failed`（コマンドと出力の最後 2 行）を入れます
 - **残る物**: 結果のコメントの先頭に「確かめ（コマンド）: 合格」（2 回目なら「落ちたので直させて 2 回目で合格」）か「2 回とも不合格。出力の最後: …」。依頼の欄 `check_status`（passed・failed）・`check_output`（4000 字まで）・`check_attempts`（動かした回数）。依頼のコメントにはコマンドの全文が出ます（あとで何が動いたか見えるように）
-- **使える物だけ**: コマンドは Claude の安全の決まり（フック）を通らずにパソコンで動くので、確かめに使う道具だけを許します。1 行・500 字まで。先頭は `npm`（`test`・`run`。入れる・消す・送る物は不可）・`node`（`.js` などのファイルか `--test`。`-e` などの式は不可）・`cargo`（`test`・`check`・`build`・`clippy`・`fmt`。`run`・`install` は不可）・`pytest`・`python`（`.py` のファイルか `-m pytest`・`-m unittest`）・`Test-Path`（あれば合格）・`git`（`diff`・`status`・`log`・`show`）。`; | & \` $ ( ) < >` と改行は使えません。サーバーが依頼を受けるときに確かめ、受付役も動かす前にもう一度確かめます（同じ決まり: `checkCommandProblem` と `receiver-rs/src/check.rs`）
-- **例**: `npm test`・`cargo test --offline --manifest-path D:\Repos\app\Cargo.toml`・`Test-Path projects\成果物.xlsx`・`git -C D:\Repos\app diff --exit-code`
+- **使える物だけ**: コマンドは Claude の安全の決まり（フック）を通らずにパソコンで動くので、確かめに使う道具だけを許します。1 行・500 字まで。先頭は `npm`（`test`・`run`。入れる・消す・送る物は不可）・`node`（`.js` などのファイルか `--test`。`-e` などの式は不可）・`cargo`（`test`・`check`・`build`・`clippy`・`fmt`。`run`・`install` は不可）・`pytest`・`python`（`.py` のファイルか `-m pytest`・`-m unittest`）・`Test-Path`（あれば合格）・`git`（`diff`・`status`・`log`・`show`）。`; | & \` $ ( ) < >` と改行は使えません。サーバーが依頼を受けるときに確かめ、受付役も動かす前にもう一度確かめます（同じ決まり: `checkCommandProblem` と `receiver-rs/src/check/rules.rs`）
+- **署名の無い依頼では、もっと狭い形だけ**（2026-12-22 から。新しい受け取り役が要ります）: 作業フォルダの中の物を、よく使う指定だけで確かめる形に限ります。合わない物が付いた依頼は、AI を動かす前に理由を付けて断ります。**自由に書くには**、「依頼に署名を求める」を入れて署名するか、そのパソコンで受け取り役に `--check-mode free` を打ちます（戻すのは `strict`。サーバーからは変えられません）。囲いの中の Codex で動かすパソコンでは、署名が無いとき使えるのは `Test-Path` だけです。くわしい表と残る穴は `receiver-rs/README.md` の「確かめコマンドの 2 つの形」
+- **例**: `npm test`・`cargo test --offline`・`Test-Path projects\成果物.xlsx`・`git diff --exit-code`。署名した依頼なら、ほかの場所も書けます: `cargo test --offline --manifest-path D:\Repos\app\Cargo.toml`・`git -C D:\Repos\app diff --exit-code`
 - **受付役**: 新しい Rust 版（1.6.0 から）だけが確かめます。見えない窓の形と画面なしの形の両方で動きます（アプリの中で動かす形は確かめません）。古い受付役は確かめず、今までどおり Claude の返事で終わります
 - 表の更新: `0017_check_command`（依頼に `check_command`・`check_status`・`check_output`・`check_attempts` を足すだけ。今ある依頼は確かめなし）
 

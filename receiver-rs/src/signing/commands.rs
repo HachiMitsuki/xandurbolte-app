@@ -8,6 +8,8 @@ pub enum Command {
     Trust,
     Remove(String),
     Mode(Unsigned),
+    /// `--check-mode free|strict`: what the check command of an unsigned request may be (check.rs).
+    FreeCheck(bool),
 }
 /// What this PC does with a request that has no signature (`--signature-mode`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,11 +69,21 @@ fn execute(dir: &Path, cmd: &Command) -> Result<()> {
         println!("{}", describe(&config)?);
         return Ok(());
     }
+    if let Command::FreeCheck(free) = cmd {
+        if *free {
+            util::put(&mut config, "unsigned_check", "free");
+        } else {
+            config.remove("unsigned_check");
+        }
+        save(&config_path, &config)?;
+        println!("{}", describe(&config)?);
+        return Ok(());
+    }
     let path = dir.join("signers.json");
     let mut store = load(&path)?;
     let entries = signers(&store)?;
     match cmd {
-        Command::Mode(_) => unreachable!(),
+        Command::Mode(_) | Command::FreeCheck(_) => unreachable!(),
         Command::List => {
             println!("{} / 登録数 {}", describe(&config)?, entries.len());
             for entry in entries {
@@ -95,7 +107,8 @@ fn execute(dir: &Path, cmd: &Command) -> Result<()> {
 
 fn describe(config: &Record) -> Result<String> {
     let place = if safebox::enabled(config) { "（箱の依頼だけは、署名なしでも箱の中で動かします）" } else { "" };
-    Ok(format!("require_signature = {}{place}", required(config)?))
+    let check = if check::free_for_unsigned(config) { "自由" } else { "決まった形だけ" };
+    Ok(format!("require_signature = {}{place} / 署名の無い依頼の確かめコマンド = {check}", required(config)?))
 }
 
 fn select(entries: &[Value], input: &str) -> Result<usize> {
@@ -257,6 +270,8 @@ mod tests {
             ("--signature-mode require", Command::Mode(Unsigned::Refuse)),
             ("--signature-mode box", Command::Mode(Unsigned::Box)),
             ("--signature-mode allow", Command::Mode(Unsigned::Run)),
+            ("--check-mode free", Command::FreeCheck(true)),
+            ("--check-mode strict", Command::FreeCheck(false)),
         ] {
             assert_eq!(parse(args).unwrap().mode, Mode::Signing(expected));
         }
@@ -265,6 +280,9 @@ mod tests {
             "--signers --trust-signers",
             "--untrust-signer",
             "--signature-mode yes",
+            "--check-mode",
+            "--check-mode off",
+            "--check-mode free --once",
         ] {
             assert!(parse(args).is_err());
         }
@@ -296,6 +314,14 @@ mod tests {
             assert_eq!(settings["runner"], "codex");
             assert_eq!(required(&settings), Ok(require));
             assert!(!settings.contains_key("unsigned_box"));
+        }
+        // The form of the check commands is a setting of its own: the signature settings stay as they are.
+        execute(dir, &Command::Mode(Unsigned::Refuse)).unwrap();
+        for free in [true, false] {
+            execute(dir, &Command::FreeCheck(free)).unwrap();
+            let settings = load(&path).unwrap();
+            assert_eq!(check::free_for_unsigned(&settings), free);
+            assert_eq!((settings["runner"].as_str(), required(&settings)), (Some("codex"), Ok(true)));
         }
         // The box is not switched on for Codex, nor without a Claude Code that knows it; the settings stay as they are.
         for config in [r#"{"runner":"codex"}"#, r#"{"claude_path":"C:\\none\\claude.exe"}"#, "{}"] {

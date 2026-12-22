@@ -95,5 +95,9 @@ export const bundledMigrations: readonly { name: string; sql: string }[] = [
   {
     "name": "0025_passkeys.sql",
     "sql": "-- ログインのパスキー。足すだけで、既存の表と行は変えない。\n-- パスキーは登録した住所（rp_id）でしか働かないので、行に残してログインで突き合わせる。\nCREATE TABLE passkeys (\n  id TEXT PRIMARY KEY,\n  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n  rp_id TEXT NOT NULL,\n  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 60),\n  alg INTEGER NOT NULL CHECK (alg IN (-7, -257)),\n  public_key TEXT NOT NULL,\n  sign_count INTEGER NOT NULL DEFAULT 0,\n  -- 登録時の旗 BE（写しを作れる鍵なら 1）。ログインで突き合わせる。\n  backup_eligible INTEGER NOT NULL CHECK (backup_eligible IN (0, 1)),\n  created_at TEXT NOT NULL,\n  last_used_at TEXT\n);\nCREATE INDEX idx_passkeys_user ON passkeys(user_id, created_at);\n\n-- 合言葉（challenge）の署名に使う乱数。1 行だけ。\nCREATE TABLE passkey_secret (\n  id INTEGER PRIMARY KEY CHECK (id = 1),\n  secret TEXT NOT NULL\n);\n\n-- 使い終わった合言葉。同じ合言葉を 2 回通さないため。期限が切れた行は消す。\nCREATE TABLE passkey_used_challenges (\n  hash TEXT PRIMARY KEY,\n  expires_at TEXT NOT NULL\n);\n"
+  },
+  {
+    "name": "0026_password_attempts.sql",
+    "sql": "-- パスワードの確かめの回数制限。足すだけで、既存の表と行は変えない。\n-- 確かめる前に 1 行足し、合っていたら消す（残るのは失敗だけ）。1 時間たった行は、次の確かめのときに消す。\n-- メール・回線（IP）はそのまま残さず、サーバーの乱数を混ぜた印（HMAC-SHA-256）だけを入れる。\n-- id は受け付けた順の番号。合っていたときに、あとから来た分まで消さないために使う（番号は使い回さない）。\nCREATE TABLE password_attempts (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  who_hash TEXT NOT NULL,\n  ip_hash TEXT NOT NULL,\n  created_at TEXT NOT NULL\n);\nCREATE INDEX idx_password_attempts_who ON password_attempts(who_hash, created_at);\nCREATE INDEX idx_password_attempts_ip ON password_attempts(ip_hash, created_at);\nCREATE INDEX idx_password_attempts_time ON password_attempts(created_at);\n"
   }
 ];

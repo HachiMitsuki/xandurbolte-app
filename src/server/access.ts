@@ -49,6 +49,24 @@ export function readLimit(value: string | undefined, fallback: number): number {
   return Number.isSafeInteger(number) ? number : fallback;
 }
 
+/** IPv6 は同じ /64 でまとめる。ヘッダーのない要求にも共通の上限を掛ける。 */
+export function ipBucket(ip: string | undefined): string {
+  const value = ip?.trim() || 'unknown';
+  if (!value.includes(':')) return value;
+  const address = value.split('%', 1)[0]!;
+  if (!/^[0-9a-f:.]+$/i.test(address)) return value;
+  // URL で IPv6 を検証し、小文字・先頭のゼロなしの形にそろえてから :: を展開する。
+  let canonical: string;
+  try { canonical = new URL(`https://[${address}]/`).hostname.slice(1, -1); } catch { return value; }
+  const [left, right] = canonical.split('::');
+  const groups = left ? left.split(':') : [];
+  if (right !== undefined) {
+    const tail = right ? right.split(':') : [];
+    groups.push(...Array(8 - groups.length - tail.length).fill('0'), ...tail);
+  }
+  return groups.slice(0, 4).join(':') + '::/64';
+}
+
 /** 回線の印。生の IP は保存せず、UTC の日付を混ぜて日をまたぐと別の印にする（長く追えない）。 */
 export async function signupIpHash(ip: string, now: Date): Promise<string> {
   const day = now.toISOString().slice(0, 10);

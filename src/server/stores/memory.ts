@@ -6,6 +6,7 @@ import { createMemoryLineNotificationStore } from './line-notifications';
 import { createMemoryTeamStores } from './teams-memory';
 import { withinSignupLimits } from './signup-limits';
 import { createMemoryPasskeyStore } from './passkeys-memory';
+import { createMemoryPasswordAttemptStore } from './password-attempts';
 
 /** テストごとに独立した保管庫を作る。実際の DB や外部サービスは不要。 */
 export function createMemoryStores(): Stores {
@@ -29,6 +30,7 @@ export function createMemoryStores(): Stores {
   return {
     grokQuestions: createMemoryGrokQuestionStore(),
     passkeys: createMemoryPasskeyStore(users),
+    passwordAttempts: createMemoryPasswordAttemptStore(),
     lineNotifications: createMemoryLineNotificationStore(),
     ...goalStores,
     ...createMemoryClaudeStores(goalStores, goalState, users, keys, machines),
@@ -159,6 +161,15 @@ export function createMemoryStores(): Stores {
         users.set(user.id, { ...user, signing_required: 0 });
         return true;
       },
+      async changePassword(readHash, next, session) {
+        const user = users.get(session.user_id);
+        if (!user || user.password_hash !== readHash) return false;
+        if (sessions.has(session.id)) throw new Error('Duplicate session ID');
+        Object.assign(user, { password_hash: next.hash, password_salt: next.salt, password_iterations: next.iterations });
+        for (const [id, old] of sessions) if (old.user_id === user.id) sessions.delete(id);
+        sessions.set(session.id, { ...session });
+        return true;
+      },
       // 足せるかの確かめから goals.create まで await をはさまない（同時に呼んでも 1 件。D1 版の 1 回の batch と同じ）。
       async offerConnectGoal(goal, goalLimit, mode) {
         const user = users.get(goal.user_id);
@@ -180,10 +191,12 @@ export function createMemoryStores(): Stores {
     },
     sessions: {
       async findById(id) { return copy(sessions.get(id)); },
-      async create(session) {
+      async create(session, readHash) {
+        if (readHash !== undefined && users.get(session.user_id)?.password_hash !== readHash) return false;
         if (!users.has(session.user_id)) throw new Error('Unknown user ID');
         if (sessions.has(session.id)) throw new Error('Duplicate session ID');
         sessions.set(session.id, { ...session });
+        return true;
       },
       async delete(id) { sessions.delete(id); },
     },

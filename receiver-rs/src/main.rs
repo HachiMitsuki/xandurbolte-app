@@ -100,6 +100,14 @@ fn parse_args(args: Vec<OsString>, default: PathBuf) -> std::result::Result<Opti
                 };
                 modes.push(Mode::Signing(signing::Command::Mode(mode)));
             }
+            "--check-mode" => {
+                let free = match value()?.to_str() {
+                    Some("free") => true,
+                    Some("strict") => false,
+                    _ => return Err(app),
+                };
+                modes.push(Mode::Signing(signing::Command::FreeCheck(free)));
+            }
             "--remote-job" => modes.push(Mode::Remote(PathBuf::from(value()?))),
             "--box-job" => modes.push(Mode::Box(PathBuf::from(value()?))),
             "--watch-in-app" => modes.push(Mode::Watch(1740)),

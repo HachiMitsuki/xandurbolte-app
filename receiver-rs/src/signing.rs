@@ -1,5 +1,5 @@
 use crate::{
-    safebox,
+    check, safebox,
     util::{self, atomic, now_ms, read_record, s, uuid, Record},
 };
 use ring::{digest, signature};
@@ -354,6 +354,12 @@ fn prepare(dir: &Path, request: &mut Record) -> Result<()> {
         }
         if require {
             return Err(NO_SIGNATURE);
+        }
+        // Said before the AI starts, not after an hour of work when the check would have run.
+        let command = s(request, "check_command").trim();
+        let why = check::refusal(&config, command, check::free_for_unsigned(&config));
+        if let Some(why) = why.filter(|_| !command.is_empty()) {
+            return Err(why);
         }
         return if request.get("prompt").is_some_and(Value::is_string) {
             Ok(())
