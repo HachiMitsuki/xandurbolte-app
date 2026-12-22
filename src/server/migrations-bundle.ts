@@ -87,5 +87,13 @@ export const bundledMigrations: readonly { name: string; sql: string }[] = [
   {
     "name": "0023_machine_created_by_key.sql",
     "sql": "-- MCP でパソコンを足した AI の鍵を記録し、その鍵を取り消すときにパソコンも外す。\n-- 画面や「PCとつなぐ」で足したパソコンと、以前からあるパソコンは NULL のまま、どの鍵にも結ばない。\nALTER TABLE machines ADD COLUMN created_by_key_id TEXT;\nCREATE INDEX idx_machines_created_by_key ON machines(created_by_key_id) WHERE created_by_key_id IS NOT NULL;\n"
+  },
+  {
+    "name": "0024_request_box.sql",
+    "sql": "-- 箱（署名なしで動かしてよい依頼。docs/request-signing.md §9）。足すだけで、今ある依頼とパソコンは 0（今までどおり）になる。\n-- claude_requests.box: 1 なら、箱を許しているパソコンだけが取り、受け取り役が箱（コマンドも外のファイルも使えない形）の中で動かす。\n-- machines.box: 受け取り役が最後に送った「箱の依頼を受け付けている」。決めるのはパソコンの設定で、サーバーからは変えられない。\nALTER TABLE claude_requests ADD COLUMN box INTEGER NOT NULL DEFAULT 0 CHECK (box IN (0, 1));\nALTER TABLE machines ADD COLUMN box INTEGER NOT NULL DEFAULT 0 CHECK (box IN (0, 1));\n"
+  },
+  {
+    "name": "0025_passkeys.sql",
+    "sql": "-- ログインのパスキー。足すだけで、既存の表と行は変えない。\n-- パスキーは登録した住所（rp_id）でしか働かないので、行に残してログインで突き合わせる。\nCREATE TABLE passkeys (\n  id TEXT PRIMARY KEY,\n  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n  rp_id TEXT NOT NULL,\n  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 60),\n  alg INTEGER NOT NULL CHECK (alg IN (-7, -257)),\n  public_key TEXT NOT NULL,\n  sign_count INTEGER NOT NULL DEFAULT 0,\n  -- 登録時の旗 BE（写しを作れる鍵なら 1）。ログインで突き合わせる。\n  backup_eligible INTEGER NOT NULL CHECK (backup_eligible IN (0, 1)),\n  created_at TEXT NOT NULL,\n  last_used_at TEXT\n);\nCREATE INDEX idx_passkeys_user ON passkeys(user_id, created_at);\n\n-- 合言葉（challenge）の署名に使う乱数。1 行だけ。\nCREATE TABLE passkey_secret (\n  id INTEGER PRIMARY KEY CHECK (id = 1),\n  secret TEXT NOT NULL\n);\n\n-- 使い終わった合言葉。同じ合言葉を 2 回通さないため。期限が切れた行は消す。\nCREATE TABLE passkey_used_challenges (\n  hash TEXT PRIMARY KEY,\n  expires_at TEXT NOT NULL\n);\n"
   }
 ];

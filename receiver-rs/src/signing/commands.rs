@@ -7,7 +7,17 @@ pub enum Command {
     List,
     Trust,
     Remove(String),
-    Require(bool),
+    Mode(Unsigned),
+}
+/// What this PC does with a request that has no signature (`--signature-mode`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unsigned {
+    /// `require`: refused.
+    Refuse,
+    /// `box`: refused, except a request made for the box, which runs in it (safebox.rs).
+    Box,
+    /// `allow`: runs like a signed one.
+    Run,
 }
 
 #[cfg(windows)]
@@ -42,19 +52,28 @@ pub fn run(dir: &Path, cmd: &Command) -> i32 {
 fn execute(dir: &Path, cmd: &Command) -> Result<()> {
     let config_path = dir.join("config.json");
     let mut config = read_record(&config_path).map_err(|_| CONFIG_ERROR)?;
-    if let Command::Require(require) = cmd {
-        util::put(&mut config, "require_signature", *require);
+    if let Command::Mode(mode) = cmd {
+        if *mode == Unsigned::Box {
+            safebox::supported(&config)?;
+        }
+        // A receiver from before the box only knows require_signature, so with `box` it refuses every unsigned request.
+        util::put(&mut config, "require_signature", *mode != Unsigned::Run);
+        if *mode == Unsigned::Box {
+            util::put(&mut config, "unsigned_box", true);
+        } else {
+            config.remove("unsigned_box");
+        }
         save(&config_path, &config)?;
-        println!("require_signature = {require}");
+        println!("{}", describe(&config)?);
         return Ok(());
     }
     let path = dir.join("signers.json");
     let mut store = load(&path)?;
     let entries = signers(&store)?;
     match cmd {
-        Command::Require(_) => unreachable!(),
+        Command::Mode(_) => unreachable!(),
         Command::List => {
-            println!("require_signature = {} / 登録数 {}", required(&config)?, entries.len());
+            println!("{} / 登録数 {}", describe(&config)?, entries.len());
             for entry in entries {
                 let key = trusted_key(entry)?;
                 println!("{}  {}  {}", label(entry), fingerprint(&key.id), key.id);
@@ -72,6 +91,11 @@ fn execute(dir: &Path, cmd: &Command) -> Result<()> {
         }
         Command::Trust => trust(dir, &config, &path, store),
     }
+}
+
+fn describe(config: &Record) -> Result<String> {
+    let place = if safebox::enabled(config) { "（箱の依頼だけは、署名なしでも箱の中で動かします）" } else { "" };
+    Ok(format!("require_signature = {}{place}", required(config)?))
 }
 
 fn select(entries: &[Value], input: &str) -> Result<usize> {
@@ -230,8 +254,9 @@ mod tests {
             ("--signers", Command::List),
             ("--trust-signers", Command::Trust),
             ("--untrust-signer FE22-D40D", Command::Remove("FE22-D40D".into())),
-            ("--signature-mode require", Command::Require(true)),
-            ("--signature-mode allow", Command::Require(false)),
+            ("--signature-mode require", Command::Mode(Unsigned::Refuse)),
+            ("--signature-mode box", Command::Mode(Unsigned::Box)),
+            ("--signature-mode allow", Command::Mode(Unsigned::Run)),
         ] {
             assert_eq!(parse(args).unwrap().mode, Mode::Signing(expected));
         }
@@ -261,11 +286,22 @@ mod tests {
         assert!(signers(&load(&path).unwrap()).unwrap().is_empty());
         let path = dir.join("config.json");
         std::fs::write(&path, r#"{"runner":"codex"}"#).unwrap();
-        for mode in [true, false] {
-            execute(dir, &Command::Require(mode)).unwrap();
+        for (mode, require) in [(Unsigned::Refuse, true), (Unsigned::Run, false)] {
+            // Both switch the box off.
+            let mut settings = load(&path).unwrap();
+            util::put(&mut settings, "unsigned_box", true);
+            save(&path, &settings).unwrap();
+            execute(dir, &Command::Mode(mode)).unwrap();
             let settings = load(&path).unwrap();
             assert_eq!(settings["runner"], "codex");
-            assert_eq!(required(&settings), Ok(mode));
+            assert_eq!(required(&settings), Ok(require));
+            assert!(!settings.contains_key("unsigned_box"));
+        }
+        // The box is not switched on for Codex, nor without a Claude Code that knows it; the settings stay as they are.
+        for config in [r#"{"runner":"codex"}"#, r#"{"claude_path":"C:\\none\\claude.exe"}"#, "{}"] {
+            std::fs::write(&path, config).unwrap();
+            assert!(execute(dir, &Command::Mode(Unsigned::Box)).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), config);
         }
     }
 }

@@ -5,6 +5,7 @@ import { createMemoryClaudeStores } from './claude-memory';
 import { createMemoryLineNotificationStore } from './line-notifications';
 import { createMemoryTeamStores } from './teams-memory';
 import { withinSignupLimits } from './signup-limits';
+import { createMemoryPasskeyStore } from './passkeys-memory';
 
 /** テストごとに独立した保管庫を作る。実際の DB や外部サービスは不要。 */
 export function createMemoryStores(): Stores {
@@ -27,6 +28,7 @@ export function createMemoryStores(): Stores {
 
   return {
     grokQuestions: createMemoryGrokQuestionStore(),
+    passkeys: createMemoryPasskeyStore(users),
     lineNotifications: createMemoryLineNotificationStore(),
     ...goalStores,
     ...createMemoryClaudeStores(goalStores, goalState, users, keys, machines),

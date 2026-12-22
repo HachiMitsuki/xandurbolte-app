@@ -32,7 +32,7 @@ async function setup(stores: Stores) {
     completed_at: null, sort_order: 0, created_at: now, updated_at: now, deleted_at: null, last_ai_at: null, last_ai_name: null,
     team_id: null, assignee_user_id: null, updated_by_user_id: null });
   const machine = { id: 'machine', user_id: user.id, name: 'PC', key_hash: 'a'.repeat(64), created_at: now,
-    last_seen_at: null, paused: 0 as const, revoked_at: null, running_count: 0, capacity: 1 };
+    last_seen_at: null, paused: 0 as const, revoked_at: null, running_count: 0, capacity: 1, box: 0 as const };
   await stores.machines.create(machine);
   async function create(status: 'waiting' | 'done' | 'running' = 'done', time = now) {
     const req = await createClaudeRequest(stores, user, 'goal', machine.id, '作業', 'opus', appAuthor, time, null);

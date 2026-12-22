@@ -82,7 +82,32 @@ export interface SigningStore {
   accept(request: ClaudeRequest, signed: SignedRequest, comment: GoalComment): Promise<boolean>;
 }
 
+export interface PasskeyRecord {
+  /** credential ID（base64url）。 */
+  id: string; user_id: string; rp_id: string; name: string; alg: -7 | -257;
+  /** SPKI の DER（base64url）。 */
+  public_key: string;
+  sign_count: number;
+  /** 登録時の旗 BE（写しを作れる鍵なら 1）。 */
+  backup_eligible: 0 | 1;
+  created_at: string; last_used_at: string | null;
+}
+export interface PasskeyStore {
+  /** 合言葉の署名に使う乱数。無ければ作る。 */
+  secret(): Promise<string>;
+  list(userId: string): Promise<PasskeyRecord[]>;
+  find(id: string): Promise<PasskeyRecord | null>;
+  /** 1 人 10 件まで（数えることと足すことは 1 つの書き込み）。 */
+  add(passkey: PasskeyRecord): Promise<'created' | 'duplicate' | 'limit'>;
+  remove(userId: string, id: string): Promise<boolean>;
+  /** 読んだときと同じ鍵の行で、署名の回数が前より大きい（どちらも 0 ならそのまま）ときだけ、回数と最後に使った時刻を書いて true。 */
+  use(read: PasskeyRecord, signCount: number, now: string): Promise<boolean>;
+  /** 合言葉を使用済みにする。初めてのときだけ true。期限切れの行も消す。 */
+  consumeChallenge(hash: string, expiresAt: string, now: string): Promise<boolean>;
+}
+
 export interface Stores {
+  passkeys: PasskeyStore;
   signing: SigningStore;
   pushes: PushStore;
   grokQuestions: GrokQuestionStore;
@@ -140,15 +165,16 @@ export interface MachineRecord extends Machine {
 }
 /**
  * 受け取り役が取り出し・「生きている」知らせのたびに送る、今動かしている件数と同時に動かす上限（段 2）。
+ * box は箱の依頼を受け付けているか（無ければ受け付けていない）。
  * null は送ってこない古い受け取り役（件数・上限を書き換えず、先取りの期限も付けない＝今までどおり）。
  */
-export type MachineLoad = { running: number; capacity: number } | null;
+export type MachineLoad = { running: number; capacity: number; box?: boolean } | null;
 export interface MachineStore {
   listActive(userId: string): Promise<Machine[]>;
   find(userId: string, id: string): Promise<MachineRecord | null>;
   findActiveByHash(hash: string): Promise<MachineRecord | null>;
   create(machine: MachineRecord): Promise<boolean>;
-  /** 最後に見に来た時刻を書く。load があれば今動かしている件数と上限も書く。 */
+  /** 最後に見に来た時刻と、箱の依頼を受け付けているかを書く（送ってこなければ 0）。load があれば今動かしている件数と上限も書く。 */
   touch(id: string, now: string, load?: MachineLoad): Promise<void>;
   pause(userId: string, id: string, paused: 0 | 1): Promise<boolean>;
   revoke(userId: string, id: string, now: string): Promise<boolean>;
@@ -203,7 +229,7 @@ export interface ClaudeRequestStore {
   /**
    * 待ちの依頼を 1 件、条件付きの 1 文で取り出す（2 台で同じ依頼を取らない）。名指しの依頼を先に、次に「どれでも」の依頼。
    * 「どれでも」の依頼は、自分が 1 件以上動かしていて、ほかに空いているパソコン（止めていない・3 分以内に見に来た・動かしている件数 0）が
-   * あるときは取らない（空いている方に譲る）。取り出したら行き先を自分に固定し、load があれば先取りの期限を付け、件数を 1 足す。
+   * あるときは取らない（空いている方に譲る）。箱の依頼は load.box のときだけ取り、譲る相手も箱を受け付けているパソコンだけ。取り出したら行き先を自分に固定し、load があれば先取りの期限を付け、件数を 1 足す。
    */
   claim(machine: MachineRecord, now: string, load?: MachineLoad): Promise<ClaudeRequest | null>;
   /** そのパソコンが動かしている依頼（ids）の先取りの期限を延ばし、stale の印を外す。延ばした件数を返す。 */

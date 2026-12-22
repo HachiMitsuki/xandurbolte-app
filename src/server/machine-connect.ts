@@ -36,7 +36,7 @@ export function createMachineConnectRoutes(now: () => Date) {
     if (typeof data.code !== 'string' || !/^xbc_[A-Za-z0-9_-]{43}$/.test(data.code)) return c.json(invalidConnectCode, 404);
     const timestamp = now().toISOString(), secret = newMachineSecret(), name = data.name.trim();
     // 件数と上限は「パソコンを足す」（registerMachine）と同じ初めの値（0016_any_machine の既定と同じ）。
-    const machine = { id: crypto.randomUUID(), name, created_at: timestamp, last_seen_at: null, paused: 0 as const, revoked_at: null, running_count: 0, capacity: 1 };
+    const machine = { id: crypto.randomUUID(), name, created_at: timestamp, last_seen_at: null, paused: 0 as const, revoked_at: null, running_count: 0, capacity: 1, box: 0 as const };
     const result = await c.get('stores').machineConnectCodes.redeem(await hashApiKey(data.code), { ...machine, key_hash: await hashApiKey(secret) }, timestamp);
     if (result === 'invalid') return c.json(invalidConnectCode, 404);
     if (result === 'duplicate') return c.json(duplicateName, 409);

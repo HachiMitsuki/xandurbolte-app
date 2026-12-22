@@ -10,7 +10,7 @@ import { buildGrokBotPayload, buildGrokRequest, callGrok, callGrokBot, extractCi
 import { createClaudeRequest, registerMachine, replyClaudeRequest, RequestFailure, requestModelMissingMessage, staleEventText } from './claude-service';
 import { goalLimitMessage } from './access';
 import { canWrite, findGoalAccess, teamRef, viewerOnlyMessage, type GoalAccess } from './goal-access';
-import { checkCommandGuide, checkCommandMax, isRequestEffort, isRequestModel, overviewQueuedMinutes, requestEffortGuide, requestEfforts, requestModelGuide, requestModels, type ClaudeRequest, type RequestModel } from '../shared/claude-requests';
+import { checkCommandGuide, checkCommandMax, isRequestEffort, isRequestModel, overviewQueuedMinutes, requestBoxGuide, requestEffortGuide, requestEfforts, requestModelGuide, requestModels, type ClaudeRequest, type RequestModel } from '../shared/claude-requests';
 import { readRequestOverview } from './request-overview';
 
 export type GoalWriteResult = GoalSummary & { ideal_length: number; body_length: number };
@@ -123,7 +123,7 @@ export const mcpTools = [
   tool('add_comment', 'ゴールに鍵の名前を付けてコメントを書く。グループのゴールは見るだけの人も書ける。', { goal_id: goalId, text: string('コメント（前後の空白を除いて1〜4000文字）', 1, 4000) }, ['goal_id', 'text']),
   tool('add_today_todo', 'ゴールを自分の今日のToDoの最後に入れる。グループのゴールもメンバーなら入れられる。登録済みなら並びを変えない。', { goal_id: goalId }, ['goal_id']),
   tool('remove_today_todo', '自分の今日のToDoから外す。ゴールは残る。', { goal_id: goalId }, ['goal_id']),
-  tool('list_machines', 'パソコンの名前・止めているか・最後に見に来た時刻・今動かしている件数（running_count）・同時に動かす上限（capacity）を読む。件数と上限は新しい受け取り役が送る値（古い受け取り役は 0 と 1 のまま）。capacity の 3 は「3 件以上・上限なし」（受け取り役 0.3.0 から、上限を書いていないパソコンは 3）。', {}),
+  tool('list_machines', 'パソコンの名前・止めているか・最後に見に来た時刻・今動かしている件数（running_count）・同時に動かす上限（capacity）を読む。件数と上限は新しい受け取り役が送る値（古い受け取り役は 0 と 1 のまま）。capacity の 3 は「3 件以上・上限なし」（受け取り役 0.3.0 から、上限を書いていないパソコンは 3）。box が 1 のパソコンは、箱の依頼（create_claude_request の box）を受け付けている。', {}),
   tool('register_machine', 'パソコンを足す。鍵は 1 回だけ返る。会話・記録・コメントに書かない。足したパソコンは、この AI の鍵を取り消すと一緒に外れる。', {
     name: string('パソコンの名前（前後の空白を除いて1〜64文字）', 1, 64),
   }, ['name']),
@@ -132,6 +132,7 @@ export const mcpTools = [
     model: { type: 'string', enum: [...requestModels], description: `進める Claude のモデル。頼む内容から決める。目安: ${requestModelGuide}` },
     effort: { type: 'string', enum: [...requestEfforts], description: `進める Claude の考える深さ（任意）。考える系は高く、手を動かす系は低めに。目安: ${requestEffortGuide}` },
     check: string(`完成の確かめコマンド（任意）。Claude の会話が終わったあと、パソコンの受け取り役が作業フォルダで PowerShell 7 から 10 分まで動かし、終わりの番号 0 で合格。落ちたら同じ会話に 1 回だけ直させ、また落ちたら失敗にして知らせ箱に check_failed を入れる。コマンドは依頼のコメントに全文出る。決まり: ${checkCommandGuide}`, 1, checkCommandMax),
+    box: boolean(`true で「箱」の中で動かす（任意・既定 false）。${requestBoxGuide}。箱を受け付けているパソコン（list_machines の box が 1）だけが動かす。check は付けられない。返事の続きも同じ箱で動く`),
   }, ['goal_id', 'text', 'model']),
   tool('list_claude_requests', '自分が頼んだ Claude への依頼を読む。ゴールを省くと最近20件。', { goal_id: goalId }),
   tool('list_team_messages', 'グループのチャットの発言を古い順に読む（メンバーなら誰でも）。after_seq を渡すとそれより新しい分だけを読む。前回の返事の last_seq を after_seq に渡せば、読んだ分を読み直さずに済む。after_seq を省くと最新の分。消した発言は text が null。', {
@@ -479,7 +480,7 @@ export async function callTool(stores: Stores, user: PublicUser, keyName: string
         throw new ToolFailure('パソコンが見つかりません。');
       }
       return response(await createClaudeRequest(stores, user, args.goal_id as string, machine?.id ?? null, args.text as string, args.model as RequestModel, by, now, keyName, undefined, isRequestEffort(args.effort) ? args.effort : null,
-        typeof args.check === 'string' && args.check.trim() !== '' ? args.check : null));
+        typeof args.check === 'string' && args.check.trim() !== '' ? args.check : null, args.box === true));
     } catch (cause) { if (cause instanceof RequestFailure) throw new ToolFailure(cause.message); throw cause; }
   }
   if (name === 'list_today_todos') {

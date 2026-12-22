@@ -13,7 +13,7 @@ import { isObject, readGoalPatch, validDate, validText } from './goal-validation
 import { hashApiKey } from './keys';
 import { freeGoalLimit, freeTeamLimit, goalLimitMessage, isSignupOpen, isTrusted, teamLimitMessage } from './access';
 import { backgroundPush, type PushRuntime } from './push-routes';
-import { createClaudeRequest, RequestFailure, requestEffortInvalidMessage, requestModelRequiredMessage } from './claude-service';
+import { createClaudeRequest, RequestFailure, requestBoxInvalidMessage, requestEffortInvalidMessage, requestModelRequiredMessage } from './claude-service';
 import { anyMachineValue, appAuthor, checkCommandGuide, isRequestEffort, isRequestModel } from '../shared/claude-requests';
 
 export const INVITATION_DAYS = 7;
@@ -463,8 +463,9 @@ export function createTeamRoutes(now: () => Date, runtime: PushRuntime = {}) {
     const result = await member(c, c.req.param('id'), 'editor');
     if ('response' in result) return result.response;
     const data: unknown = await c.req.json().catch(() => null);
-    if (!isObject(data) || !onlyKeys(data, ['machine_id', 'text', 'model', 'effort', 'check_command'])
+    if (!isObject(data) || !onlyKeys(data, ['machine_id', 'text', 'model', 'effort', 'check_command', 'box'])
       || !validText(data.machine_id, 1, 200) || !validText(data.text, 0, 4000)) return c.json({ error: 'パソコンと4000文字以内の本文を指定してください。' }, 400);
+    if (data.box !== undefined && typeof data.box !== 'boolean') return c.json({ error: requestBoxInvalidMessage }, 400);
     if (!isRequestModel(data.model)) return c.json({ error: requestModelRequiredMessage }, 400);
     if (data.effort !== undefined && data.effort !== null && !isRequestEffort(data.effort)) return c.json({ error: requestEffortInvalidMessage }, 400);
     if (data.check_command !== undefined && data.check_command !== null && typeof data.check_command !== 'string') return c.json({ error: checkCommandGuide }, 400);
@@ -473,7 +474,7 @@ export function createTeamRoutes(now: () => Date, runtime: PushRuntime = {}) {
       // machine_id が 'any' なら「どのパソコンでもよい」（パソコンの ID は UUID なので重ならない）。
       const request = await createClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('goalId'), data.machine_id === anyMachineValue ? null : data.machine_id, data.text, data.model, appAuthor,
         now().toISOString(), null, result.ok.team_id, isRequestEffort(data.effort) ? data.effort : null,
-        typeof data.check_command === 'string' && data.check_command.trim() !== '' ? data.check_command : null);
+        typeof data.check_command === 'string' && data.check_command.trim() !== '' ? data.check_command : null, data.box === true);
       if (request.status === 'signing') backgroundPush(c, request.updated_at, runtime, true);
       return c.json({ request }, 201);
     } catch (cause) {

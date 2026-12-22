@@ -7,6 +7,7 @@ mod http;
 mod inapp;
 mod receiver;
 mod runs;
+mod safebox;
 mod sessions;
 mod setup;
 mod signing;
@@ -38,6 +39,7 @@ enum Mode {
     Signing(signing::Command),
     Check,
     Remote(PathBuf),
+    Box(PathBuf),
     Watch(u64),
     TakeJob(String),
     TakeReply(String),
@@ -90,14 +92,16 @@ fn parse_args(args: Vec<OsString>, default: PathBuf) -> std::result::Result<Opti
                 modes.push(Mode::Signing(signing::Command::Remove(prefix)));
             }
             "--signature-mode" => {
-                let require = match value()?.to_str() {
-                    Some("require") => true,
-                    Some("allow") => false,
+                let mode = match value()?.to_str() {
+                    Some("require") => signing::Unsigned::Refuse,
+                    Some("box") => signing::Unsigned::Box,
+                    Some("allow") => signing::Unsigned::Run,
                     _ => return Err(app),
                 };
-                modes.push(Mode::Signing(signing::Command::Require(require)));
+                modes.push(Mode::Signing(signing::Command::Mode(mode)));
             }
             "--remote-job" => modes.push(Mode::Remote(PathBuf::from(value()?))),
+            "--box-job" => modes.push(Mode::Box(PathBuf::from(value()?))),
             "--watch-in-app" => modes.push(Mode::Watch(1740)),
             "--watch-seconds" => {
                 seconds = value()?
@@ -249,6 +253,7 @@ fn run(options: Options) -> i32 {
         }
         Mode::Check => return check(&options.dir, &home, &mut io::stdout().lock()),
         Mode::Remote(path) => return claude::remote_job(&options.dir, path, &home).unwrap_or(1),
+        Mode::Box(path) => return safebox::job(&options.dir, path).unwrap_or(1),
         Mode::Watch(seconds) => inapp::watch(&app, *seconds, &mut io::stdout().lock()),
         Mode::TakeJob(model) => inapp::take_job(
             &app,
