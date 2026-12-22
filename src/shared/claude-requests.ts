@@ -48,7 +48,7 @@ export const requestEffortGuide = requestEfforts.map((effort) => `${effort}＝${
 export type RequestTarget = 'machine' | 'any';
 /**
  * 依頼文・返事の文がどの口から来たか（署名の画面で「誰が・どこから書いたか」を出すため。docs/request-signing.md §3）。
- * app＝本人がログインしてアプリの画面で書いた／ai＝AI の鍵（MCP。名前は鍵の名前）／auto＝サンダーボルトが決まった文で作った（パソコンとつなぐテスト）。
+ * app＝本人がログインしてアプリの画面で書いた／ai＝AI の鍵（MCP。名前は鍵の名前）／auto＝Yuirelay が決まった文で作った（パソコンとつなぐテスト）。
  * 鍵の名前は自由に付けられる（「本人」とも付けられる）ので、名前の文字では見分けない。
  */
 export type RequestVia = 'app' | 'ai' | 'auto';

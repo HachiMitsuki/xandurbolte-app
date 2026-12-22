@@ -79,7 +79,9 @@ export function createMcpRoutes(now: () => Date, injectedStores?: Stores, option
       if (!isObject(data.params)) return failure(-32602, '初期化の引数を指定してください。');
       const requested = data.params.protocolVersion;
       return success({ protocolVersion: typeof requested === 'string' && protocols.includes(requested) ? requested : protocols[0],
-        capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'xandurbolte', version: '1.0.0' } });
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: 'xandurbolte', title: 'Yuirelay', version: '1.0.0' },
+        instructions: 'Yuirelay（ユイリレー。前の名前は Xandurbolte・サンダーボルト）のゴール・今日のToDo・コメント・Claude への依頼を読み書きする道具です。「Yuirelay」「サンダーボルト」と言われたら、この道具を使ってください。' });
     }
     // 版の確かめは、話し合い（initialize）のあとの呼び出しだけに当てる。initialize に新しい版の名前が付いて来ても、上で受ける版を返して話を進める。
     const protocolVersion = c.req.header('MCP-Protocol-Version');

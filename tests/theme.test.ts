@@ -149,6 +149,7 @@ describe('配色の決まり', () => {
       'sidebar-bg', 'sidebar-edge', 'active-ring', 'doing-line', 'none-ink', 'none-soft', 'none-line',
       'done-title', 'on-wait', 'on-fail', 'wait-ink', 'wait-soft', 'wait-line', 'doing-soft',
       'done-ink', 'done-mark', 'fail-ink', 'fail-soft', 'fail-line',
+      'logo-mark', 'logo-main', 'logo-accent',
     ];
     expect(Object.keys(dark).sort()).toEqual(names.sort());
     for (const name of names) {
@@ -201,6 +202,9 @@ describe('文字や印と地のコントラスト', () => {
     'steel/doing-soft', 'on-steel/steel', 'avatar-ink/steel', 'on-lime/lime', 'lime-ink/lime', 'done-ink/lime-soft',
     'wait-ink/wait-soft', 'wait-ink/surface', 'on-wait/wait-ink', 'fail-ink/fail-soft',
     'fail-ink/surface', 'on-fail/fail-ink', 'none-ink/none-soft', 'done-title/surface', 'done-title/base',
+    // ロゴ（Logo.tsx）は小さな字と同じ目安。左の欄はいつも濃い色なので、黒い背景用の色（lime・logo-on-dark-main）で見る
+    'logo-mark/surface', 'logo-mark/base', 'logo-main/surface', 'logo-main/base', 'logo-accent/surface', 'logo-accent/base',
+    'lime/sidebar-bg', 'logo-on-dark-main/sidebar-bg',
   ];
   it('白の文字は 4.5 以上', () => checkContrast(light, textPairs, 4.5));
   it('黒の文字は 4.5 以上', () => checkContrast({ ...light, ...dark }, textPairs, 4.5));

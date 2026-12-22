@@ -23,7 +23,7 @@ describe('初めての人の案内（GUIDE.md・#/guide）', () => {
 
   it('案内のページは GUIDE.md の見出しを出し、もどるリンクを持つ', () => {
     const html = renderToStaticMarkup(createElement(GuideScreen));
-    expect(html).toContain('<h1>サンダーボルトをはじめて使う（Windows のパソコン版）</h1>');
+    expect(html).toContain('<h1>Yuirelay をはじめて使う（Windows のパソコン版）</h1>');
     expect(html).toContain('href="#/today"');
     expect(html).toContain('<table>');
     expect(html).not.toMatch(/<script\b/i);

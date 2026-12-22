@@ -1,7 +1,7 @@
 [package]
 name = "xandurbolte-desktop"
 version = "0.1.0"
-description = "Xandurbolte の Windows と Android のアプリ"
+description = "Yuirelay の Windows と Android のアプリ"
 edition = "2021"
 license = "AGPL-3.0-only"
 

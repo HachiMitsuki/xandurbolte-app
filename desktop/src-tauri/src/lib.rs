@@ -35,7 +35,7 @@ use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
 #[cfg(desktop)]
-pub(crate) const APP_NAME: &str = "Xandurbolte";
+pub(crate) const APP_NAME: &str = "Yuirelay";
 pub(crate) const MAIN_WINDOW: &str = "main";
 // スマホ版は今回の対象外（作らない・確かめない）。組み立てが壊れないよう、新しい本番の住所を固定で残すだけ。
 #[cfg(mobile)]
@@ -64,7 +64,7 @@ fn show_main_window(app: &AppHandle) -> tauri::Result<()> {
 #[cfg(desktop)]
 pub(crate) fn show_or_log(app: &AppHandle) {
     if show_main_window(app).is_err() {
-        eprintln!("Xandurbolte の窓を表示できませんでした。");
+        eprintln!("Yuirelay の窓を表示できませんでした。");
     }
 }
 
@@ -170,7 +170,7 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
     )?;
     let icon = app
         .default_window_icon()
-        .expect("先に npm run icon でアプリのアイコンを生成してください。")
+        .expect("アプリのアイコン（src-tauri/icons/）が見つかりません。リポジトリの物を戻してください。")
         .clone();
     let autostart_for_click = autostart.clone();
 
@@ -452,5 +452,5 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("Xandurbolte を起動できませんでした。");
+        .expect("Yuirelay を起動できませんでした。");
 }

@@ -279,7 +279,7 @@ impl Draft {
         .map_err(|_| "署名する内容をまとめられませんでした。")?;
         if json.chars().count() > 20_000 {
             return Err(
-                "署名する内容が長すぎます。サンダーボルトに戻って短くしてください。".into(),
+                "署名する内容が長すぎます。Yuirelay に戻って短くしてください。".into(),
             );
         }
         Ok(json)

@@ -106,7 +106,7 @@ pub fn sign_leave(app: AppHandle) -> Result<(), String> {
 }
 
 pub const SIGN_PATH: &str = "/desktop-sign";
-const NO_DRAFT: &str = "署名待ちの内容が変わりました。サンダーボルトに戻って開き直してください。";
+const NO_DRAFT: &str = "署名待ちの内容が変わりました。Yuirelay に戻って開き直してください。";
 
 /// この道への移動は成否にかかわらず止める。正しい依頼だけ合言葉を消費する。
 fn judge_navigation(url: &Url, saved: &Url, connect: &ConnectState) -> Option<Draft> {

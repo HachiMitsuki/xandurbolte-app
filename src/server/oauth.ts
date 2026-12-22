@@ -172,7 +172,7 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
   // よその住所（chatgpt.com の戻り先など）へは参照元を送らない。
   const html = (c: Context<AppEnv>, body: string, status: 200 | 400 | 401 | 403, formAction: string) => c.body(
     `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">`
-    + `<title>サンダーボルト</title><style>${pageStyle}</style></head><body>${body}</body></html>`, status, {
+    + `<title>Yuirelay</title><style>${pageStyle}</style></head><body>${body}</body></html>`, status, {
       'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin',
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`,
@@ -206,7 +206,7 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
     return c.body(
       `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">`
       + `<meta http-equiv="refresh" content="0;url=${href}">`
-      + `<title>サンダーボルト</title><style>${pageStyle}</style></head><body>`
+      + `<title>Yuirelay</title><style>${pageStyle}</style></head><body>`
       + `<h1>${host} に戻ります</h1><p>画面が切り替わらないときは、次のリンクを押してください。</p>`
       + `<a href="${href}">${host} に戻る</a></body></html>`, 200, {
         'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY',
@@ -266,13 +266,13 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
     }).filter((entry): entry is [string, string] => entry[1] !== undefined)
       .map(([key, value]) => `<input type="hidden" name="${key}" value="${escapeHtml(value)}">`).join('');
     const heading = client.verified
-      ? `<h1>${name} がサンダーボルトにつなごうとしています</h1>`
-      : '<h1>確かめられていないアプリがサンダーボルトにつなごうとしています</h1>'
+      ? `<h1>${name} が Yuirelay につなごうとしています</h1>`
+      : '<h1>確かめられていないアプリが Yuirelay につなごうとしています</h1>'
         + '<div class="warn">'
-        + `<p>このアプリは自分で「${name}」と名乗っていますが、サンダーボルトはそれが本当かどうかを確かめていません。</p>`
+        + `<p>このアプリは自分で「${name}」と名乗っていますが、Yuirelay はそれが本当かどうかを確かめていません。</p>`
         + '<p>許可すると、つなぐための鍵がこの住所に送られます:</p>'
         + `<p class="dest">${escapeHtml(redirect.host)}</p><code>${escapeHtml(request.redirect_uri)}</code>`
-        + '<p>ChatGPT からつなぐときは、この画面ではなく「<strong>ChatGPT</strong> がサンダーボルトにつなごうとしています」と出ます。'
+        + '<p>ChatGPT からつなぐときは、この画面ではなく「<strong>ChatGPT</strong> が Yuirelay につなごうとしています」と出ます。'
         + '自分で始めた覚えが無いときや、住所に見覚えが無いときは「やめる」を押してください。</p></div>';
     const body = heading
       + (message ? `<p class="err" role="alert">${escapeHtml(message)}</p>` : '')
@@ -282,7 +282,7 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
       + '<li>パソコンの Claude に頼む</li></ul>'
       + '<p>ゴールを消すことはできません。</p>'
       + (client.verified ? `<p class="note">許可したあと ${escapeHtml(redirect.host)} に戻ります。</p>` : '')
-      + `<p class="note">やめるときは、サンダーボルトの AI の画面の鍵の一覧で「${escapeHtml(keyName(client))}」を取り消すと、つながらなくなります。</p>`
+      + `<p class="note">やめるときは、Yuirelay の AI の画面の鍵の一覧で「${escapeHtml(keyName(client))}」を取り消すと、つながらなくなります。</p>`
       + `<form method="post" action="/oauth/authorize">${hidden}`
       + (user
         ? `<p>${escapeHtml(user.email)} でログインしています。</p>`
@@ -298,7 +298,7 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
   const open = (c: Context<AppEnv>, data: unknown) => { c.header('Access-Control-Allow-Origin', '*'); c.header('Cache-Control', 'no-store'); return c.json(data); };
   const protectedResource = (c: Context<AppEnv>) => open(c, {
     resource: `${originOf(c)}/mcp`, authorization_servers: [originOf(c)], bearer_methods_supported: ['header'],
-    resource_name: 'サンダーボルト', scopes_supported: [SCOPE],
+    resource_name: 'Yuirelay', scopes_supported: [SCOPE],
   });
   app.get('/.well-known/oauth-protected-resource', protectedResource);
   app.get('/.well-known/oauth-protected-resource/mcp', protectedResource);
@@ -369,7 +369,7 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
 
   app.post('/oauth/authorize', async (c) => {
     const origin = originOf(c);
-    if (!fromOwnPage(c)) return errorPage(c, 403, 'この送信元からの操作は許可されていません', 'サンダーボルトの画面から、もう一度やり直してください。');
+    if (!fromOwnPage(c)) return errorPage(c, 403, 'この送信元からの操作は許可されていません', 'Yuirelay の画面から、もう一度やり直してください。');
     const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
     const text = (name: string) => { const value = form[name]; return typeof value === 'string' ? value : undefined; };
     const request = readAuthRequest(text);

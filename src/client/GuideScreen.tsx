@@ -9,7 +9,7 @@ import { GoalMarkdown } from './GoalEditor';
  */
 export function GuideScreen() {
   return <main className="guide-page">
-    <nav className="guide-back" aria-label="もどる"><a href="#/today">← Xandurbolte にもどる</a></nav>
+    <nav className="guide-back" aria-label="もどる"><a href="#/today">← Yuirelay にもどる</a></nav>
     <article className="guide-article"><GoalMarkdown body={guide} /></article>
   </main>;
 }

@@ -32,10 +32,7 @@ import { readSetup, saveSetup, setupStorage, shouldCheckSetup, shouldOfferSetup 
 import { guideHash, isGuideHash, mobileLabel, sectionFromHash, sectionIcons, sectionPaths, sections, type Section } from './nav-view';
 import { GuideScreen } from './GuideScreen';
 import { invalidInvitationText, invitationPeekText, parseTeamHash, teamHash, teamListHash, validTeamText, type TeamRoute } from './team-view';
-
-function Logo() {
-  return <div className="logo"><span className="logo-mark" aria-hidden="true">X</span><span>Xandurbolte</span></div>;
-}
+import { Logo } from './Logo';
 
 const errorMessage = (error: unknown) => error instanceof ApiError ? error.message : '処理に失敗しました。もう一度お試しください。';
 /** ログインしていない人が招待リンクを開いたときの、招待の中身。 */
@@ -290,7 +287,7 @@ export function App() {
       </section>
       {!isDesktopApp() && <DesktopDownload variant="card" id="login-download" />}
       {authConfig.signup === 'open' && <p className="auth-footer terms-link"><a href={authConfig.terms_url} target="_blank" rel="noopener noreferrer">利用規約・プライバシー</a></p>}
-      <p className="auth-footer">Xandurbolte · あなたのためのワークスペース</p>
+      <p className="auth-footer">Yuirelay · あなたのためのワークスペース</p>
     </main>
   );
 
