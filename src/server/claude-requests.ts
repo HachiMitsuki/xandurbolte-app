@@ -50,6 +50,10 @@ export function createClaudeRoutes(now: () => Date, runtime: PushRuntime = {}) {
     const saved = await c.get('stores').machines.revoke(c.get('goalUser')!.id, c.req.param('id'), now().toISOString());
     return saved ? c.body(null, 204) : c.json({ error: 'パソコンが見つかりません。' }, 404);
   });
+  app.get('/claude-requests/open', async (c) => {
+    const board = await c.get('stores').claudeRequests.listBoard(c.get('goalUser')!.id);
+    return c.json({ checked_at: now().toISOString(), ...board });
+  });
   app.get('/goals/:id/claude-requests', async (c) => {
     const stores = c.get('stores'), userId = c.get('goalUser')!.id, id = c.req.param('id');
     if (!await stores.goals.findVisible(userId, id)) return c.json({ error: 'ゴールが見つかりません。' }, 404);

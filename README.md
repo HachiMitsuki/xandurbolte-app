@@ -178,7 +178,7 @@ PowerShellで `$env:BENCH_N='115'; npm run bench:d1`、続けて `$env:BENCH_N='
 
 ログイン直後と空のアドレスは `#/today` を開きます。左のメニュー（スマホは下のタブ）は、今日のToDo・ゴール・グループ・AI の口・設定の順です。ゴールの操作列から今日のToDoへ追加・解除できます。書ける人以上のグループがあるときは「グループへ移す」も出ます（下の「グループの画面」）。
 
-PCでは左の木と右の詳細を表示します。木は名前で絞り込み（該当ゴールの祖先も表示）、開閉、ドラッグでの移動と並べ替えに対応します。行の上はその子の最後、行の前後の隙間はその位置への並べ替えです。「移す」の窓でも親を選べます。
+PCでは左の木と右の詳細を表示します。木は名前で絞り込み（該当ゴールの祖先も表示）、開閉、ドラッグでの移動と並べ替えに対応します。行の上はその子の最後、行の前後の隙間はその位置への並べ替えです。「移す」の窓でも親を選べます。木の幅はふだん画面の中身の 48%（最大 620px）で、木と詳細の境目（`TreeResizer.tsx`）をつまむか ← → で変えられ、端末の `goals.tree-width` に覚えます（2 回押すか Enter で元に戻る）。木は 240px、詳細は 320px より狭くなりません。
 
 本文・子ゴール・コメントはすべて縦に表示し、上の飛び先で該当の節にスクロールします。Markdownは react-markdown＋remark-gfm で描画し、HTMLは実行しません。表とコードは枠内で横スクロールします。選択中のゴールは `#/goals/<id>` に残ります。
 
@@ -524,6 +524,7 @@ pwsh -NoProfile -File .\receiver\uninstall.ps1 -RemoveConfig
 | PATCH /api/machines/:id | `{paused:boolean}` → 204 |
 | DELETE /api/machines/:id | 204。revoked_atを設定 |
 | GET /api/goals/:id/claude-requests | 200 `{requests}`。新しい順、パソコン名付き |
+| GET /api/claude-requests/open | 200 `{checked_at,counts,requests}`。ログイン中の本人の依頼を状態別に新しい順で各50件まで。件数は全件 |
 | POST /api/goals/:id/claude-requests | `{machine_id,text,model,effort?,check_command?}` → 201 `{request}`。machine_id に `"any"` を渡すと「どのパソコンでもよい」、check_command は任意の完成の確かめコマンド（下の「完成の確かめコマンド」・決まりに合わなければ400）、textは0〜4000文字、modelは `haiku`・`sonnet`・`opus`・`fable`（無い・違うと400）、effortは任意で `low`・`medium`・`high`・`xhigh`（無い・null は指定なし・違うと400）、頼んだ人は「本人」 |
 | POST /api/claude-requests/:id/reply | `{text}` → 200 `{request}`。waiting/doneだけqueuedへ戻す |
 | POST /api/claude-requests/:id/cancel | `{}` → 204。queuedだけcanceledへ |

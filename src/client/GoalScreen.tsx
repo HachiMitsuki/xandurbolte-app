@@ -4,6 +4,7 @@ import type { Goal, GoalComment, GoalPatch, GoalSummary } from '../shared/goals'
 import { ApiError, goalApi, teamApi, todayApi } from './api';
 import type { TodayState } from './useTodayTodos';
 import { GoalTree, descendantIds, goalPath, goalsInTreeOrder } from './GoalTree';
+import { TreeResizer } from './TreeResizer';
 import { GoalStatusBadge, GoalStatusMark } from './StatusBadge';
 import { GoalDueDate, GoalEditor, GoalMarkdown } from './GoalEditor';
 import { GoalDialog } from './GoalDialog';
@@ -160,6 +161,7 @@ export function GoalScreen({ user, today, teams = [] }: { user: SessionUser; tod
       }}>読み直す</button></p>}
     </div>}
     <GoalTree goals={goals} selected={selected} busy={busy} onSelect={(id) => { if (selected !== id) navigate(id); }} onCreate={() => openCreate(null)} onMove={move} />
+    <TreeResizer />
     <div className="goal-detail">
       {selected && <button className="goal-button back-to-tree" onClick={() => navigate(null)} disabled={busy}>← 木へ戻る</button>}
       {selected && error && !modal && <div role="alert" className="error-message">{error}<button className="goal-button" disabled={busy} onClick={() => {

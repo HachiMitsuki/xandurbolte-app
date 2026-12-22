@@ -4,6 +4,7 @@ import type { Goal, GoalSummary } from '../shared/goals';
 import type { TeamComment, TeamGoal, TeamGoalPatch, TeamMember } from '../shared/teams';
 import { ApiError, teamApi, todayApi } from './api';
 import { GoalTree, descendantIds, goalPath, goalsInTreeOrder } from './GoalTree';
+import { TreeResizer } from './TreeResizer';
 import { GoalStatusBadge, GoalStatusMark } from './StatusBadge';
 import { GoalDueDate, GoalEditor, GoalMarkdown } from './GoalEditor';
 import { GoalDialog } from './GoalDialog';
@@ -197,6 +198,7 @@ export function TeamGoalScreen({ user, teamId, goalId, teams, today }: { user: P
         const counts = progress.get(item.id);
         return counts ? <span className="tree-progress" aria-label={progressDescription(counts)}>{progressLabel(counts)}</span> : null;
       }} />
+    <TreeResizer />
     <div className="goal-detail">
       {goalId && <button className="goal-button back-to-tree" onClick={() => navigate(null)} disabled={busy}>← 木へ戻る</button>}
       {goalId && error && !modal && <div role="alert" className="error-message">{error}{retry}</div>}

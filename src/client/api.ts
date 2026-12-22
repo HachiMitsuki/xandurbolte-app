@@ -7,7 +7,7 @@ import type { TodayTodo } from '../shared/today';
 import type { ConnectStatus } from '../shared/connect-goal';
 import type { ReceiverManifest } from '../shared/connect-instructions';
 import type { ApiKey, CreatedApiKey } from '../shared/keys';
-import type { Machine, CreatedMachine, ClaudeRequest, ClaudeRequestView, RequestEffort, RequestModel } from '../shared/claude-requests';
+import type { Machine, CreatedMachine, ClaudeRequest, ClaudeRequestView, OpenRequestBoard, RequestEffort, RequestModel } from '../shared/claude-requests';
 import type { CreatedTeamInvitation, InvitationPeek, InvitationRole, TeamComment, TeamGoal, TeamGoalPatch, TeamInvitation, TeamListItem, TeamMember, TeamRole,
   TeamMessage, TeamMessagePage, TeamMinutes, TeamMinutesPage, TeamMinutesPatch, TranscribeResult } from '../shared/teams';
 
@@ -68,6 +68,7 @@ export const signingApi = {
   remove: (id: string) => goalRequest<void>(`signer-offers/${encodeURIComponent(id)}`, 'DELETE'),
 };
 export const claudeApi = {
+  open: () => goalRequest<OpenRequestBoard>('claude-requests/open'),
   close: (id: string) => goalRequest<void>(`claude-requests/${encodeURIComponent(id)}/close`, 'POST', {}),
   list: (goalId: string, teamId?: string | null) => goalRequest<{ requests: ClaudeRequestView[] }>(requestsPath(goalId, teamId)),
   create: (goalId: string, machine_id: string, text: string, model: RequestModel, teamId?: string | null, effort?: RequestEffort | null) => goalRequest<{ request: ClaudeRequest }>(requestsPath(goalId, teamId), 'POST', effort ? { machine_id, text, model, effort } : { machine_id, text, model }),

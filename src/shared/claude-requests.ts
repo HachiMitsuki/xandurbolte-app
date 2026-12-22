@@ -284,3 +284,25 @@ export interface RequestOverview {
   queued: { request_id: string; goal_id: string; goal_title: string; machine_name: string; is_reply: boolean; minutes: number; long: boolean }[];
   machines: { name: string; paused: boolean; online: boolean; last_seen_minutes: number | null; running_count: number; capacity: number }[];
 }
+
+export const boardLimit = 50;
+export const boardStatuses = ['signing', 'waiting', 'running', 'queued'] as const;
+export interface OpenRequestItem {
+  id: string;
+  goal_id: string;
+  goal_title: string;
+  team_id: string | null;
+  machine_name: string;
+  status: typeof boardStatuses[number];
+  stale_notified_at: string | null;
+  is_reply: boolean;
+  written_by: string | null;
+  written_via: RequestVia | 'unknown' | null;
+  summary: string;
+  since: string;
+}
+export interface OpenRequestBoard {
+  checked_at: string;
+  counts: Record<OpenRequestItem['status'], number>;
+  requests: OpenRequestItem[];
+}

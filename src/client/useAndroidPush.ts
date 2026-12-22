@@ -5,8 +5,8 @@ import { pushApi } from './api';
 import { isPageHidden } from './polling';
 import { setRequestFocus } from './request-focus';
 
-export function openRequest(target: PushOpenTarget) {
-  setRequestFocus(target.request_id);
+export function openRequest(target: PushOpenTarget, reply = false) {
+  setRequestFocus(target.request_id, reply);
   window.location.hash = targetHash(target);
 }
 
