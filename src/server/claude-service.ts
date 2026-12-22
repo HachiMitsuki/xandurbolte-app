@@ -1,7 +1,8 @@
 import prompt from '../shared/request-prompt.json';
 import type { PublicUser } from '../shared/auth';
-import { anyMachineLabel, checkCommandProblem, checkOutputMax, isSessionId, requestEffortGuide, requestEfforts, requestEventSummaryLines, requestEventSummaryMax, requestLeaseMinutes, requestModelGuide, requestModelLabels, requestModels, type CheckResult, type ClaudeRequest, type FinishRequest, type Machine, type RequestAuthor, type RequestEffort, type RequestModel } from '../shared/claude-requests';
+import { anyMachineLabel, checkCommandProblem, checkOutputMax, isLegacyReply, isSessionId, requestEffortGuide, requestEfforts, requestEventSummaryLines, requestEventSummaryMax, requestLeaseMinutes, requestModelGuide, requestModelLabels, requestModels, type CheckResult, type ClaudeRequest, type FinishRequest, type Machine, type RequestAuthor, type RequestEffort, type RequestModel } from '../shared/claude-requests';
 import type { GoalComment } from '../shared/goals';
+import { unknownWriter } from '../shared/request-signing';
 import type { Stores } from './stores/types';
 import { isObject, validText } from './goal-validation';
 import { hashApiKey } from './keys';
@@ -80,6 +81,26 @@ export function buildRequestPrompt(request: ClaudeRequest, machineName: string, 
   }
   return prompt.goal_command + prefix + text + suffix;
 }
+/** 依頼文・返事の上限（字の数。画面・MCP・表・署名する端末・受け取り役で同じ）。 */
+const requestTextMax = 4000;
+/**
+ * 署名の無い元の依頼への返事（isLegacyReply）を署名するときの依頼文。返事の署名は元の依頼の署名に結ぶので、元の依頼に署名が
+ * 無いと結べない。そこで元の依頼と返事を 1 件の新しい依頼の文にまとめ、本人が全文を見て署名する（docs/request-signing.md §2）。
+ * 受け取り役は 4000 字を超えた依頼文を後ろから切るので、今回やることの返事を先に置く。長いときに切るのも元の依頼の方だけ
+ * （返事だけで超えるときは切らずに長いまま返す。replyClaudeRequest が先に断る）。
+ */
+export function legacyReplyText(request: Pick<ClaudeRequest, 'id' | 'text' | 'requested_by' | 'requested_via' | 'pending_text' | 'pending_by' | 'pending_via'>): string {
+  // 鍵の名前は「本人」とも付けられるので、本人がアプリの画面で書いた物でなければ口も書く（口の記録が無い物は名前がそう言う）。
+  const writer = (name: string | null, via: ClaudeRequest['pending_via']) =>
+    promptField(name ?? unknownWriter) + (via === 'ai' ? '・AI の鍵' : via === 'auto' ? '・自動' : '');
+  const head = `前の依頼への返事です（返事を書いた人: ${writer(request.pending_by, request.pending_via)}）。\n\n${request.pending_text || prompt.empty_reply_text}\n\n`
+    + `（前の会話は続けられないので、新しい会話で始めます。前の結果は、このゴールの list_claude_requests の依頼 ID ${request.id} にあります。元の依頼〈頼んだ人: ${writer(request.requested_by, request.requested_via)}〉:）\n`;
+  const marker = [...(prompt.truncation_before + request.id + prompt.truncation_after)];
+  const original = [...(request.text || defaultRequestText)], room = requestTextMax - [...head].length;
+  // 切った印より短い元の依頼は切らない（切ると長くなるため）。
+  const kept = original.length <= Math.max(room, marker.length) ? original : [...original.slice(0, Math.max(0, room - marker.length)), ...marker];
+  return head + kept.join('');
+}
 export function commentText(text: string): string {
   const trimmed = text.trim();
   const suffix = '…（続きは依頼の欄）';
@@ -150,6 +171,12 @@ export async function closeClaudeRequest(stores: Stores, user: PublicUser, id: s
 export async function replyClaudeRequest(stores: Stores, user: PublicUser, id: string, text: string, by: RequestAuthor, now: string, source: string | null) {
   const request = await findRequest(stores, user.id, id);
   await usableMachine(stores, user.id, request.machine_id);
+  const next = { ...request, pending_text: text, pending_by: by.name, pending_via: by.via };
+  // 元の依頼に署名が無い返事は、元の依頼とまとめて署名する。端末と受け取り役の上限に入らない長さは、書き込む前に断る。
+  const over = isLegacyReply(next) ? [...legacyReplyText(next)].length - requestTextMax : 0;
+  if (over > 0 && await stores.signing.required(user.id)) {
+    throw new RequestFailure(`この依頼は署名の無い古い依頼なので、返事は元の依頼とまとめて署名します。返事が長すぎるので、${over} 文字以上短くするか、新しい依頼として出してください。`, 400);
+  }
   const comment = requestComment(user, request.goal_id, `返事（${by.name}）: ${text}`, now, source);
   if (!await stores.claudeRequests.reply(user.id, id, text, by, comment)) {
     // 保管庫の条件付きの書き込みが書ける人以上を確かめる。断られたときだけ、見るだけの人になったせいかを調べて文を分ける。

@@ -1,7 +1,7 @@
-import { offerCutoff, signingDraft } from './signing';
+import { legacyRequestModel, offerCutoff, signingDraft } from './signing';
 import type { SignerOffer } from '../../shared/request-signing';
 import type { D1Database } from '@cloudflare/workers-types';
-import { anyMachineLabel, freeMachineWindowMinutes, overviewRequestsMax, requestLeaseMinutes, type Machine, type ClaudeRequest, type ClaudeRequestView, type FinishRequest, type OpenRequest, type RequestEvent, type RequestEventKind } from '../../shared/claude-requests';
+import { anyMachineLabel, freeMachineWindowMinutes, isLegacyReply, overviewRequestsMax, requestLeaseMinutes, type Machine, type ClaudeRequest, type ClaudeRequestView, type FinishRequest, type OpenRequest, type RequestEvent, type RequestEventKind } from '../../shared/claude-requests';
 import type { GoalComment } from '../../shared/goals';
 import type { MachineRecord, Stores } from './types';
 import { visibilityFromSeeds } from './goals-d1';
@@ -93,13 +93,18 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
         return rows.map((r) => signingDraft(r, r.machine_name, r.goal_title, r.team_id ? { id: r.team_id, name: r.team_name } : null));
       },
       async accept(r, signed, comment) {
-        const column = r.pending_text === null ? 'signed_request' : 'signed_reply';
+        // 署名の無い元の依頼への返事は、まとめて署名した 1 件を両方の欄に入れる（ClaudeRequest の signed_reply の説明）。
+        // モデルの欄が空の依頼は、署名したモデルも入れる（空のままだと、次の返事の下書きを端末が断る）。
+        const legacy = isLegacyReply(r);
+        const columns = r.pending_text === null ? ['signed_request'] : legacy ? ['signed_request', 'signed_reply'] : ['signed_reply'];
+        const envelope = JSON.stringify(signed);
         const user = r.user_id;
         const results = await db.batch([
-          db.prepare(`${requestVisibility(requestSeed, true)} UPDATE claude_requests SET ${column} = ?, status = 'queued', updated_at = ?
+          db.prepare(`${requestVisibility(requestSeed, true)} UPDATE claude_requests SET ${columns.map((column) => column + ' = ?').join(', ')},
+            ${legacy ? `model = COALESCE(model, '${legacyRequestModel}'),` : ''} status = 'queued', updated_at = ?
             WHERE id = ? AND user_id = ? AND status = 'signing' AND pending_text IS ? AND updated_at = ?
             AND goal_id IN (SELECT id FROM allowed)`)
-            .bind(r.id, user, user, user, user, JSON.stringify(signed), comment.created_at, r.id, user, r.pending_text, r.updated_at),
+            .bind(r.id, user, user, user, user, ...columns.map(() => envelope), comment.created_at, r.id, user, r.pending_text, r.updated_at),
           ...commentStatements(comment),
           seenWithComment(r.id, comment),
         ]);
@@ -229,10 +234,10 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
       },
       async reply(userId, id, text, by, comment) {
         const results = await db.batch([
-          // 署名なしで動いた依頼への返事は署名待ちにしない（返事の署名は元の依頼の署名に結ぶため。docs §2）。
+          // 署名を求めるときは、署名の無い古い依頼への返事も署名待ちにする（元の依頼とまとめて署名する。docs §2・isLegacyReply）。
           // 返事を書いた人と口は依頼した人と別に残す（本人の依頼に AI が返事を書いたとき、署名の画面が本人の文と出さないように）。
           db.prepare(`${requestVisibility(requestSeed, true)} UPDATE claude_requests SET pending_text = ?, pending_by = ?, pending_via = ?,
-            status = CASE WHEN signed_request IS NULL THEN 'queued' ELSE ${initialStatus} END, updated_at = ?,
+            status = ${initialStatus}, updated_at = ?,
             signed_reply = NULL, lease_until = NULL, stale_notified_at = NULL,
             started_at = NULL, finished_at = NULL WHERE id = ? AND user_id = ? AND status IN ('waiting', 'done')
             AND goal_id IN (SELECT id FROM allowed) AND machine_id IN

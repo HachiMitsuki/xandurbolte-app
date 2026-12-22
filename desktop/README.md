@@ -16,7 +16,9 @@ Windows のアプリです。Android 版は 2026-12-15 から使っていませ�
 | インストーラーのファイル名 `Xandurbolte_x64-setup.exe` | 前のまま | 上の `productName` と、配る口（`src/server/downloads.ts`）・`latest.json`・`scripts/release-desktop.ps1` がこの名前でそろっているため |
 | 識別子 `com.hachimitsuki.xandurbolte`・Windows Hello の鍵の名前（`src-tauri/src/sign/hello.rs` の `NAME`）・受け取り役の名前・画面とアプリの間の合図（`__XANDURBOLTE_DESKTOP__` など） | 前のまま | 替えると、保存した設定・登録した署名の鍵・入っている受け取り役が見つからなくなるため |
 
-新しい名前とアイコンは、次にパソコン版と Android 版の新しい版を出したときに届きます（それまでは前の版の名前とアイコンのまま）。
+新しい名前とアイコンは、パソコン版・Android 版とも 0.3.6（Android の Play 用の番号は 3006）から入ります。0.3.5 までを入れている人は、0.3.6 が届くまで前の名前とアイコンのままです。
+
+パソコン版は、版が変わって最初に開いたときに 1 回だけ、Windows にアイコンの絵を読み直してもらいます（`src-tauri/src/icon_refresh.rs`）。Windows は絵を exe の場所ごとに覚えているので、これが無いと、更新したあともデスクトップの絵が前の「X」のまま残るためです。インストーラーは 32 ビットで、そこから同じ合図を出しても替わりませんでした（2026-12-22 に Windows サンドボックスで確かめた）。
 
 ## つなぎ先と自動更新（0.2.0 から・2026-12-15）
 

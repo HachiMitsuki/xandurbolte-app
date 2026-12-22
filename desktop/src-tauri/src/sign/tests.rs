@@ -49,6 +49,17 @@ fn 新しい依頼の_json_の順序と改行と引用符() {
 }
 
 #[test]
+fn 署名の無い古い依頼への返事は_まとめた_1_件の新しい依頼として署名する() {
+    let sample: Value =
+        serde_json::from_str(include_str!("../../../../tests/fixtures/legacy-reply-signing.json")).unwrap();
+    let draft = parse_draft(&serde_json::to_vec(&sample["draft"]).unwrap()).unwrap();
+    assert_eq!(
+        draft.payload(TIME.parse().unwrap(), Uuid::new_v4).unwrap(),
+        sample["payload"]
+    );
+}
+
+#[test]
 fn any_の依頼は空の本文も署名する() {
     assert_eq!(
         payload(

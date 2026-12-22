@@ -7,6 +7,8 @@ import { createMemoryStores } from '../src/server/stores/memory';
 import type { Stores } from '../src/server/stores/types';
 import { anyMachineLabel, type ClaudeRequest, type CreatedMachine } from '../src/shared/claude-requests';
 import { sha256Hex, signerFingerprint, signerKeyId, unknownWriter, validSignerKey, type SigningDraft } from '../src/shared/request-signing';
+import { defaultRequestText } from '../src/server/claude-service';
+import { readSignature } from '../src/server/request-signing';
 import { signingDraft } from '../src/server/stores/signing';
 import { desktopSignUrl, signingNonce, submitSigningHash, takeSigningHash } from '../src/client/desktop-signing';
 import { applyMigration, migrationFiles, sqliteStores } from './today-sqlite';
@@ -84,6 +86,55 @@ it('下書きの書いた人: 依頼は依頼した人、返事は返事を書�
   assert.deepEqual(written({ ...base, signed_request, pending_text: '続き', pending_by: 'claude duet', pending_via: 'ai' }), ['reply', '本人', 'claude duet', 'ai']);
   // この欄ができる前に入った返事（書いた人が null）。本人の文として出さない。
   assert.deepEqual(written({ ...base, signed_request, pending_text: '続き' }), ['reply', '本人', unknownWriter, 'unknown']);
+});
+
+describe('署名の無い古い依頼への返事の下書き', () => {
+  const sample = JSON.parse(readFileSync(new URL('./fixtures/legacy-reply-signing.json', import.meta.url), 'utf8')) as { draft: SigningDraft; payload: string };
+  // 0022 より前の依頼（モデルの欄もまだ無い）に、AI の鍵から返事が来た形。
+  const old: ClaudeRequest = { id: sample.draft.request_id, user_id: sample.draft.account_id, goal_id: sample.draft.goal_id, machine_id: sample.draft.target,
+    target: 'machine', lease_until: null, stale_notified_at: null, text: '調べて\n"引用"', model: null, effort: null, requested_by: '本人', requested_via: 'app',
+    status: 'signing', pending_text: 'Q1 は A で\n進めて', pending_by: 'claude duet', pending_via: 'ai', signed_request: null, signed_reply: null,
+    claude_session_id: crypto.randomUUID(), result: '質問', error: null, created_at: '2026-11-20T05:00:00.000Z', updated_at: timestamp,
+    started_at: null, finished_at: null, check_command: null, check_status: null, check_output: null, check_attempts: 0 };
+
+  it('元の依頼とまとめた 1 件の新しい依頼になる（端末と受け取り役のテストと同じ見本）', () => {
+    assert.deepEqual(signingDraft(old, '仕事用', '調査', null), sample.draft);
+    const signed = { payload: sample.payload, signature, key_id };
+    assert.deepEqual(readSignature(signed, old, new Date(timestamp)), signed);
+    // 見せた文と違う物・返事だけに押した物は受け取らない。
+    for (const patch of [{ text: old.pending_text }, { text: old.text }, { kind: 'reply', reply_id: crypto.randomUUID() }, { model: null }, { target: 'any' }]) {
+      assert.equal(readSignature({ ...signed, payload: JSON.stringify({ ...JSON.parse(sample.payload), ...patch }) }, old, new Date(timestamp)), null);
+    }
+  });
+
+  it('元の依頼か返事のどちらかを AI が書いていれば AI の文として、両方が本人でも注意つきで出す', () => {
+    const written = (patch: Partial<ClaudeRequest>) => {
+      const d = signingDraft({ ...old, ...patch }, 'PC', '題', null);
+      assert.equal(d.requested_by, d.written_by);
+      return [d.written_by, d.written_via];
+    };
+    const app = { pending_by: '本人', pending_via: 'app' } as const, ai = { requested_by: 'claude duet', requested_via: 'ai' } as const;
+    assert.deepEqual(written(app), ['本人', 'auto']);
+    assert.deepEqual(written({ ...app, ...ai }), ['claude duet', 'ai']);
+    assert.deepEqual(written({ pending_by: '本人' }), ['本人', 'ai']);
+    assert.deepEqual(written({ pending_by: null, pending_via: null }), [unknownWriter, 'ai']);
+    const text = signingDraft({ ...old, ...app, ...ai }, 'PC', '題', null).text;
+    assert.ok(text.startsWith('前の依頼への返事です（返事を書いた人: 本人）。\n\nQ1 は A で'));
+    assert.ok(text.includes('〈頼んだ人: claude duet・AI の鍵〉'));
+  });
+
+  it('4000 字に収める。切るのは元の依頼だけで、返事は切らない', () => {
+    const text = (patch: Partial<ClaudeRequest>) => signingDraft({ ...old, ...patch }, 'PC', '題', null).text;
+    const long = text({ text: '😀'.repeat(4000), pending_text: '返'.repeat(3000) });
+    assert.equal([...long].length, 4000);
+    assert.ok(long.includes('返'.repeat(3000)));
+    assert.ok(long.endsWith(`😀…（長いので途中で切りました。全文は list_claude_requests で依頼 ID ${old.id} を読んでください）`));
+    const room = 4000 - [...text({ text: '字' })].length + 1;
+    assert.ok(text({ text: '字'.repeat(room) }).endsWith('字'.repeat(room)));
+    assert.equal([...text({ text: '字'.repeat(room + 1) })].length, 4000);
+    assert.ok(text({ text: '', pending_text: '' }).includes('（空）'));
+    assert.ok(text({ text: '' }).endsWith(defaultRequestText));
+  });
 });
 
 describe.each(['memory', 'D1 SQL'] as const)('依頼の署名 (%s)', (kind) => {
@@ -274,20 +325,101 @@ describe.each(['memory', 'D1 SQL'] as const)('依頼の署名 (%s)', (kind) => {
     assert.equal(await machine('claim', {}), null);
   });
 
-  it('設定を切り替えたあとの返事も、受け取り役が断らない形で渡す', async () => {
-    // 署名なしで動いた依頼に、設定を入れてから返事 → 元の依頼に署名が無く結べないので、署名待ちにせずそのまま渡す。
+  it('署名の無い古い依頼への返事も署名待ちにし、まとめて署名した 1 件を新しい依頼として渡す', async () => {
     const plain = await create();
     assert.equal(plain.status, 'queued');
-    assert.equal((await machine('claim', {})).id, plain.id);
+    assert.equal((await machine('claim', {})).signed_request, null);
     await finish(plain.id);
     await enable();
-    assert.equal((await reply(plain.id, '続けて')).status, 'queued');
+    // 画面・AI の鍵のどちらの返事も、署名するまでパソコンに渡らない。取り消すと元の「返事待ち」に戻る。
+    assert.equal((await reply(plain.id, '続けて')).status, 'signing');
+    assert.equal(await machine('claim', {}), null);
+    await call('claude-requests/' + plain.id + '/cancel', 'POST', {});
+    assert.deepEqual([(await stored(plain.id))?.status, (await stored(plain.id))?.pending_text], ['waiting', null]);
+    assert.equal(await mcp('reply_claude_request', { request_id: plain.id, text: 'AI の返事' }), plain.id);
+    assert.equal(await machine('claim', {}), null);
+    const draft = (await drafts())[0]!;
+    assert.deepEqual([draft.kind, draft.target, draft.machine_name, draft.request_payload], ['request', pc.machine.id, pc.machine.name, null]);
+    assert.deepEqual([draft.written_by, draft.written_via, draft.check_command, draft.model, draft.effort], ['AI', 'ai', 'npm test', 'sonnet', 'high']);
+    assert.ok(draft.text.includes('AI の返事') && draft.text.endsWith('点検😀'));
+    // 知らせ箱に入る（スマホの「署名する」もここから）。
+    const events = (await stores.requestEvents.list('owner', { afterSeq: null, unreadOnly: true, limit: 20 })).events;
+    assert.equal(events.filter((event) => event.kind === 'signing' && event.request_id === plain.id).length, 2);
+    // 返事だけ・元の依頼だけに押した署名は受け取らない。
+    const payload = await content(draft);
+    for (const patch of [{ text: 'AI の返事' }, { text: '点検😀' }, { kind: 'reply', reply_id: crypto.randomUUID() }]) {
+      assert.equal((await sign(plain.id, envelope({ ...payload, ...patch }))).status, 400);
+    }
+    assert.equal(await machine('claim', {}), null);
+    const first = envelope(payload);
+    assert.equal((await sign(plain.id, first)).status, 200);
     assert.deepEqual(await drafts(), []);
-    const unsigned = await machine('claim', {});
-    assert.equal(unsigned.id, plain.id);
-    assert.equal(unsigned.signed_request, null);
-    assert.equal(unsigned.signed_reply, null);
+    // 元の依頼と返事の欄はそのまま残る（署名した文が長くて切れても、全文を読める）。
+    const saved = await stored(plain.id);
+    assert.deepEqual([saved?.status, saved?.text, saved?.pending_text, saved?.result], ['queued', '点検😀', 'AI の返事', '質問']);
+    const claimed = await machine('claim', {});
+    assert.deepEqual([claimed.id, claimed.signed_request, claimed.signed_reply], [plain.id, first, null]);
     await finish(plain.id);
+    // 次の返事からは、まとめて署名した依頼に結んだふつうの返事になる。
+    assert.equal((await reply(plain.id, '次の返事')).status, 'signing');
+    const next = (await drafts())[0]!;
+    assert.deepEqual([next.kind, next.text, next.request_payload], ['reply', '次の返事', first.payload]);
+    const second = envelope(await content(next));
+    assert.equal((await sign(plain.id, second)).status, 200);
+    const resumed = await machine('claim', {});
+    assert.deepEqual([resumed.signed_request, resumed.signed_reply], [first, second]);
+    await finish(plain.id);
+    // 設定を切ってからの返事には、前の署名を付けない（付けると「すでに受け取りました」で断られる）。
+    await call('signing', 'PUT', { required: false });
+    assert.equal((await reply(plain.id, '署名なしの返事')).status, 'queued');
+    const unsigned = await machine('claim', {});
+    assert.deepEqual([unsigned.id, unsigned.signed_request, unsigned.signed_reply], [plain.id, null, null]);
+  });
+
+  it('モデルの欄ができる前の依頼も、まとめた返事のあと、次の返事まで署名できる', async () => {
+    const plain = await create();
+    await machine('claim', {});
+    await finish(plain.id);
+    const id = crypto.randomUUID(), comment = (await stores.goalComments.list(goal))[0]!;
+    assert.ok(await stores.claudeRequests.create({ ...(await stored(plain.id))!, id, model: null, effort: null }, { ...comment, id: crypto.randomUUID() }));
+    assert.equal((await machine('claim', {})).id, id);
+    await finish(id);
+    await enable();
+    await reply(id, '続けて');
+    const draft = (await drafts())[0]!;
+    assert.deepEqual([draft.request_id, draft.kind, draft.model, draft.effort], [id, 'request', 'opus', null]);
+    assert.equal((await stored(id))?.model, null);
+    assert.equal((await sign(id, envelope(await content(draft)))).status, 200);
+    assert.equal((await stored(id))?.model, 'opus');
+    assert.equal((await machine('claim', {})).model, 'opus');
+    await finish(id);
+    await reply(id, '次の返事');
+    const next = (await drafts())[0]!;
+    assert.deepEqual([next.kind, next.model], ['reply', 'opus']);
+    assert.equal((await sign(id, envelope(await content(next)))).status, 200);
+  });
+
+  it('古い依頼への長すぎる返事は、書き込む前に断る（署名を求めないときは今までどおり）', async () => {
+    const plain = await create();
+    await machine('claim', {});
+    await finish(plain.id);
+    await enable();
+    const before = { ...await stored(plain.id) }, comments = (await stores.goalComments.list(goal)).length;
+    const refused = await api('claude-requests/' + plain.id + '/reply', 'POST', { text: '字'.repeat(4000) });
+    assert.equal(refused.status, 400);
+    const over = Number(/、(\d+) 文字以上短くするか、新しい依頼として/.exec((await refused.json()).error)?.[1]);
+    assert.deepEqual({ ...await stored(plain.id) }, before);
+    assert.equal((await stores.goalComments.list(goal)).length, comments);
+    // 案内の文字数だけ短くすると通り、端末の上限（4000 字）に収まる。
+    assert.equal((await reply(plain.id, '字'.repeat(4000 - over))).status, 'signing');
+    assert.equal([...(await drafts())[0]!.text].length, 4000);
+    await call('claude-requests/' + plain.id + '/cancel', 'POST', {});
+    await call('signing', 'PUT', { required: false });
+    assert.equal((await reply(plain.id, '字'.repeat(4000))).status, 'queued');
+  });
+
+  it('設定を切ったあとの返事も、受け取り役が断らない形で渡す', async () => {
+    await enable();
     // 署名つきで動いた依頼に、設定を切ってから返事 → 元の依頼の署名も付けない（付けると「すでに受け取りました」で断られる）。
     const r = await create();
     assert.equal(r.status, 'signing');

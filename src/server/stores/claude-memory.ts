@@ -1,6 +1,6 @@
-import { offerCutoff, signingDraft } from './signing';
+import { legacyRequestModel, offerCutoff, signingDraft } from './signing';
 import type { SignerOffer } from '../../shared/request-signing';
-import { anyMachineLabel, freeMachineWindowMinutes, overviewRequestsMax, requestLeaseMinutes, type ClaudeRequest, type RequestEvent } from '../../shared/claude-requests';
+import { anyMachineLabel, freeMachineWindowMinutes, isLegacyReply, overviewRequestsMax, requestLeaseMinutes, type ClaudeRequest, type RequestEvent } from '../../shared/claude-requests';
 import type { GoalComment } from '../../shared/goals';
 import type { ApiKeyRecord, MachineConnectCodeRecord, MachineRecord, Stores, UserRecord } from './types';
 import { memoryGoalAccessible, type MemoryGoalState } from './goals-memory';
@@ -81,7 +81,10 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         const r = visible(draft.user_id, draft.id, true);
         if (r?.status !== 'signing' || r.pending_text !== draft.pending_text || r.updated_at !== draft.updated_at) return false;
         const before = { ...r };
-        r[r.pending_text === null ? 'signed_request' : 'signed_reply'] = JSON.stringify(signed);
+        const envelope = JSON.stringify(signed);
+        // 署名の無い元の依頼への返事は、まとめて署名した 1 件を両方の欄に入れる（D1 と同じ）。
+        if (isLegacyReply(r)) Object.assign(r, { signed_request: envelope, signed_reply: envelope, model: r.model ?? legacyRequestModel });
+        else r[r.pending_text === null ? 'signed_request' : 'signed_reply'] = envelope;
         r.status = 'queued';
         r.updated_at = comment.created_at;
         try { await saveComment(comment); } catch (cause) { Object.assign(r, before); throw cause; }
@@ -190,9 +193,9 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         const r = visible(userId, id, true);
         if (!r || !['waiting', 'done'].includes(r.status) || !available(userId, r.machine_id)) return false;
         const before = { ...r };
-        // 署名なしで動いた依頼への返事は署名待ちにしない（D1 と同じ・docs §2）。返事を書いた人と口は依頼した人と別に残す。
+        // 署名の無い古い依頼への返事も署名待ちにする（D1 と同じ・docs §2）。返事を書いた人と口は依頼した人と別に残す。
         Object.assign(r, { pending_text: text, pending_by: by.name, pending_via: by.via, signed_reply: null,
-          status: r.signed_request !== null && required(userId) ? 'signing' : 'queued',
+          status: required(userId) ? 'signing' : 'queued',
           lease_until: null, stale_notified_at: null, updated_at: comment.created_at, started_at: null, finished_at: null });
         try { await saveComment(comment); } catch (cause) { Object.assign(r, before); throw cause; }
         await pushes.markSeen(userId, { requestId: id }, comment.created_at);

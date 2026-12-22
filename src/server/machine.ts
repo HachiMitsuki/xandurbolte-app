@@ -87,7 +87,8 @@ export function createMachineRoutes(now: () => Date, runtime: PushRuntime = {}) 
       // 「すでに受け取りました」で断る。署名を求めるパソコンは「署名の無い依頼」として断る（docs §4）。
       signed_request: request.signed_request === null || (request.pending_text !== null && request.signed_reply === null)
         ? null : JSON.parse(request.signed_request),
-      signed_reply: request.signed_reply === null ? null : JSON.parse(request.signed_reply),
+      // 署名の無い古い依頼への返事は、元の依頼とまとめて 1 件の新しい依頼として署名した物（2 つの欄が同じ）。新しい依頼として渡す。
+      signed_reply: request.signed_reply === null || request.signed_reply === request.signed_request ? null : JSON.parse(request.signed_reply),
       claude_session_id: session, check_command: request.check_command ?? null });
   });
   // 「生きている」知らせ（段 2）。受け取り役が 60 秒ごとの周で、今見張っている依頼の ID と件数・上限を送る。

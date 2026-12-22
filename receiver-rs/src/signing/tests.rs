@@ -319,6 +319,28 @@ fn missing_session_never_uses_server_id() {
     assert!(seen.contains_key(&format!("reply:{ID}:{SESSION}")));
 }
 
+/// A reply to a request that ran without a signature (docs §2): the server has the device sign the reply and the old
+/// request as one new request, and hands it over as such. The sample is the one the server and the devices are tested with.
+#[test]
+fn a_signed_reply_to_an_unsigned_request_runs_once_as_a_new_conversation() {
+    let f = Fixture::new();
+    let sample: Value = serde_json::from_str(include_str!("../../../tests/fixtures/legacy-reply-signing.json")).unwrap();
+    let mut fields: Value = serde_json::from_str(sample["payload"].as_str().unwrap()).unwrap();
+    fields["signed_at"] = json!(util::utc_now());
+    let mut claim = f.claim();
+    claim["signed_request"] = f.signed(&fields);
+    claim["signed_reply"] = Value::Null;
+    let run = f.accept(claim.clone());
+    // Not the conversation the server names: the old one was never verified here.
+    assert_eq!(s(&run, "claude_session_id"), "");
+    assert_eq!(s(&run, "model"), "opus");
+    assert!(s(&run, "prompt").contains(fields["text"].as_str().unwrap()));
+    f.reject(claim.clone());
+    // From here on it is a signed request like any other: the next reply is bound to it.
+    let next = f.accept(f.reply_to(claim, json!({})));
+    assert!(s(&next, "prompt").contains("answer"));
+}
+
 #[test]
 fn switch_applies_to_unsigned_claims_only() {
     let f = Fixture::new();
