@@ -204,9 +204,18 @@ select { min-width: 0; font-size: 16px; border: 1px solid var(--line); border-ra
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .muted { color: var(--muted); font-size: var(--text-note); }
 .goals-main { padding: 0; }
-.goals-screen { display: grid; grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); min-height: 100svh; align-items: start; }
+.goals-screen {
+  display: grid; min-height: 100svh; align-items: start;
+  grid-template-columns: clamp(240px, var(--tree-width, min(48%, 620px)), calc(100% - 329px)) 9px minmax(0, 1fr);
+}
+.tree-resizer { align-self: stretch; position: relative; cursor: col-resize; touch-action: none; user-select: none; }
+.tree-resizer::before { content: ""; position: absolute; inset: 0 4px; background: var(--line); }
+.tree-resizer::after { content: ""; display: block; position: sticky; top: calc(50vh - 20px); width: 5px; height: 40px; margin: auto; border-radius: 3px; background: var(--line-strong); }
+.tree-resizer:is(:hover, .dragging, :focus-visible)::before,
+.tree-resizer:is(:hover, .dragging, :focus-visible)::after { background: var(--steel); }
+.goals-screen:has(> .tree-resizer.dragging) { user-select: none; }
 .tree-feedback { grid-column: 1 / -1; padding: 12px 16px 0; font-size: var(--text-note); }
-.goal-tree { position: sticky; top: 0; max-height: 100svh; overflow-y: auto; min-width: 0; padding: 24px 12px; border-right: 1px solid var(--line); background: var(--base); }
+.goal-tree { position: sticky; top: 0; max-height: 100svh; overflow-y: auto; min-width: 0; padding: 24px 12px; background: var(--base); }
 .tree-heading { display: flex; align-items: center; gap: 8px; margin: 0 8px 16px; }
 .tree-heading h1 { font-size: var(--text-section); margin: 0; }
 .tree-heading > span { font-size: var(--text-note); color: var(--muted); border-radius: 999px; border: 1px solid var(--line); background: var(--base); padding: 0 8px; }
@@ -322,7 +331,6 @@ select { min-width: 0; font-size: 16px; border: 1px solid var(--line); border-ra
   .workspace { grid-template-columns: 176px minmax(0, 1fr); }
   .sidebar { padding-inline: 10px; }
   .sidebar .logo-svg { height: 32px; }
-  .goals-screen { grid-template-columns: 224px minmax(0, 1fr); }
   .goal-detail { padding-inline: 20px; }
 }
 
@@ -345,6 +353,7 @@ select { min-width: 0; font-size: 16px; border: 1px solid var(--line); border-ra
 @media (max-width: 768px) {
   .goals-main { padding: 0 0 calc(var(--mobile-tabs-height) + env(safe-area-inset-bottom, 0px)); }
   .goals-screen { display: block; min-height: 0; }
+  .tree-resizer { display: none; }
   .goal-tree { position: static; max-height: none; border: 0; padding: 22px 16px; min-height: calc(100svh - 120px); }
   .goal-detail { display: none; min-height: 0; padding: 20px 16px 32px; }
   .show-detail .goal-tree { display: none; }
@@ -614,6 +623,7 @@ a.goal-button { text-decoration: none; }
   background: var(--surface); border-radius: 12px; overflow-wrap: anywhere;
 }
 .goals-main > .notice-inbox { margin: 16px; }
+.goals-main > .notice-inbox:has(button[aria-expanded="false"]) { padding: 8px 12px; }
 .notice-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .notice-inbox ul, .notification-settings ul { list-style: none; padding: 0; }
 .notice-inbox li, .notification-settings li { border-top: 1px solid var(--line); padding: 12px 0; }
@@ -759,4 +769,40 @@ input[type="radio"] { width: 18px; height: 18px; margin: 0; flex: none; accent-c
 .theme-swatch-system { background: linear-gradient(135deg, #FFFFFF 50%, #172A37 50%); }
 @media (max-width: 600px) {
   .theme-choice { width: 100%; }
+}
+
+.request-lanes { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; margin-bottom: 16px; overflow-wrap: anywhere; }
+.goals-main > .request-lanes { margin: 16px; }
+.request-lane { flex: 1 1 0; min-width: 0; border: 1px solid var(--line); border-left: 4px solid var(--wait-line); border-radius: 12px; background: var(--surface); padding: 8px 12px; font-size: var(--text-body); }
+.request-lanes > .error-message, .lane-signing { flex-basis: 100%; }
+.lane-running { border-left-color: var(--steel); }
+.request-lane h2 { font-size: var(--text-section); margin: 0; }
+.request-lanes button { min-height: 36px; }
+.request-lane h2 button, .lane-goal { display: block; width: 100%; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-weight: bold; text-align: left; overflow-wrap: anywhere; }
+.request-lane ul { list-style: none; padding: 0; margin: 0; }
+.request-lane li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+.request-lane li > .goal-button { flex: none; }
+.lane-detail { flex: 1; min-width: 0; line-height: 1.4; }
+.lane-detail > div, .request-lane p { font-size: var(--text-note); color: var(--muted); margin: 0; }
+.request-lane > p { margin: 4px 0; }
+.lane-signing > p { color: var(--ink); }
+.lane-detail time { white-space: nowrap; }
+.lane-running .status-badge { margin-right: 8px; }
+.lane-goal span, .lane-summary { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.lane-goal span { text-decoration: underline; }
+.compact .lane-signing { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.compact .lane-signing > :is(p, ul) { grid-column: 1 / -1; }
+@media (min-width: 1101px) {
+  /* Tab の順と見た目をそろえ、署名待ちの直後から続くたたんだ枠だけを横に並べる。 */
+  .request-lanes.compact:has(.lane-signing + .folded) { display: grid; grid-template-columns: 2fr 1fr; }
+  .request-lanes.compact:has(.lane-signing + .folded + .folded) { grid-template-columns: 2fr 1fr 1fr; }
+  .compact > .error-message, .compact .request-lane:not(.lane-signing, .folded) { grid-column: 1 / -1; flex-basis: 100%; }
+}
+@media (max-width: 768px) {
+  .request-lane { flex-basis: 100%; }
+  .compact .request-lane.folded { flex-basis: 0; }
+  /* 細い枠でも「順番待ち」などの言葉の途中では折らない。 */
+  .compact .folded h2 { word-break: keep-all; }
+  .request-lanes button { min-height: 44px; }
+  .request-lane li > .goal-button { padding: 6px 8px; }
 }

@@ -1,7 +1,8 @@
+import { boardItem, type BoardRow } from '../request-board';
 import { legacyRequestModel, offerCutoff, signingDraft } from './signing';
 import type { SignerOffer } from '../../shared/request-signing';
 import type { D1Database } from '@cloudflare/workers-types';
-import { anyMachineLabel, freeMachineWindowMinutes, isLegacyReply, overviewRequestsMax, requestLeaseMinutes, type Machine, type ClaudeRequest, type ClaudeRequestView, type FinishRequest, type OpenRequest, type RequestEvent, type RequestEventKind } from '../../shared/claude-requests';
+import { anyMachineLabel, boardLimit, boardStatuses, freeMachineWindowMinutes, isLegacyReply, overviewRequestsMax, requestLeaseMinutes, type Machine, type ClaudeRequest, type ClaudeRequestView, type FinishRequest, type OpenRequest, type RequestEvent, type RequestEventKind } from '../../shared/claude-requests';
 import type { GoalComment } from '../../shared/goals';
 import type { MachineRecord, Stores } from './types';
 import { visibilityFromSeeds } from './goals-d1';
@@ -206,6 +207,25 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
           JOIN allowed v ON v.id = r.goal_id JOIN machines m ON m.id = r.machine_id
           WHERE r.user_id = ? AND (? IS NULL OR r.goal_id = ?) ORDER BY r.created_at DESC, r.id DESC LIMIT ?`)
           .bind(goalId ?? userId, userId, userId, userId, anyMachineLabel, userId, goalId ?? null, goalId ?? null, goalId === undefined ? 20 : -1).all<ClaudeRequestView>()).results;
+      },
+      async listBoard(userId) {
+        const states = "('signing', 'waiting', 'running', 'queued')";
+        const visibility = requestVisibility(`SELECT DISTINCT goal_id FROM claude_requests WHERE user_id = ? AND status IN ${states}`, false);
+        // 本文は件数・順位を決めた後で、表示する分だけ読む。並びは署名の下書き（drafts）と同じ。
+        // 署名待ち・返事待ちは、署名と返事ができる物だけ（グループで「見るだけ」になった人の分は、押しても進められない）。
+        const rows = (await db.prepare(`${visibility}, ranked AS (
+          SELECT r.id, ROW_NUMBER() OVER (PARTITION BY r.status ORDER BY r.updated_at DESC, r.rowid DESC) AS pos,
+            COUNT(*) OVER (PARTITION BY r.status) AS total
+          FROM claude_requests r JOIN allowed v ON v.id = r.goal_id JOIN goals g ON g.id = r.goal_id WHERE r.user_id = ? AND r.status IN ${states}
+            AND (r.status IN ('running', 'queued') OR g.team_id IS NULL OR EXISTS (SELECT 1 FROM team_members tm
+              WHERE tm.team_id = g.team_id AND tm.user_id = r.user_id AND tm.role IN ('admin', 'editor')))
+        ) SELECT r.*, m.name AS machine_name, g.title AS goal_title, g.team_id, p.total
+          FROM ranked p JOIN claude_requests r ON r.id = p.id JOIN goals g ON g.id = r.goal_id JOIN machines m ON m.id = r.machine_id
+          WHERE p.pos <= ? ORDER BY p.pos`).bind(userId, userId, userId, userId, userId, boardLimit)
+          .all<BoardRow & { status: typeof boardStatuses[number]; total: number }>()).results;
+        const counts = { signing: 0, waiting: 0, running: 0, queued: 0 };
+        for (const row of rows) counts[row.status] = row.total;
+        return { counts, requests: boardStatuses.flatMap((status) => rows.filter((r) => r.status === status).map((r) => boardItem(r, status))) };
       },
       async listOpen(userId) {
         // 種は待ち・動いている依頼のゴールだけ（終わった依頼が増えても読む行は増えない）。

@@ -1,3 +1,4 @@
+import { RequestLanes } from './RequestLanes';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AuthConfig, SessionUser } from '../shared/auth';
 import type { InvitationPeek } from '../shared/teams';
@@ -328,9 +329,11 @@ export function App() {
       <main className={`main-content ${section === 'ゴール' || (section === 'グループ' && route?.kind === 'team') ? 'goals-main' : ''}`} id="main" tabIndex={-1}>
         {signingResult && <div className="notice-inbox" role="status">{signingResult}{' '}
           <button className="goal-button" onClick={() => setSigningResult('')}>閉じる</button></div>}
-        <NoticeInbox key={user.id} />
+        {/* 隣どうしの目印（key）は必ず別にする。同じだと、画面を移るたびに古い枠が残って増える。 */}
+        <RequestLanes key={'lanes-' + user.id} section={section} />
+        <NoticeInbox key={'inbox-' + user.id} />
         {trusted && latestVersion && shouldShowBanner(appVersion, latestVersion, dismissedVersion) && <UpdateBanner
-          key={user.id} canUpdate={updatePermission?.userId === user.id && updatePermission.allowed}
+          key={'update-' + user.id} canUpdate={updatePermission?.userId === user.id && updatePermission.allowed}
           current={appVersion} latest={latestVersion} upstream={updateUpstream} branch={updateBranch} repoUrl={updateRepoUrl}
           onLater={() => { saveDismissedVersion(setupStorage(), latestVersion); setDismissedVersion(latestVersion); }} />}
         {section === '設定' && <header className="page-header"><p className="eyebrow">マイワークスペース</p><h1>{section}</h1></header>}

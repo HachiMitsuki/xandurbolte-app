@@ -1,17 +1,16 @@
+import { useSigning, viaNote } from './useSigning';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { anyMachineLabel, anyMachineValue, isRequestEffort, isRequestModel, requestEffortHints, requestEfforts, requestModelHints, requestModelLabels, requestModels, type ClaudeRequestView, type Machine, type RequestEffort, type RequestModel, type RequestVia } from '../shared/claude-requests';
+import { anyMachineLabel, anyMachineValue, isRequestEffort, isRequestModel, requestEffortHints, requestEfforts, requestModelHints, requestModelLabels, requestModels, type ClaudeRequestView, type Machine, type RequestEffort, type RequestModel } from '../shared/claude-requests';
 import { RequestStatusBadge, RequestSummary } from './StatusBadge';
 import { requestLook } from './status-view';
 import { ApiError, claudeApi, machineApi } from './api';
-import { requestFocus, setRequestFocus, subscribeRequestFocus } from './request-focus';
-import { signingHint, signingNonce, signOnDesktop } from './desktop-signing';
+import { requestFocus, setRequestFocus, subscribeRequestFocus, wantsReply } from './request-focus';
+import { signingHint, signOnDesktop } from './desktop-signing';
 import { androidSigning } from './android-push';
 import { GoalDialog } from './GoalDialog';
 import { isPageHidden, requestPollingInterval, startPolling } from './polling';
 
 const message = (cause: unknown) => cause instanceof ApiError ? cause.message : '通信できませんでした。もう一度お試しください。';
-// 名前の後ろに付ける口の印。鍵の名前は自由（「本人」とも付けられる）なので、AI の鍵から来た物は名前とは別に印を付ける。
-const viaNote = (via: RequestVia | null) => via === 'ai' ? '・AI の鍵' : via === 'auto' ? '・自動' : '';
 export function RequestReply({ request, busy, onReply }: {
   request: Pick<ClaudeRequestView, 'id' | 'status'>;
   busy: boolean;
@@ -43,22 +42,7 @@ export function RequestReply({ request, busy, onReply }: {
 
 // 依頼と結果は頼んだ本人にだけ見える。teamId を渡すとグループのゴールの窓口を使う（書ける人以上だけが出す）。
 export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalId: string; teamId?: string | null; onChanged: () => Promise<void> }) {
-  const [canSign, setCanSign] = useState(() => signingNonce() !== null);
-  // Android 版の署名の様子（署名に対応していない版・ほかの環境は null）。登録の画面から戻ったときに読み直す。
-  const [phoneSign, setPhoneSign] = useState(() => androidSigning()?.signingState() ?? null);
-  useEffect(() => {
-    const sync = () => {
-      setCanSign(signingNonce() !== null);
-      if (!isPageHidden()) setPhoneSign(androidSigning()?.signingState() ?? null);
-    };
-    window.addEventListener('xandurbolte-desktop', sync);
-    document.addEventListener('visibilitychange', sync);
-    sync();
-    return () => {
-      window.removeEventListener('xandurbolte-desktop', sync);
-      document.removeEventListener('visibilitychange', sync);
-    };
-  }, []);
+  const { canSign, phoneSign } = useSigning();
   const [requests, setRequests] = useState<ClaudeRequestView[]>([]);
   const [focused, setFocused] = useState<string | null>(null);
   const pending = useSyncExternalStore(subscribeRequestFocus, requestFocus);
@@ -70,7 +54,9 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
     const card = list.current?.children.item(index);
     if (!card) return;
     setFocused(pending);
-    card.scrollIntoView({ block: 'center' });
+    // 長い依頼でも、上の返事待ちからは入力欄が見える位置に移る。
+    const reply = wantsReply(pending) && card.querySelector('.request-reply textarea');
+    (reply || card).scrollIntoView({ block: 'center' });
     setRequestFocus(null);
   }, [pending, requests]);
   const [machines, setMachines] = useState<Machine[]>([]);
@@ -114,7 +100,11 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
     const signature = JSON.stringify(rows.requests);
     const hasChanges = previous.current !== '' && signature !== previous.current;
     previous.current = signature;
-    if (hasChanges) await changed.current();
+    if (hasChanges) {
+      // 操作中は answer が保存後に知らせるので、二重に読み直さない。
+      if (!locked.current) window.dispatchEvent(new Event('notice-inbox-changed'));
+      await changed.current();
+    }
   }
   useEffect(() => {
     mounted.current = true;

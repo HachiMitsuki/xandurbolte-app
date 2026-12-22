@@ -3,7 +3,7 @@ import type { GrokQuestion } from '../../shared/grok';
 import type { PushDeliveryStatus, PushDevice, PushInbox, PushInboxEvent, PushPlatform, PushStatus } from '../../shared/push';
 import type { ApiKey } from '../../shared/keys';
 import type { SignedRequest, SignerOffer, SigningDraft } from '../../shared/request-signing';
-import type { Machine, ClaudeRequest, ClaudeRequestView, FinishRequest, OpenRequest, RequestAuthor, RequestEventPage } from '../../shared/claude-requests';
+import type { Machine, ClaudeRequest, ClaudeRequestView, FinishRequest, OpenRequestBoard, OpenRequest, RequestAuthor, RequestEventPage } from '../../shared/claude-requests';
 import type { TodayTodo } from '../../shared/today';
 import type { Goal, GoalSummary, GoalUpdate, GoalComment, GoalBodyVersion } from '../../shared/goals';
 import type { InvitationRole, TeamComment, TeamGoal, TeamGoalUpdate, TeamInvitation, TeamListItem, TeamMember, TeamRole } from '../../shared/teams';
@@ -190,6 +190,7 @@ export interface ConnectStatusRow {
  * 作る・返事・受け取る（claim）はグループなら書ける人以上、読む・取り消す・結果（finish）はメンバーなら誰でも。
  */
 export interface ClaudeRequestStore {
+  listBoard(userId: string): Promise<Omit<OpenRequestBoard, 'checked_at'>>;
   listVisible(userId: string, goalId?: string): Promise<ClaudeRequestView[]>;
   /** 段 6: まだ終わっていない（待ち・動いている）見える依頼を古い順に overviewRequestsMax 件まで。見回りの材料。 */
   listOpen(userId: string): Promise<OpenRequest[]>;

@@ -1,6 +1,7 @@
+import { boardItem } from '../request-board';
 import { legacyRequestModel, offerCutoff, signingDraft } from './signing';
 import type { SignerOffer } from '../../shared/request-signing';
-import { anyMachineLabel, freeMachineWindowMinutes, isLegacyReply, overviewRequestsMax, requestLeaseMinutes, type ClaudeRequest, type RequestEvent } from '../../shared/claude-requests';
+import { anyMachineLabel, boardLimit, boardStatuses, freeMachineWindowMinutes, isLegacyReply, overviewRequestsMax, requestLeaseMinutes, type ClaudeRequest, type RequestEvent } from '../../shared/claude-requests';
 import type { GoalComment } from '../../shared/goals';
 import type { ApiKeyRecord, MachineConnectCodeRecord, MachineRecord, Stores, UserRecord } from './types';
 import { memoryGoalAccessible, type MemoryGoalState } from './goals-memory';
@@ -169,6 +170,20 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
           .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
         return (goalId === undefined ? rows.slice(0, 20) : rows).map((r) => ({ ...r,
           machine_name: r.target === 'any' ? anyMachineLabel : machines.get(r.machine_id)!.name }));
+      },
+      async listBoard(userId) {
+        const counts = { signing: 0, waiting: 0, running: 0, queued: 0 };
+        const rows = [...requests.values()].reverse().filter((r) => r.user_id === userId && Object.hasOwn(counts, r.status)
+          && memoryGoalAccessible(state, userId, r.goal_id, r.status === 'signing' || r.status === 'waiting'));
+        const items = boardStatuses.flatMap((status) => {
+          const group = rows.filter((r) => r.status === status);
+          counts[status] = group.length;
+          return group.sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, boardLimit).map((r) => {
+            const goal = state.goals.get(r.goal_id)!;
+            return boardItem({ ...r, goal_title: goal.title, team_id: goal.team_id, machine_name: machines.get(r.machine_id)!.name }, status);
+          });
+        });
+        return { counts, requests: items };
       },
       async listOpen(userId) {
         return [...requests.values()].filter((r) => r.user_id === userId && (r.status === 'queued' || r.status === 'running')
