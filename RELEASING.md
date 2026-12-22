@@ -28,6 +28,7 @@ Yuirelay（前の名前は Xandurbolte）を、ほかの人が自分の Cloudfla
 - 本番の帯と 1 押しは `next` の `package.json` の版と比べ、`next` に合わせる。環境変数 `UPDATE_BRANCH`（既定 `release`）は、組み立て時（帯・画面）とサーバー（1 押し）の両方で読む。不正な枝名は `release` に戻す
 - 出し方は下の「出し方」のとおり。まず `next` へ PR で取り込み、本番で確かめてから `release` へ PR で取り込んでタグを付ける
 - 本番を乗り換えたあとも、古い本番（直接アップロード型）は同じ D1 を使う間、表の更新は「足すだけ」の決まりを守る
+- 2026-12-22 から、持ち主の本番の住所は `https://yuirelay.pages.dev/`（Cloudflare Pages の `yuirelay`）。前の `xandurbolte-app` と同じ組織の写しの `next` につながっているので、写しを合わせると 2 つとも出る。一番古い `xandurbolte`（直接アップロード型）を残している間は、下の「出し方」の 2 でここにも出す
 
 ## 版の番号
 

@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
  * スマホ版のつなぎ先。アプリはこの住所のページしか開かない（desktop/src-tauri/src/lib.rs の MOBILE_APP_URL）。
  * 署名の窓口も同じ所だけを呼ぶ（ページから住所を受け取らない＝別のサーバーへログインのクッキーを送らない）。
  */
-const val APP_ORIGIN = "https://xandurbolte-app.pages.dev"
+const val APP_ORIGIN = "https://yuirelay.pages.dev"
 
 /**
  * サーバーの署名の窓口（docs §3）を、アプリのログインのクッキーで呼ぶ。

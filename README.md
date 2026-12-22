@@ -232,7 +232,7 @@ AI（Claude Code）からゴールを読み書きするには、この鍵での�
 3. 作成直後の窓に、鍵と Claude Code に打つ1行が表示されます。「コピー」でその1行をコピーし、Claude Code が使える端末で実行します。--scope user を付けてあるので、その PC のどのフォルダの会話からも使えます。接続先は画面を開いた `location.origin` です。本番の例（`<鍵>` は作った鍵に置換）:
 
 ```sh
-claude mcp add --scope user --transport http xandurbolte https://xandurbolte.pages.dev/mcp --header "Authorization: Bearer <鍵>"
+claude mcp add --scope user --transport http xandurbolte https://yuirelay.pages.dev/mcp --header "Authorization: Bearer <鍵>"
 ```
 
 鍵は `xbk_` ＋乱数32バイトのbase64urlです。元の鍵は作成時だけ返し、DBにはSHA-256の16進表現だけを保存します。窓を閉じたりページを移動すると再表示できません。鍵やコマンドをログ・Git・他の人へ渡さないでください。なくした場合は新しい鍵を作り、古い鍵を取り消します。一覧には名前・作成日・最後の使用だけを表示し、「取り消す」の確認後、その鍵は使えなくなります。
@@ -324,9 +324,9 @@ API の形だけ、質問は本人ごとに既定1日20回（失敗した質問�
 Grok Bot のデスクトップアプリで、webhook で起動するルーティンを作ります。Grok Bot には、質問する人と同じ持ち主の Yuirelay の AI の口を接続してください。画面に出る URL と鍵、および持ち主の Yuirelay の利用者 ID（`GROKBOT_OWNER_USER_ID`）を、次のコマンドの対話入力で Cloudflare の秘密に登録します。
 
 ```sh
-wrangler pages secret put GROKBOT_WEBHOOK_URL --project-name xandurbolte
-wrangler pages secret put GROKBOT_WEBHOOK_KEY --project-name xandurbolte
-wrangler pages secret put GROKBOT_OWNER_USER_ID --project-name xandurbolte
+wrangler pages secret put GROKBOT_WEBHOOK_URL --project-name yuirelay
+wrangler pages secret put GROKBOT_WEBHOOK_KEY --project-name yuirelay
+wrangler pages secret put GROKBOT_OWNER_USER_ID --project-name yuirelay
 ```
 
 URL・鍵・持ち主の利用者 ID は前後の空白を除きます。URL が `https://` で始まり、鍵と持ち主の利用者 ID が空でなく、呼んだ人の利用者 ID が持ち主と一致する場合だけ、xAI の鍵があっても Bot を優先します。それ以外は xAI の鍵があれば API を使います。xAI の鍵がなく、Bot の設定が揃っていて持ち主以外が呼んだ場合は「Grok Bot はこの Yuirelay の持ち主だけが使えます。」、Bot の設定が不十分なら設定不足を返し、どちらも質問を保存・送信しません。Bot への送信に失敗した場合も xAI の API への再送はしません。
@@ -342,7 +342,7 @@ URL・鍵・持ち主の利用者 ID は前後の空白を除きます。URL が
 料金の目安は取得した投稿1,000件あたり $5＋トークン代です。`max_turns` は2、`XAI_MODEL` は省略・空欄で `grok-4.3`、不正な設定も既定値に戻します。日次回数の上限は料金そのものの上限ではありません。xAI 側の保存は `store: false` にし、取得投稿数・料金も D1 に保存します。料金の値が返らないときは `cost_usd_ticks` を null にします（1 USD = 10^10 ticks）。xAI の鍵を次のコマンドの対話入力で登録します。
 
 ```sh
-wrangler pages secret put XAI_API_KEY --project-name xandurbolte
+wrangler pages secret put XAI_API_KEY --project-name yuirelay
 ```
 
 API の `ask_grok` は最大25秒待ちます。`status: "running"` と `next` が返ったら、少し待ってから `get_grok_reply` に `question_id: question.id` を渡してください。処理は `waitUntil` で返事の後も継続し、通信は100秒で打ち切ります。実行環境によって途中終了した場合も、5分を超えて調査中の質問は次の取得時に時間切れになります。
@@ -415,7 +415,7 @@ MCP では `effort` に大文字や前後の空白を入れても小文字で受
 3. 使うPCでリポジトリのフォルダを開き、次の1行をPowerShell 7で実行します。URLと作業フォルダは実際の物に合わせます。
 
 ```powershell
-pwsh -NoProfile -File .\receiver\install.ps1 -Url 'https://xandurbolte.pages.dev' -WorkingDirectory 'D:\work'
+pwsh -NoProfile -File .\receiver\install.ps1 -Url 'https://yuirelay.pages.dev' -WorkingDirectory 'D:\work'
 ```
 
 4. `Paste machine key` に鍵だけを貼ります。文字は表示されません。インストーラは `Get-Command claude` で実行場所を探し、ログオン時に窓を出さず起動するタスク `Xandurbolte Receiver` を登録します。管理者としての実行は不要です。最後に1回取得を試し、`RESULT=OK` なら常駐を開始します。待ちの依頼があれば、この確認でも1件実行して結果を返します。
@@ -640,7 +640,7 @@ finishのstatusはdone/waiting/failed、resultは0〜20000文字、errorはnull�
 
 `event_key` は英数字・`_`・`-` の8〜64文字、`kind` は `handoff` または `held`、`text` は前後の空白を除いて1〜4500文字（Unicodeコードポイント）です。ほかの欄は無視します。Origin を付ける場合と Content-Type は既存の共通検査に従います。
 
-秘密の値は `LINE_NOTIFY_SHARED_SECRET`（呼び出し元と共通の合言葉）、`LINE_DAI_CHANNEL_ACCESS_TOKEN`（DAI公式LINEのMessaging APIトークン）、`LINE_NOTIFY_TO_USER_ID`（持ち主のLINEユーザーID）の3つです。手元では `.dev.vars` に設定します。公開先では、それぞれ `wrangler pages secret put 名前 --project-name xandurbolte` を実行し、値を対話入力します。利用前に D1 に `migrations/0007_line_notifications.sql` を適用してください。
+秘密の値は `LINE_NOTIFY_SHARED_SECRET`（呼び出し元と共通の合言葉）、`LINE_DAI_CHANNEL_ACCESS_TOKEN`（DAI公式LINEのMessaging APIトークン）、`LINE_NOTIFY_TO_USER_ID`（持ち主のLINEユーザーID）の3つです。手元では `.dev.vars` に設定します。公開先では、それぞれ `wrangler pages secret put 名前 --project-name yuirelay` を実行し、値を対話入力します。利用前に D1 に `migrations/0007_line_notifications.sql` を適用してください。
 
 成功は204（本文なし）、同じキーは200 `{"status":"duplicate"}`、直前60分の予約中・送信済みが20件以上なら429 `{"status":"limited"}` です。上限のお知らせも直前60分に1回だけ送信を試みます。不正な本文は400、合言葉の不足・不一致は401、LINEの失敗は502 `{"status":"failed","line_status":500}`（通信例外・10秒の打ち切り時は `null`）、設定不足は503です。DB処理に失敗した場合も503になります。
 

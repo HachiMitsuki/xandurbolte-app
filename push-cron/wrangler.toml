@@ -6,4 +6,4 @@ compatibility_date = "2026-01-01"
 crons = ["*/5 * * * *"]
 
 [vars]
-PUSH_TICK_URL = "https://xandurbolte-app.pages.dev/api/push/tick"
+PUSH_TICK_URL = "https://yuirelay.pages.dev/api/push/tick"

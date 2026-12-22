@@ -287,6 +287,29 @@ Claude Code を持たず Codex だけを持つ人も、ゴールから依頼を�
 - 確かめていない物: 本物のサーバーとの通し・MCP を足す道（`claude mcp add` の本物の実行。この PC は登録済みで「もうある」の道だけ通した）・
   `.ps1` 版の Claude・Mac。
 
+## つなぐ先の住所を替える（2026-12-22）
+
+運営者のサイトの住所が `https://yuirelay.pages.dev` に替わったので、受け取り役を入れているパソコンで 1 回だけ行います。鍵はそのまま使えます（作り直し・つなぎ直しは要りません）。
+受け取り役は設定を起動のときにだけ読むので、台本が「動いている依頼が無くなるのを待つ → `config.json` の住所を替える → 起動し直す → 新しい住所で 2 回見に行けたか確かめる」までを行い、だめなら前の住所に戻します。
+
+- Windows（PowerShell）:
+
+  ```powershell
+  irm https://raw.githubusercontent.com/HachiMitsuki/xandurbolte-app/next/receiver-rs/move-url.ps1 -OutFile "$env:TEMP\move-url.ps1"
+  powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\move-url.ps1" -WithClaude
+  ```
+
+- Mac（ターミナル）:
+
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/HachiMitsuki/xandurbolte-app/next/receiver-rs/move-url.sh -o /tmp/move-url.sh
+  bash /tmp/move-url.sh --with-claude
+  ```
+
+- 最後の行が `RESULT=OK` なら終わりです。`ABORT` は何も替えていない、`ROLLBACK OK` は前の住所に戻した、という意味です
+- `-WithClaude`・`--with-claude` を付けると、Claude Code の接続（`~/.claude.json` の `xandurbolte`）の住所も替えます。付けなければ受け取り役だけです
+- Codex の接続は替えません（`~/.codex/config.toml` の `xandurbolte` の `url` を手で替えます）
+- 自分のサーバーで動かしている人には関係ありません（前の運営者の住所が書かれているときだけ替えます）
 ## Mac で動かす（2026-12-17・Mac 版）
 
 Windows 版と同じ受け取り役を、Mac でも動かせるようにした物です。**Mac での実行はまだ確かめていません**
