@@ -9,7 +9,7 @@ ChatGPT の会話から、Yuirelay のゴールを読む・作る・直す・完
 
 ## 用意するもの
 
-- Yuirelay の住所（例 `https://xandurbolte.pages.dev`）。この版（ChatGPT 対応）が出ていること。新しい表はアプリが最初に動いたときに自分で足します
+- Yuirelay の住所（例 `https://yuirelay.pages.dev`）。この版（ChatGPT 対応）が出ていること。新しい表はアプリが最初に動いたときに自分で足します
 - ChatGPT のアカウント。**ブラウザ（chatgpt.com）で設定します**
   - OpenAI のヘルプでは、自分で作った MCP サーバーをつなぐ機能は「ChatGPT Business・Enterprise・Edu」向けと書かれています（2026-12 時点・<https://help.openai.com/en/articles/12584461-developer-mode-and-mcp-apps-in-chatgpt>）。Plus・Pro で出るかは、手順 1 の画面にボタンがあるかで確かめてください
   - Business のワークスペースでは、追加できるのは管理者と持ち主だけです（同じヘルプ）
@@ -22,7 +22,7 @@ ChatGPT の会話から、Yuirelay のゴールを読む・作る・直す・完
 2. 次のように入れる
    - 名前: `Yuirelay`
    - 説明: 空でよい（入れるなら「自分のゴールと今日の ToDo」）
-   - Server URL（住所）: `https://xandurbolte.pages.dev/mcp`（**最後の `/mcp` まで**入れる）
+   - Server URL（住所）: `https://yuirelay.pages.dev/mcp`（**最後の `/mcp` まで**入れる）
    - 認証（Authentication）: **OAuth**
    - そのほかの欄（Client ID など）は空のまま
 3. 警告（自分で作ったサーバーを信頼するか）を読んで確かめ、「Create as a plugin」（作成）を押す

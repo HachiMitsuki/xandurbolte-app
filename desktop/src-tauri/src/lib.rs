@@ -41,9 +41,9 @@ pub(crate) const APP_NAME: &str = "Yuirelay";
 pub(crate) const MAIN_WINDOW: &str = "main";
 // スマホ版は今回の対象外（作らない・確かめない）。組み立てが壊れないよう、新しい本番の住所を固定で残すだけ。
 #[cfg(mobile)]
-const MOBILE_APP_URL: &str = "https://xandurbolte-app.pages.dev/";
+const MOBILE_APP_URL: &str = "https://yuirelay.pages.dev/";
 #[cfg(mobile)]
-const MOBILE_APP_HOST: &str = "xandurbolte-app.pages.dev";
+const MOBILE_APP_HOST: &str = "yuirelay.pages.dev";
 
 #[cfg(desktop)]
 pub(crate) fn window_state_flags() -> StateFlags {
