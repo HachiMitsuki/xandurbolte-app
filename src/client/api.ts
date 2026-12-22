@@ -75,6 +75,9 @@ export const passkeyApi = {
   remove: (id: string) => goalRequest<void>(`passkeys/${encodeURIComponent(id)}`, 'DELETE'),
   loginOptions: () => goalRequest<PasskeyLoginOptions>('auth/passkey/options', 'POST', {}),
 };
+export const passwordApi = {
+  change: (current: string, password: string) => goalRequest<{ changed: true }>('auth/password', 'POST', { current, password }),
+};
 export const claudeApi = {
   open: () => goalRequest<OpenRequestBoard>('claude-requests/open'),
   close: (id: string) => goalRequest<void>(`claude-requests/${encodeURIComponent(id)}/close`, 'POST', {}),

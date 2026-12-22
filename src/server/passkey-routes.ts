@@ -8,7 +8,7 @@ import {
   attestedCredential, checkChallenge, createChallenge, fromBase64url, PASSKEY_LIMITS,
   readAuthData, readClientData, samePublicKey, toBase64url, verifyAssertion,
 } from './passkey';
-import { verifyPassword } from './password';
+import { checkPassword, waitMessage } from './password-check';
 import { createSession, SESSION_COOKIE, SESSION_COOKIE_OPTIONS, SESSION_MAX_AGE } from './session';
 import { sessionAuthentication } from './session-auth';
 import { PASSKEYS_PER_USER } from './stores/passkeys-memory';
@@ -20,7 +20,7 @@ const invalidBody = '送られた内容が正しくありません。';
 const limitReached = `パスキーは ${PASSKEYS_PER_USER} 件までです。使っていない物を消してください。`;
 
 /** 本文が、決まった欄だけを持つオブジェクトなら返す（余分な欄があれば null）。 */
-async function readBody(c: Context<AppEnv>, keys: string[]): Promise<Record<string, unknown> | null> {
+export async function readBody(c: Context<AppEnv>, keys: string[]): Promise<Record<string, unknown> | null> {
   const data: unknown = await c.req.json().catch(() => null);
   return isObject(data) && Object.keys(data).every((k) => keys.includes(k)) ? data : null;
 }
@@ -55,9 +55,9 @@ export function createPasskeyRoutes(now: () => Date, sessionUser: (env: Bindings
     const stores = c.get('stores'), { id } = c.get('goalUser')!, { rpId } = site(c);
     const user = await stores.users.findById(id);
     // 401 はログインが切れた意味に取られるので、パスワード違いは 403。
-    if (!user || data.password.length > 200 || !await verifyPassword(data.password, {
-      hash: user.password_hash, salt: user.password_salt, iterations: user.password_iterations,
-    })) return c.json({ error: 'パスワードが正しくありません。' }, 403);
+    const checked = user && data.password.length <= 200 ? await checkPassword(c, now(), { userId: id }, user, data.password) : 'wrong';
+    if (typeof checked === 'number') return c.json({ error: waitMessage(checked) }, 429, { 'Retry-After': String(checked) });
+    if (!user || checked !== 'ok') return c.json({ error: 'パスワードが正しくありません。' }, 403);
     // 端末に使えない鍵を作らせないように、全部の住所を合わせた件数を先に確かめる。
     const rows = await stores.passkeys.list(id);
     if (rows.length >= PASSKEYS_PER_USER) return c.json({ error: limitReached }, 400);

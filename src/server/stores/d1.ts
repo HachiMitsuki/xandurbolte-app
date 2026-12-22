@@ -10,6 +10,7 @@ import { createD1TeamMessageStore, createD1TeamStores } from './teams-d1';
 import { createD1TeamMinutesStore } from './team-minutes-d1';
 import { createD1OAuthStore } from './oauth-d1';
 import { createD1PasskeyStore } from './passkeys-d1';
+import { createD1PasswordAttemptStore } from './password-attempts';
 import { signupLimitCondition, signupLimitValues } from './signup-limits';
 
 export function createD1Stores(db: D1Database): Stores {
@@ -24,6 +25,7 @@ export function createD1Stores(db: D1Database): Stores {
     teamMinutes: createD1TeamMinutesStore(db),
     oauth: createD1OAuthStore(db),
     passkeys: createD1PasskeyStore(db),
+    passwordAttempts: createD1PasswordAttemptStore(db),
     apiKeys: {
       async listActive(userId) {
         return (await db.prepare('SELECT id, name, created_at, last_used_at FROM api_keys WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC, id')
@@ -63,6 +65,18 @@ export function createD1Stores(db: D1Database): Stores {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO NOTHING`).bind(...values)).run();
         return result.meta.changes === 1;
       },
+      async changePassword(readHash, next, session) {
+        // 新しいハッシュは毎回違う（塩が乱数）ので、この書き込みで替わったときだけ、後ろの 2 つが働く。
+        const changed = 'EXISTS (SELECT 1 FROM users WHERE id = ? AND password_hash = ?)';
+        const results = await db.batch([
+          db.prepare('UPDATE users SET password_hash = ?, password_salt = ?, password_iterations = ? WHERE id = ? AND password_hash = ?')
+            .bind(next.hash, next.salt, next.iterations, session.user_id, readHash),
+          db.prepare(`DELETE FROM sessions WHERE user_id = ? AND ${changed}`).bind(session.user_id, session.user_id, next.hash),
+          db.prepare(`INSERT INTO sessions (id, user_id, created_at, expires_at) SELECT ?, ?, ?, ? WHERE ${changed}`)
+            .bind(session.id, session.user_id, session.created_at, session.expires_at, session.user_id, next.hash),
+        ]);
+        return results[0]!.meta.changes === 1;
+      },
       async offerConnectGoal(goal, goalLimit, mode) {
         // 条件・ゴールの追加・users の更新を 1 回の batch で行う（同時に 2 回来ても 1 件。負けた側は条件に合わず何も足さない）。
         const gate = mode === 'offer'
@@ -100,9 +114,13 @@ export function createD1Stores(db: D1Database): Stores {
     },
     sessions: {
       findById: (id) => db.prepare('SELECT * FROM sessions WHERE id = ?').bind(id).first<SessionRecord>(),
-      async create(session) {
-        await db.prepare('INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
-          .bind(session.id, session.user_id, session.created_at, session.expires_at).run();
+      async create(session, readHash) {
+        const values = [session.id, session.user_id, session.created_at, session.expires_at];
+        const result = await (readHash === undefined
+          ? db.prepare('INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)').bind(...values)
+          : db.prepare(`INSERT INTO sessions (id, user_id, created_at, expires_at) SELECT ?, ?, ?, ?
+            WHERE EXISTS (SELECT 1 FROM users WHERE id = ? AND password_hash = ?)`).bind(...values, session.user_id, readHash)).run();
+        return result.meta.changes === 1;
       },
       async delete(id) {
         await db.prepare('DELETE FROM sessions WHERE id = ?').bind(id).run();

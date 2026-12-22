@@ -2,10 +2,10 @@ import { describeClient, describeGrant } from './auth-diagnostics';
 import { Hono, type Context } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import type { AppEnv, Bindings } from './app';
-import { readLimit, signupIpHash } from './access';
+import { ipBucket, readLimit, signupIpHash } from './access';
 import { hashApiKey } from './keys';
-import { PASSWORD_ITERATIONS, verifyPassword } from './password';
-import { createSession, hashSessionToken, SESSION_COOKIE, SESSION_COOKIE_OPTIONS, SESSION_MAX_AGE, validSessionToken } from './session';
+import { checkPassword, loginWaitMessage } from './password-check';
+import { createPasswordSession, hashSessionToken, SESSION_COOKIE, SESSION_COOKIE_OPTIONS, SESSION_MAX_AGE, validSessionToken } from './session';
 import { readCredentials } from './validation';
 import { isObject } from './goal-validation';
 import type { OAuthAuthMethod, OAuthClientRecord, OAuthTokenRecord, Stores, UserRecord } from './stores/types';
@@ -62,23 +62,6 @@ export function allowedCimdClients(env: Partial<Bindings> | undefined): string[]
   return configured.split(/[,\s]+/).filter((id) => validClientIdUrl(id) !== null);
 }
 
-/** IPv6 は同じ /64 でまとめる。ヘッダーのない要求にも共通の上限を掛ける。 */
-export function registrationIpBucket(ip: string | undefined): string {
-  const value = ip?.trim() || 'unknown';
-  if (!value.includes(':')) return value;
-  const address = value.split('%', 1)[0]!;
-  if (!/^[0-9a-f:.]+$/i.test(address)) return value;
-  // URL で IPv6 を検証し、小文字・先頭のゼロなしの形にそろえてから :: を展開する。
-  let canonical: string;
-  try { canonical = new URL(`https://[${address}]/`).hostname.slice(1, -1); } catch { return value; }
-  const [left, right] = canonical.split('::');
-  const groups = left ? left.split(':') : [];
-  if (right !== undefined) {
-    const tail = right ? right.split(':') : [];
-    groups.push(...Array(8 - groups.length - tail.length).fill('0'), ...tail);
-  }
-  return groups.slice(0, 4).join(':') + '::/64';
-}
 
 interface ResolvedClient { id: string; name: string; redirectUris: string[]; verified: boolean }
 
@@ -170,7 +153,7 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
   // Referrer-Policy は same-origin にする。no-referrer だと、この画面のフォームの送信でブラウザが Origin を "null" にして
   // 下の送信元の確かめで 403 になる（2026-12-19 に本物の ChatGPT から試して止まった）。same-origin でも、
   // よその住所（chatgpt.com の戻り先など）へは参照元を送らない。
-  const html = (c: Context<AppEnv>, body: string, status: 200 | 400 | 401 | 403, formAction: string) => c.body(
+  const html = (c: Context<AppEnv>, body: string, status: 200 | 400 | 401 | 403 | 429, formAction: string) => c.body(
     `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">`
     + `<title>Yuirelay</title><style>${pageStyle}</style></head><body>${body}</body></html>`, status, {
       'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin',
@@ -256,7 +239,7 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
     return stores.users.findById(session.user_id);
   }
 
-  function consentPage(c: Context<AppEnv>, client: ResolvedClient, request: AuthRequest, user: UserRecord | null, status: 200 | 401, message?: string) {
+  function consentPage(c: Context<AppEnv>, client: ResolvedClient, request: AuthRequest, user: UserRecord | null, status: 200 | 401 | 429, message?: string) {
     const name = escapeHtml(client.name);
     const redirect = new URL(request.redirect_uri);
     const hidden = Object.entries({
@@ -329,7 +312,7 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
     const oauth = c.get('stores').oauth;
     const timestamp = issuedAt.toISOString();
     await oauth.deleteUnusedClients(new Date(issuedAt.getTime() - 24 * 3600_000).toISOString(), timestamp);
-    const bucket = registrationIpBucket(c.req.header('CF-Connecting-IP'));
+    const bucket = ipBucket(c.req.header('CF-Connecting-IP'));
     const ipHash = await signupIpHash(bucket, issuedAt);
     const since = new Date(issuedAt.getTime() - 3600_000);
     const hourlySince = since.toISOString();
@@ -385,14 +368,14 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
     if (email !== undefined || password !== undefined) {
       const credentials = readCredentials({ email: email ?? '', password: password ?? '' });
       const found = credentials ? await stores.users.findByEmail(credentials.email) : null;
-      // 存在しないメールも同じ回数の PBKDF2 を通す（app.ts の login と同じ）。
-      const matches = credentials ? await verifyPassword(credentials.password, {
-        hash: found?.password_hash ?? '0'.repeat(64), salt: found?.password_salt ?? '0'.repeat(32),
-        iterations: found?.password_iterations ?? PASSWORD_ITERATIONS,
-      }) : false;
-      if (!found || !matches) return consentPage(c, client, request, null, 401, invalidCredentials);
+      const checked = credentials ? await checkPassword(c, now(), { email: credentials.email }, found, credentials.password) : 'wrong';
+      if (typeof checked === 'number') {
+        c.header('Retry-After', String(checked));
+        return consentPage(c, client, request, null, 429, loginWaitMessage(checked));
+      }
+      const token = found && checked === 'ok' ? await createPasswordSession(stores.sessions, found, now()) : null;
+      if (!found || !token) return consentPage(c, client, request, null, 401, invalidCredentials);
       user = found;
-      const token = await createSession(stores.sessions, user.id, now());
       setCookie(c, SESSION_COOKIE, token, { ...SESSION_COOKIE_OPTIONS, maxAge: SESSION_MAX_AGE });
     } else {
       user = await sessionUser(c);

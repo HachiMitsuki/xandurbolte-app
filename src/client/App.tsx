@@ -5,6 +5,7 @@ import type { InvitationPeek } from '../shared/teams';
 import { ApiError, authConfigApi, authRequest, connectApi, invitationApi, keyApi, passkeyApi, teamApi, updateApi } from './api';
 import { getPasskey, passkeyErrorMessage, passkeySupported } from './passkey';
 import { PasskeySettings } from './PasskeySettings';
+import { PasswordSettings } from './PasswordSettings';
 import { NoticeInbox } from './NoticeInbox';
 import { ThemeSettings } from './ThemeSettings';
 import { SigningSettings } from './SigningSettings';
@@ -366,7 +367,7 @@ export function App() {
               : route?.kind === 'join' ? <JoinScreen key={route.token} token={route.token} teams={teams} />
                 : <TeamListScreen teams={teams} />)
           : section === 'AI の口' ? <AiScreen onConnectGoal={(id) => setUser((current) => current ? { ...current, connect_goal_id: id, connect_goal_offered: true } : current)} />
-          : section === '設定' ? <><ThemeSettings /><PasskeySettings /><SigningSettings /><NotificationSettings /></> : <section className="empty-state" aria-labelledby="preparing-title">
+          : section === '設定' ? <><ThemeSettings /><PasskeySettings /><PasswordSettings email={user.email} /><SigningSettings /><NotificationSettings /></> : <section className="empty-state" aria-labelledby="preparing-title">
           <span className="empty-mark" aria-hidden="true">X</span>
           <p className="status-label">準備中</p>
           <h2 id="preparing-title">{section}を、ここから。</h2>

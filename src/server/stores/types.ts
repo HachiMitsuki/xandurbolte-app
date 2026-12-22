@@ -1,4 +1,5 @@
 import type { PublicUser } from '../../shared/auth';
+import type { PasswordHash } from '../password';
 import type { GrokQuestion } from '../../shared/grok';
 import type { PushDeliveryStatus, PushDevice, PushInbox, PushInboxEvent, PushPlatform, PushStatus } from '../../shared/push';
 import type { ApiKey } from '../../shared/keys';
@@ -52,6 +53,8 @@ export interface UserStore {
    * limits を渡すと、上限の確かめと追加を 1 つの書き込みで行い、上限に達していれば作らず false（理由は呼び出し側が数えて決める）。
    */
   create(user: UserRecord, limits?: SignupLimits | null): Promise<boolean>;
+  /** 今のハッシュが読んだときと同じなら、パスワードを替え、その人のログインを全部切り、session だけを足して true（1 回の書き込み）。 */
+  changePassword(readHash: string, next: PasswordHash, session: SessionRecord): Promise<boolean>;
   /** 登録済みの全員の数。 */
   countAll(): Promise<number>;
   /** iso 以降（iso を含む）に作られた人の数。 */
@@ -68,7 +71,8 @@ export interface UserStore {
 
 export interface SessionStore {
   findById(id: string): Promise<SessionRecord | null>;
-  create(session: SessionRecord): Promise<void>;
+  /** readHash を渡すと、その人のパスワードのハッシュが読んだときと同じときだけ足す（違えば false）。 */
+  create(session: SessionRecord, readHash?: string): Promise<boolean>;
   delete(id: string): Promise<void>;
 }
 
@@ -80,6 +84,14 @@ export interface SigningStore {
   deleteOffer(userId: string, id: string): Promise<boolean>;
   drafts(userId: string): Promise<SigningDraft[]>;
   accept(request: ClaudeRequest, signed: SignedRequest, comment: GoalComment): Promise<boolean>;
+}
+
+export interface PasswordAttempt { who_hash: string; ip_hash: string; created_at: string }
+export interface PasswordAttemptStore {
+  /** 上限の確かめと記録を 1 つの書き込みで行う。記録できたら受け付けた順の番号、上限なら次に試せる時刻。 */
+  reserve(attempt: PasswordAttempt): Promise<{ id: number } | { retryAt: string }>;
+  /** パスワードが合っていたとき、同じ相手・同じ回線の、その番号までの記録を消す（あとから来た分は残す）。 */
+  clear(attempt: PasswordAttempt, id: number): Promise<void>;
 }
 
 export interface PasskeyRecord {
@@ -108,6 +120,7 @@ export interface PasskeyStore {
 
 export interface Stores {
   passkeys: PasskeyStore;
+  passwordAttempts: PasswordAttemptStore;
   signing: SigningStore;
   pushes: PushStore;
   grokQuestions: GrokQuestionStore;

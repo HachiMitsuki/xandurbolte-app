@@ -310,7 +310,8 @@ impl Receiver {
         let attempt = l(run, "check_attempts").clamp(0, 8) + 1;
         // The check runs where the run worked: its worktree (before the merge) or the working folder.
         let config = self.config_for(run);
-        let result = self.beat_while(ids, || check::run(&config, &command, &self.key.0));
+        let free = self.free_check(run);
+        let result = self.beat_while(ids, || check::run(&config, &command, free, &self.key.0));
         if result.passed {
             self.log.write("Check passed.");
             return Outcome::Finish(with_check(&payload, true, &result.tail, attempt, ""));
@@ -336,6 +337,12 @@ impl Receiver {
             "The check command failed and Claude could not be asked for a fix."
         };
         Outcome::Finish(with_check(&payload, false, &result.tail, attempt, error))
+    }
+    /// Whether the check command of this request may be of the free form (check.rs). Read from config.json each time,
+    /// so that a running receiver sees `--check-mode`.
+    fn free_check(&self, request: &Record) -> bool {
+        signing::verified(request)
+            || read_record(&self.path("config.json")).is_ok_and(|config| check::free_for_unsigned(&config))
     }
     fn app(&self) -> PathBuf {
         self.path("in-app")
@@ -982,7 +989,8 @@ impl Receiver {
             if command.is_empty() || first["status"] != "done" {
                 return (first, None);
             }
-            let checked = check::run(&self.config, command, &self.key.0);
+            let free = self.free_check(request);
+            let checked = check::run(&self.config, command, free, &self.key.0);
             if checked.passed {
                 return (with_check(&first, true, &checked.tail, 1, ""), Some(true));
             }
@@ -1004,7 +1012,7 @@ impl Receiver {
                     (second, None)
                 };
             }
-            let again = check::run(&self.config, command, &self.key.0);
+            let again = check::run(&self.config, command, free, &self.key.0);
             let error = "The check command failed twice (the second time after asking Claude for a fix).";
             (with_check(&second, again.passed, &again.tail, 2, error), Some(again.passed))
         });
