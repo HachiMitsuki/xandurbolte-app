@@ -76,6 +76,24 @@ class SigningProtocolTest {
     assertEquals(payload(), payload(mapOf("future_field" to mapOf("v" to JsonNumber("2")), "payload" to "別の内容", "signed_at" to "昨日")))
   }
 
+  /** 署名の無い古い依頼への返事（docs §2）。サーバーがまとめた 1 件の新しい依頼として、今の画面のまま読めて署名できる。 */
+  @Test fun legacyReplySignsAsOneRequest() {
+    val sample = Json.parse(upward("tests/fixtures/legacy-reply-signing.json").readText()).getOrThrow() as Map<*, *>
+    val row = sample["draft"] as Map<*, *>
+    val d = SigningProtocol.findDraft("{\"drafts\":[${jsonOf(row)}]}", row["request_id"] as String)
+    assertEquals(sample["payload"], SigningProtocol.payload(d, time, replyId))
+    // 画面と知らせ: AI が書いた注意が出て、返事が先に見える。
+    assertTrue(!d.isReply)
+    assertTrue(SigningProtocol.warningText(d).orEmpty().contains("AI が書きました"))
+    assertTrue(d.text.startsWith("前の依頼への返事です（返事を書いた人: claude duet・AI の鍵）。\n\nQ1 は A で\n進めて"))
+    assertTrue(SigningProtocol.noticeText(d).contains("Q1 は A で"))
+    assertEquals(SigningDraft.Settings(null, "opus", null), d.settings())
+    // 両方が本人の画面からなら auto で来る。つなぐテストだけの言い方にしない。
+    val auto = d.copy(requestedBy = "本人", writtenBy = "本人", writtenVia = "auto")
+    assertTrue(SigningProtocol.warningText(auto).orEmpty().contains("自動で作りました"))
+    assertTrue(SigningProtocol.viaLabel("auto").contains("前の依頼への返事"))
+  }
+
   @Test fun replyShowsOriginalFromSignedRequest() {
     val d = requireNotNull(draft(reply(mapOf("requested_by" to "サーバーが書き換えた名前", "written_by" to "本人", "written_via" to "ai"))))
     assertEquals("調べて\n\"引用\"", d.originalRequestText())

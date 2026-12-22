@@ -1,5 +1,7 @@
 #[cfg(desktop)]
 mod connect;
+#[cfg(windows)]
+mod icon_refresh;
 #[cfg(desktop)]
 mod server;
 #[cfg(desktop)]
@@ -274,6 +276,8 @@ pub fn run() {
             if initialize_autostart(app.handle()).is_err() {
                 eprintln!("自動起動の初期設定に失敗しました。トレイから設定してください。");
             }
+            #[cfg(windows)]
+            icon_refresh::refresh_after_update(app.handle());
 
             let navigation_app = app.handle().clone();
             #[cfg(desktop)]

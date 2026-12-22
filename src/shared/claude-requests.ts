@@ -48,7 +48,7 @@ export const requestEffortGuide = requestEfforts.map((effort) => `${effort}＝${
 export type RequestTarget = 'machine' | 'any';
 /**
  * 依頼文・返事の文がどの口から来たか（署名の画面で「誰が・どこから書いたか」を出すため。docs/request-signing.md §3）。
- * app＝本人がログインしてアプリの画面で書いた／ai＝AI の鍵（MCP。名前は鍵の名前）／auto＝Yuirelay が決まった文で作った（パソコンとつなぐテスト）。
+ * app＝本人がログインしてアプリの画面で書いた／ai＝AI の鍵（MCP。名前は鍵の名前）／auto＝Yuirelay が作った（パソコンとつなぐテスト。署名の下書きでは、古い依頼への返事をまとめた文も）。
  * 鍵の名前は自由に付けられる（「本人」とも付けられる）ので、名前の文字では見分けない。
  */
 export type RequestVia = 'app' | 'ai' | 'auto';
@@ -158,6 +158,10 @@ export interface ClaudeRequest {
   pending_by: string | null;
   pending_via: RequestVia | null;
   signed_request: string | null;
+  /**
+   * 今の返事の署名。署名の無い元の依頼への返事（isLegacyReply）は、元の依頼とまとめて 1 件の新しい依頼として署名するので、
+   * signed_request と同じ文字列が入る（次の返事からは、その署名済みの依頼に結べる）。
+   */
   signed_reply: string | null;
   claude_session_id: string | null;
   result: string | null;
@@ -176,6 +180,9 @@ export interface ClaudeRequest {
   check_attempts: number;
 }
 export interface ClaudeRequestView extends ClaudeRequest { machine_name: string }
+/** 元の依頼に署名が無い返事か（署名の仕組みが入る前か、「依頼に署名を求める」が切のときに動いた依頼への返事）。 */
+export const isLegacyReply = (request: Pick<ClaudeRequest, 'pending_text' | 'signed_request'>) =>
+  request.pending_text !== null && request.signed_request === null;
 export interface ClaimedRequest {
   signed_request: SignedRequest | null;
   signed_reply: SignedRequest | null;

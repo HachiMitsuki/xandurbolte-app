@@ -715,7 +715,7 @@ object SigningProtocol {
   fun viaLabel(via: String) = when (via) {
     "app" -> "アプリの画面（本人がログインして書いた）"
     "ai" -> "AI の鍵（MCP）から。上の名前は鍵に付けた名前です"
-    "auto" -> "Yuirelay が決まった文で自動で作った（パソコンとつなぐテスト）"
+    "auto" -> "Yuirelay が自動で作った（パソコンとつなぐテストか、前の依頼への返事を元の依頼とまとめた文）"
     else -> "記録がありません"
   }
 

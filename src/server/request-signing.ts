@@ -5,6 +5,7 @@ import type { AppEnv } from './app';
 import { requestComment } from './claude-service';
 import { isObject, validDate, validText } from './goal-validation';
 import { sessionAuthentication } from './session-auth';
+import { signingDraft } from './stores/signing';
 
 // 署名の照合は受け取り役が行う。端末が署名した文字列は書き直さない。
 /** requestSha256: 返事のとき、署名済みの元の依頼の payload の SHA-256（readSignature の呼び手が sha256Hex で作る）。 */
@@ -16,17 +17,15 @@ export function readSignature(data: unknown, r: ClaudeRequest, now: Date, reques
       typeof key_id !== 'string' || !/^[0-9a-f]{64}$/i.test(key_id)) return null;
   let p: unknown;
   try { p = JSON.parse(payload); } catch { return null; }
-  // 新しい「どれでも」の依頼だけ any。返事は依頼が動いたパソコン（signingDraft と同じ）。
-  const target = r.pending_text === null && r.target === 'any' ? 'any' : r.machine_id;
+  // 端末に見せた下書きと同じ物か（名前は署名の画面に出すためだけなので、ここでは突き合わせない）。
+  const draft = signingDraft(r, '', '', null);
   if (!isObject(p) || p.v !== 1 || p.request_id !== r.id || p.account_id !== r.user_id ||
-      p.target !== target || typeof p.signed_at !== 'string' ||
+      p.kind !== draft.kind || p.target !== draft.target || p.text !== draft.text || typeof p.signed_at !== 'string' ||
       !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(p.signed_at) ||
       !validDate(p.signed_at.slice(0, 10)) || !(Math.abs(Date.parse(p.signed_at) - now.getTime()) <= 600000)) return null;
-  if (r.pending_text === null) {
-    if (p.kind !== 'request' || p.goal_id !== r.goal_id || p.text !== r.text || p.check_command !== r.check_command ||
-        p.model !== r.model || p.effort !== r.effort) return null;
-  } else if (p.kind !== 'reply' || p.text !== r.pending_text || !isSessionId(p.reply_id) ||
-      requestSha256 === null || p.request_sha256 !== requestSha256) return null;
+  if (draft.kind === 'request') {
+    if (p.goal_id !== draft.goal_id || p.check_command !== draft.check_command || p.model !== draft.model || p.effort !== draft.effort) return null;
+  } else if (!isSessionId(p.reply_id) || requestSha256 === null || p.request_sha256 !== requestSha256) return null;
   return { payload, signature, key_id };
 }
 
