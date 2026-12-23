@@ -40,7 +40,34 @@ Yuirelay（前の名前は Xandurbolte）を、ほかの人が自分の Cloudfla
 - 変わったことは `CHANGELOG.md` の上に足す（相手が帯から読む）
 - 出した版には `v1.2.0` の形のタグを付ける（`release` へ取り込んだあとの `release` の先頭のコミット）
 
-## 出し方
+## 出す係に頼む出し方（2026-12-22 に用意・12-24 から小さな版で試している。**まだ切り替えていない**）
+
+本番に出す鍵を AI のいるパソコンから離すため、出すのを別の公開リポジトリ `HachiMitsuki/yuirelay-gate`（出す係）に任せる形を用意した。
+元は [release-gate/](release-gate/README.md)。持ち主が準備をして試し、切り替えるまでは、下の「出し方」（今までの手順）で出す。
+
+**切り替えたあとの AI の仕事は、候補を置くところまで。**
+
+1. 開発用の `main` で `package.json` の `version` と `CHANGELOG.md` を上げる PR を作り、取り込む（今までと同じ）
+2. 何が出るかを手元で見る。何も送らない
+
+   ```powershell
+   git fetch origin
+   node scripts/propose-release.mjs --dry-run
+   ```
+3. 候補を置く。公開しない物を外した 1 コミットを、今の本番の上に作り、公開用の `publish/` の枝に上げて、出す係に札を立てる
+
+   ```powershell
+   node scripts/propose-release.mjs
+   ```
+4. あとは出す係がする。検査に落ちたら、立てた札に理由が書かれる。通れば持ち主のスマホに知らせが行き、30 分後に出る。**出たかどうかは、出す係の札の「出ました」を見て報告する**（自分で出したと言わない）
+5. 本番で確かめた版を、ほかの人に配るとき（`release`）: `node scripts/propose-release.mjs --distribute`。持ち主が「出して」と書くまで出ない
+
+- 持ち主が「出して」と書くまで出ない物は 3 つ: 受け取り役の実行ファイル・データベースの表を「足す」以外で変える更新・配る版
+- 枝の名前は `publish/vX.Y.Z-<番号の先頭 7 字>`。同じ版を作り直しても（Mac 用を入れた 2 回目など）ぶつからない
+- 候補は、今の本番の上の 1 コミットでないと断られる。ほかの版が先に出たら、作り直す
+- 1 日の上限は 10 件。止められたら、持ち主が「再開」と書くまで受け付けない
+
+## 出し方（今までの手順。切り替えるまで使う）
 
 1. 開発用の `main` で `package.json` の `version` と `CHANGELOG.md` を上げる PR を作り、取り込む
 2. 開発用の `main` から持ち主の本番に出す（`wrangler pages deploy dist --project-name xandurbolte --branch main`）。表の更新は初回の API/MCP 要求で当たる（自動更新を止めている場合は先に手で当てる）。しばらく自分で使って確かめ、そのコミットの SHA を控える
@@ -96,6 +123,9 @@ Yuirelay（前の名前は Xandurbolte）を、ほかの人が自分の Cloudfla
    Push-Location -LiteralPath $publicRepo
    try {
        Remove-Item -LiteralPath 'wrangler.toml' -Force -ErrorAction Stop
+       # 持ち主の出す係だけの物（下の「公開しない物」）
+       Remove-Item -LiteralPath 'release-gate' -Recurse -Force -ErrorAction SilentlyContinue
+       Remove-Item -LiteralPath 'scripts/propose-release.mjs' -Force -ErrorAction SilentlyContinue
        # 0.1.1 以前のインストーラー（持ち主のサーバーの住所入り・更新なし）は、更新の知らせ latest.json と組でなければ入れない
        if (-not (Test-Path -LiteralPath 'public/downloads/latest.json')) {
            Remove-Item -LiteralPath 'public/downloads/Xandurbolte_x64-setup.exe' -Force -ErrorAction SilentlyContinue
@@ -175,6 +205,7 @@ GitHub の鍵 1 本で `next` を書き換えると、そのまま持ち主の�
 | --- | --- |
 | `public/downloads/Xandurbolte_x64-setup.exe`（`latest.json` が同じ所に無いとき） | `latest.json` が無い＝パソコン版 0.2.0 の出し方をまだしていない。この場合の installer は 0.1.1 以前で、持ち主のサーバーの住所が入っているため。`release-desktop.ps1` で 0.2.0 以降を作ったら、この除外は働かない |
 | `docs/2026-12-17_タスクを速く回す仕組みの設計.md` | 持ち主の PC 名と作業場の場所が入った、持ち主の環境向けの設計メモのため（2026-12-17 の 1.9.0 から除外）。中身を一般の形に書き直したら除外を外す |
+| `release-gate/`・`scripts/propose-release.mjs` | 持ち主の本番に出す係と、そこへ候補を置く道具のため（持ち主のリポジトリの名前が入っている。写した人には要らない）。中身は出す係のリポジトリで公開する |
 | `wrangler.toml` | 持ち主の D1 の番号と設定が入っているため。Cloudflare はこのファイルを設定の正本にするので、写した人の画面の設定が効かなくなる。写した人は [SETUP.md](SETUP.md) のとおり画面でつなぐ。新しいつなぎ先などの設定を足す版は「大」の版にし、`CHANGELOG.md` に相手の手作業を書く |
 
 除外するのは公開用へ展開したコピーだけ。開発用のファイルは残す。
