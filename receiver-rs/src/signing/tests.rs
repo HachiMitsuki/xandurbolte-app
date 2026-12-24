@@ -342,6 +342,31 @@ fn a_signed_reply_to_an_unsigned_request_runs_once_as_a_new_conversation() {
 }
 
 #[test]
+fn team_switch_checks_both_sources_before_launch() {
+    let f = Fixture::new();
+    let path = f.dir.join("config.json");
+    let unsigned = json!({"id":ID,"prompt":"test","team":true});
+    fs::write(&path, "{}").unwrap();
+    f.accept(unsigned.clone());
+    fs::write(&path, r#"{"team_goals":false}"#).unwrap();
+    let mut server = f.claim();
+    server["team"] = json!(true);
+    let mut signed = f.claim();
+    let mut fields = f.original.clone();
+    fields["team"] = json!({"id":ID,"name":"team"});
+    signed["signed_request"] = f.signed(&fields);
+    signed["team"] = json!(false);
+    for claim in [unsigned, json!({"team":true,"box":true}), server, signed.clone()] {
+        let result = dispatch(&f.dir, util::record(claim).unwrap(), |_| panic!("AI launched")).unwrap_err();
+        assert_eq!(result["status"], "failed");
+        assert_eq!(result["error"], NO_TEAM);
+    }
+    f.accept(json!({"id":ID,"prompt":"personal","team":false}));
+    fs::write(&path, r#"{"team_goals":true}"#).unwrap();
+    f.accept(signed);
+}
+
+#[test]
 fn switch_applies_to_unsigned_claims_only() {
     let f = Fixture::new();
     let unsigned = json!({"id":ID,"prompt":"old","claude_session_id":SESSION,"verified_signature":true});

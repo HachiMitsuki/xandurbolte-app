@@ -34,8 +34,8 @@ export function createD1OAuthStore(db: D1Database): OAuthStore {
       } catch { return null; }
     },
     async createCode(code) {
-      await db.prepare('INSERT INTO oauth_codes (code_hash, client_id, client_name, user_id, redirect_uri, code_challenge, resource, created_at, expires_at, used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)')
-        .bind(code.code_hash, code.client_id, code.client_name, code.user_id, code.redirect_uri, code.code_challenge, code.resource, code.created_at, code.expires_at).run();
+      await db.prepare('INSERT INTO oauth_codes (code_hash, client_id, client_name, user_id, redirect_uri, code_challenge, resource, created_at, expires_at, used_at, can_request) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)')
+        .bind(code.code_hash, code.client_id, code.client_name, code.user_id, code.redirect_uri, code.code_challenge, code.resource, code.created_at, code.expires_at, code.can_request).run();
     },
     findCode: (hash) => db.prepare('SELECT * FROM oauth_codes WHERE code_hash = ?').bind(hash).first<import('./types').OAuthCodeRecord>(),
     async consumeCode(hash, now, tokenId) {
@@ -62,11 +62,11 @@ export function createD1OAuthStore(db: D1Database): OAuthStore {
       // 使用済みにしてから鍵を作るまでに再使用が判明した場合、両方の INSERT を止める。
       const [, inserted] = await db.batch([
         db.prepare(`
-          INSERT INTO api_keys (id, user_id, name, key_hash, created_at, last_used_at, revoked_at)
-          SELECT ?, ?, ?, ?, ?, NULL, NULL
+          INSERT INTO api_keys (id, user_id, name, key_hash, created_at, last_used_at, revoked_at, can_request, expires_at)
+          SELECT ?, ?, ?, ?, ?, NULL, NULL, ?, ?
           WHERE NOT EXISTS (SELECT 1 FROM oauth_codes WHERE code_hash = ? AND reused_at IS NOT NULL)
             AND (? = 0 OR (SELECT COUNT(*) FROM api_keys WHERE user_id = ? AND revoked_at IS NULL) < ?)
-        `).bind(key.id, key.user_id, key.name, key.key_hash, key.created_at, codeHash, limit, key.user_id, limit),
+        `).bind(key.id, key.user_id, key.name, key.key_hash, key.created_at, key.can_request, key.expires_at, codeHash, limit, key.user_id, limit),
         db.prepare(`
           INSERT INTO oauth_tokens (id, api_key_id, client_id, access_hash, access_expires_at, refresh_hash, refresh_expires_at, created_at, revoked_at)
           SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULL

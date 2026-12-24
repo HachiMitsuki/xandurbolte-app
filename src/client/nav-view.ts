@@ -15,11 +15,14 @@ export const mobileLabel = (section: Section) => section === '今日のToDo' ? '
 export const guideHash = '#/guide';
 export const isGuideHash = (hash: string) => /^#\/guide\/?$/.test(hash);
 
+export const adminHash = '#/admin';
+export const isAdminHash = (hash: string) => hash === adminHash;
+
 export function sectionFromHash(hash: string): Section {
   if (/^#\/goals(?:\/|$)/.test(hash)) return 'ゴール';
   // 招待を受ける画面（#/join/…）もグループの欄で開く。
   if (/^#\/(?:teams|join)(?:\/|$)/.test(hash)) return 'グループ';
   if (hash === '#/ai') return 'AI の口';
-  if (hash === '#/settings') return '設定';
+  if (hash === '#/settings' || isAdminHash(hash)) return '設定';
   return '今日のToDo';
 }

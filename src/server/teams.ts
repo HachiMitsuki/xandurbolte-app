@@ -11,9 +11,9 @@ import { japanDay, runTranscription, wavSeconds } from './transcribe';
 import { logUnexpectedError } from './database-errors';
 import { isObject, readGoalPatch, validDate, validText } from './goal-validation';
 import { hashApiKey } from './keys';
-import { freeGoalLimit, freeTeamLimit, goalLimitMessage, isSignupOpen, isTrusted, teamLimitMessage } from './access';
+import { freeGoalLimit, freeRequestHourlyLimit, freeTeamLimit, goalLimitMessage, isSignupOpen, isTrusted, teamLimitMessage } from './access';
 import { backgroundPush, type PushRuntime } from './push-routes';
-import { createClaudeRequest, RequestFailure, requestBoxInvalidMessage, requestEffortInvalidMessage, requestModelRequiredMessage } from './claude-service';
+import { checkRequestLimit, createClaudeRequest, RequestFailure, requestBoxInvalidMessage, requestEffortInvalidMessage, requestModelRequiredMessage } from './claude-service';
 import { anyMachineValue, appAuthor, checkCommandGuide, isRequestEffort, isRequestModel } from '../shared/claude-requests';
 
 export const INVITATION_DAYS = 7;
@@ -472,9 +472,11 @@ export function createTeamRoutes(now: () => Date, runtime: PushRuntime = {}) {
     try {
       // このグループのゴールだけ（別のグループ・個人のゴールは見つからない扱い）。
       // machine_id が 'any' なら「どのパソコンでもよい」（パソコンの ID は UUID なので重ならない）。
-      const request = await createClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('goalId'), data.machine_id === anyMachineValue ? null : data.machine_id, data.text, data.model, appAuthor,
-        now().toISOString(), null, result.ok.team_id, isRequestEffort(data.effort) ? data.effort : null,
-        typeof data.check_command === 'string' && data.check_command.trim() !== '' ? data.check_command : null, data.box === true);
+      const stores = c.get('stores'), user = c.get('goalUser')!, timestamp = now().toISOString();
+      const quota = await checkRequestLimit(stores, user.id, timestamp, isTrusted(c.env, user.email) ? 0 : freeRequestHourlyLimit(c.env));
+      const request = await createClaudeRequest(stores, user, c.req.param('goalId'), data.machine_id === anyMachineValue ? null : data.machine_id, data.text, data.model, appAuthor,
+        timestamp, null, result.ok.team_id, isRequestEffort(data.effort) ? data.effort : null,
+        typeof data.check_command === 'string' && data.check_command.trim() !== '' ? data.check_command : null, data.box === true, quota);
       if (request.status === 'signing') backgroundPush(c, request.updated_at, runtime, true);
       return c.json({ request }, 201);
     } catch (cause) {

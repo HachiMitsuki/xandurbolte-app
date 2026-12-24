@@ -2,6 +2,7 @@ import { normalizeEmail, parseAllowedEmails } from './validation';
 
 /** 登録まわりの判定に使う環境変数だけを取り出した形（Bindings の一部）。 */
 export interface AccessEnv {
+  ADMIN_VIEW_USER_ID?: string;
   SIGNUP_MODE?: string;
   ALLOWED_EMAILS?: string;
   SIGNUP_DAILY_LIMIT?: string;
@@ -11,6 +12,7 @@ export interface AccessEnv {
   FREE_TEAM_LIMIT?: string;
   FREE_KEY_LIMIT?: string;
   FREE_MACHINE_LIMIT?: string;
+  FREE_REQUEST_HOURLY_LIMIT?: string;
 }
 
 /**
@@ -25,6 +27,10 @@ export const freeTeamLimit = (env: AccessEnv | undefined): number => readLimit(e
 export const reachedLimit = (count: number, limit: number): boolean => limit > 0 && count >= limit;
 export const goalLimitMessage = (limit: number): string => `無料で作れるゴールは ${limit} 件までです。いらないゴールを消すと、また作れます。`;
 export const teamLimitMessage = (limit: number): string => `無料で作れるグループは ${limit} 個までです。いらないグループを消すと、また作れます。`;
+
+export const DEFAULT_FREE_REQUEST_HOURLY_LIMIT = 30;
+export const freeRequestHourlyLimit = (env: AccessEnv | undefined): number => readLimit(env?.FREE_REQUEST_HOURLY_LIMIT, DEFAULT_FREE_REQUEST_HOURLY_LIMIT);
+export const requestLimitMessage = (limit: number) => `1 時間に出せる依頼は ${limit} 件までです。少し待ってからもう一度お試しください。`;
 
 export const DEFAULT_FREE_KEY_LIMIT = 30;
 export const DEFAULT_FREE_MACHINE_LIMIT = 10;
@@ -46,6 +52,9 @@ export const DEFAULT_SIGNUP_IP_HOURLY_LIMIT = 3;
 export function isSignupOpen(env: AccessEnv | undefined): boolean {
   return (env?.SIGNUP_MODE ?? '').trim().toLowerCase() === 'open';
 }
+
+/** 管理者の画面を使える 1 人。未設定・空白だけなら切。 */
+export const adminViewUserId = (env: AccessEnv | undefined): string | null => env?.ADMIN_VIEW_USER_ID?.trim() || null;
 
 /**
  * 持ち主が費用と鍵を預けている人か。登録を開いていないサーバーでは全員 true（今までどおり）。

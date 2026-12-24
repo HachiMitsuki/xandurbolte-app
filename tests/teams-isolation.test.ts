@@ -124,7 +124,7 @@ describe.each(['memory', 'D1 SQL'] as const)('個人の窓口はグループの�
       .toEqual([runningOnMoved.id, queuedOnMoved.id].sort());
     // 結果のコメントはグループのゴールのコメントとして残る（書いた人は頼んだ本人）。
     expect((await stores.teamGoals.listComments(teamId, moved.id)).filter((comment) => comment.ai_name !== null))
-      .toEqual([expect.objectContaining({ user_id: 'owner', display_name: '持ち主', ai_name: 'Claude（PC）', text: '結果' })]);
+      .toEqual([expect.objectContaining({ user_id: 'owner', display_name: '持ち主', ai_name: 'Claude（PC）', text: '依頼が終わりました。結果は、頼んだ人だけに見えます（このゴールの「Claude への依頼」）。' })]);
   });
 
   it('個人の窓口から書き換え・移動・削除・コメント・依頼ができず、境界の形はToDoにも入らない', async () => {

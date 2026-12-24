@@ -1,3 +1,4 @@
+import type { AdminGoal, AdminPage, AdminRequest, AdminUser, AdminViewLog } from '../shared/admin';
 import type { SigningDraft, OfferSummary } from '../shared/request-signing';
 import type { PushDevice, PushInbox, PushStatus } from '../shared/push';
 import type { AuthConfig, AuthResponse } from '../shared/auth';
@@ -17,13 +18,14 @@ export class ApiError extends Error {
   constructor(message: string, public readonly status: number, public readonly data: unknown = null) { super(message); }
 }
 
-async function goalRequest<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
+async function goalRequest<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal, headers?: Record<string, string>): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`/api/${path}`, {
       method, credentials: 'same-origin', cache: 'no-store',
       ...(signal ? { signal } : {}),
-      ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+      ...(headers ? { headers } : {}),
+      ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) }),
     });
   } catch { throw new ApiError('通信できませんでした。接続を確認して、もう一度お試しください。', 0); }
   if (response.status === 204) return undefined as T;
@@ -32,6 +34,28 @@ async function goalRequest<T>(path: string, method = 'GET', body?: unknown, sign
   if (!data) throw new ApiError('データを読み取れませんでした。もう一度お試しください。', response.status);
   return data as T;
 }
+
+export const termsNoticeApi = {
+  get: () => goalRequest<{ show: boolean; version: string }>('terms-notice'),
+  consent: (version: string) => goalRequest<{ consented_at: string }>('terms-notice', 'POST', { version }),
+};
+
+type AdminUnlock = { token: string; expires_at: string };
+const adminRead = <T>(path: string, token: string) =>
+  goalRequest<T>('admin/' + path, 'GET', undefined, undefined, { 'X-Admin-View': token });
+export const adminApi = {
+  status: () => goalRequest<{ admin: boolean }>('admin/status'),
+  unlock: (password: string) => goalRequest<AdminUnlock>('admin/unlock', 'POST', { password }),
+  options: () => goalRequest<PasskeyLoginOptions>('admin/unlock/options', 'POST', {}),
+  passkey: (assertion: PasskeyAssertion) => goalRequest<AdminUnlock>('admin/unlock/passkey', 'POST', assertion),
+  users: (token: string, offset: number) =>
+    adminRead<{ terms_date: string; in_effect: boolean; page: AdminPage<AdminUser> }>(`users?offset=${offset}`, token),
+  goals: (token: string, id: string, offset: number) =>
+    adminRead<AdminPage<AdminGoal>>(`users/${encodeURIComponent(id)}/goals?offset=${offset}`, token),
+  requests: (token: string, id: string, offset: number) =>
+    adminRead<AdminPage<AdminRequest>>(`users/${encodeURIComponent(id)}/requests?offset=${offset}`, token),
+  logs: (token: string) => adminRead<{ logs: AdminViewLog[] }>('logs', token),
+};
 
 export const updateApi = {
   status: (signal?: AbortSignal) => goalRequest<{ version: string; can_update: boolean }>('update/status', 'GET', undefined, signal),
@@ -75,6 +99,10 @@ export const passkeyApi = {
   remove: (id: string) => goalRequest<void>(`passkeys/${encodeURIComponent(id)}`, 'DELETE'),
   loginOptions: () => goalRequest<PasskeyLoginOptions>('auth/passkey/options', 'POST', {}),
 };
+export const accountApi = {
+  info: () => goalRequest<import('../shared/account').AccountDeletionInfo>('account/deletion'),
+  remove: (password: string, confirm: string) => goalRequest<void>('account/delete', 'POST', { password, confirm }),
+};
 export const passwordApi = {
   recoveryStatus: () => goalRequest<{ created_at: string | null }>('auth/password/recovery-code'),
   createRecoveryCode: (password: string) => goalRequest<{ code: string; created_at: string }>('auth/password/recovery-code', 'POST', { password }),
@@ -116,7 +144,8 @@ export const connectApi = {
 };
 export const keyApi = {
   list: () => goalRequest<{ keys: ApiKey[] }>('keys'),
-  create: (name: string) => goalRequest<CreatedApiKey>('keys', 'POST', { name }),
+  create: (name: string, options: { can_request: boolean; expires_days: number | null }) =>
+    goalRequest<CreatedApiKey>('keys', 'POST', { name, ...options }),
   revoke: (id: string) => goalRequest<void>(`keys/${encodeURIComponent(id)}`, 'DELETE'),
 };
 export const todayApi = {
@@ -185,7 +214,7 @@ export const invitationApi = {
 };
 
 /** 招待付きの登録だけ invite と display_name を足す（ALLOWED_EMAILS に無いメールでも登録できる）。 */
-type Credentials = { email: string; password: string; invite?: string; display_name?: string; accept_terms?: true };
+type Credentials = { email: string; password: string; invite?: string; display_name?: string; accept_terms?: true; terms_version?: string; turnstile_token?: string };
 
 /** ログイン前に登録の設定を読む。読めなければ restricted＝今までの画面。 */
 export async function authConfigApi(signal?: AbortSignal): Promise<AuthConfig> {

@@ -416,7 +416,7 @@ input.today-check { width: 20px; height: 20px; padding: 0; margin: 0; accent-col
 .ai-keys h2, .ai-capabilities h2 { font-size: var(--text-section); }
 .key-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: var(--text-body); }
 .key-table th, .key-table td { padding: 12px 8px; border-bottom: 1px solid var(--line); text-align: left; overflow-wrap: anywhere; vertical-align: middle; }
-.key-table th:first-child { width: 36%; }
+.key-table th:first-child { width: 24%; }
 .key-table th:last-child { width: 100px; }
 .key-table thead th { color: var(--muted); font-size: var(--text-note); font-weight: 500; }
 .key-table tbody th { font-weight: 600; }
@@ -808,3 +808,12 @@ input[type="radio"] { width: 18px; height: 18px; margin: 0; flex: none; accent-c
   .request-lanes button { min-height: 44px; }
   .request-lane li > .goal-button { padding: 6px 8px; }
 }
+
+.admin-screen { min-width: 0; overflow-wrap: anywhere; }
+.admin-screen article, .admin-screen details { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 16px; }
+.admin-screen summary { cursor: pointer; }
+.admin-screen article p { white-space: pre-wrap; }
+.admin-user { width: 100%; display: flex; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 8px 16px; text-align: left; }
+.admin-user strong { flex: 1 1 220px; min-width: 0; }
+.admin-user span:last-child { border-radius: 8px; border: 1px solid var(--line); padding: 4px 8px; }
+.admin-screen .goal-button[aria-pressed="true"] { border-color: var(--steel); font-weight: 700; }

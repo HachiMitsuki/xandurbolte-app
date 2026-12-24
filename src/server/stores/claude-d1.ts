@@ -29,6 +29,7 @@ export function requestVisibility(seedSql: string, write: boolean): string {
     WHERE tg.id = a.parent_id AND tg.team_id = a.team_id AND tg.deleted_at IS NULL
   ), allowed(id) AS (SELECT id FROM visible UNION SELECT goal_id FROM team_ancestors WHERE parent_id IS NULL)`;
 }
+const countRecent = "SELECT COUNT(*) AS n FROM claude_requests WHERE user_id = ? AND created_at > ? AND requested_via <> 'auto'";
 const requestSeed = 'SELECT goal_id FROM claude_requests WHERE id = ? AND user_id = ?';
 
 export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | 'machines' | 'machineConnectCodes' | 'claudeRequests' | 'requestEvents'> {
@@ -37,10 +38,11 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
       AND EXISTS (SELECT 1 FROM goal_comments WHERE id = ?)`).bind(comment.created_at, id, comment.user_id, comment.id);
   // These statements immediately follow a conditional write in the same D1 batch.
   // A losing concurrent writer cannot add a comment or change the AI stamp.
-  const commentStatements = (comment: GoalComment) => [
+  const commentStatements = (comment: GoalComment, brief?: string) => [
+    // 判定の直後に個人からグループへ移っても、全文を共有しない。
     db.prepare(`INSERT INTO goal_comments (id, goal_id, user_id, text, created_at, deleted_at, ai_name)
-      SELECT ?, ?, ?, ?, ?, NULL, ? WHERE changes() = 1`)
-      .bind(comment.id, comment.goal_id, comment.user_id, comment.text, comment.created_at, comment.ai_name),
+      SELECT ?, ?, ?, ${brief ? 'CASE WHEN EXISTS (SELECT 1 FROM goals WHERE id = ? AND team_id IS NULL) THEN ? ELSE ? END' : '?'}, ?, NULL, ? WHERE changes() = 1`)
+      .bind(comment.id, comment.goal_id, comment.user_id, ...(brief ? [comment.goal_id, comment.text, brief] : [comment.text]), comment.created_at, comment.ai_name),
     db.prepare(`UPDATE goals SET last_ai_at = ?, last_ai_name = ?, updated_at = ?
       WHERE id = ? AND user_id = ? AND team_id IS NULL AND ? IS NOT NULL AND EXISTS (SELECT 1 FROM goal_comments WHERE id = ?)`)
       .bind(comment.created_at, comment.ai_name, comment.created_at, comment.goal_id, comment.user_id, comment.ai_name, comment.id),
@@ -250,13 +252,19 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
       },
       findVisible: (userId, id) => db.prepare(`${requestVisibility(requestSeed, false)} SELECT r.* FROM claude_requests r JOIN allowed v ON v.id = r.goal_id
         WHERE r.user_id = ? AND r.id = ?`).bind(id, userId, userId, userId, userId, userId, id).first<ClaudeRequest>(),
-      async create(request, comment) {
+      async countCreatedSince(userId, since) {
+        return (await db.prepare(countRecent).bind(userId, since).first<{ n: number }>())!.n;
+      },
+      async create(request, comment, quota) {
+        // 同時に届いた依頼も、書き込む時点で上限を守る。
         const results = await db.batch([
           db.prepare(`${requestVisibility('SELECT ?', true)} INSERT INTO claude_requests (id, user_id, goal_id, machine_id, target, text, model, effort, requested_by, requested_via, status, created_at, updated_at, check_command, box)
             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${request.box === 1 ? "'queued'" : initialStatus}, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM allowed WHERE id = ?)
-            AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND user_id = ? AND paused = 0 AND revoked_at IS NULL)`)
+            AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND user_id = ? AND paused = 0 AND revoked_at IS NULL)
+            ${quota ? `AND (${countRecent}) < ?` : ''}`)
             .bind(request.goal_id, request.user_id, request.user_id, request.user_id, request.id, request.user_id, request.goal_id, request.machine_id, request.target, request.text,
-              request.model, request.effort, request.requested_by, request.requested_via, ...(request.box === 1 ? [] : [request.user_id]), request.created_at, request.updated_at, request.check_command, request.box, request.goal_id, request.machine_id, request.user_id),
+              request.model, request.effort, request.requested_by, request.requested_via, ...(request.box === 1 ? [] : [request.user_id]), request.created_at, request.updated_at, request.check_command, request.box, request.goal_id, request.machine_id, request.user_id,
+              ...(quota ? [request.user_id, quota.since, quota.limit] : [])),
           ...commentStatements(comment),
           signingEvent(request.id, comment),
         ]);
@@ -336,7 +344,7 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
           .bind(addMinutes(now, requestLeaseMinutes), machine.user_id, machine.id, ...unique, machine.id).run()).meta.changes;
       },
       // 結果はメンバーなら（見るだけの人になっていても）返せる。抜けた・外された・グループを消したあとは返せない。
-      async finish(machine, id, data, comment, summary) {
+      async finish(machine, id, data, comment, summary, brief) {
         const results = await db.batch([
           // 確かめの結果（段 4）は送られたときだけ書き換える（返事待ちなど、確かめていない回で前の結果を消さない）。
           db.prepare(`${requestVisibility(requestSeed, false)} UPDATE claude_requests SET status = ?, result = ?, claude_session_id = ?, error = ?,
@@ -349,7 +357,7 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
             .bind(id, machine.user_id, machine.user_id, machine.user_id, machine.user_id, data.status, data.result, data.claude_session_id, data.error,
               comment.created_at, comment.created_at, data.check ? 1 : 0, data.check?.status ?? null, data.check ? 1 : 0, data.check?.output ?? null,
               data.check ? 1 : 0, data.check?.attempts ?? 0, id, machine.id, machine.user_id, machine.id),
-          ...commentStatements(comment),
+          ...commentStatements(comment, brief),
           // 知らせ箱に 1 件。結果のコメントが保存できたとき（＝上の条件付きの書き込みが通ったとき）だけ入る。
           // 同じ batch なので、ここで失敗すると結果もコメントも戻る（結果だけ入って知らせが無い、が起きない）。
           db.prepare(`INSERT INTO request_events (user_id, request_id, goal_id, machine_id, kind, summary, created_at)

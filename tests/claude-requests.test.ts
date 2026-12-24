@@ -125,7 +125,9 @@ describe.each(['memory', 'D1 SQL'] as const)('Claude requests (%s)', (kind) => {
     const comments = await stores.goalComments.list(goal.id);
     expect(comments).toHaveLength(1);
     expect(comments[0]).toMatchObject({ text: `依頼（本人 → ${pc.machine.name}・Opus）: ${defaultRequestText}`, ai_name: null });
-    expect(await claim()).toEqual({ signed_request: null, signed_reply: null, id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: pc.machine.name, model: 'opus', effort: null,
+    const claimed = await claim();
+    expect(claimed).not.toHaveProperty('team');
+    expect(claimed).toEqual({ signed_request: null, signed_reply: null, id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: pc.machine.name, model: 'opus', effort: null,
       claude_session_id: null, check_command: null, prompt: `/goal 頼んだ人: 本人\nパソコン名: ${pc.machine.name}\n使うモデル: Opus\nゴール名: ${goal.title}\nゴール ID: ${goal.id}\n頼まれたこと: ${defaultRequestText}\n\n${requestInstructions}\n\n${goalCondition}` });
     const row = await stores.claudeRequests.findVisible('owner', request.id);
     expect(row).toMatchObject({ status: 'running', started_at: now.toISOString() });

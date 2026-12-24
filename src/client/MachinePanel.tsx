@@ -68,7 +68,7 @@ export function MachinePanel() {
     try {
       const issued = await connectApi.issueCode();
       setExpires(issued.expires_at);
-      const text = buildConnectInstructions({ origin: location.origin, code: issued.code, expires: expiresLabel(issued.expires_at), receiver });
+      const text = buildConnectInstructions({ origin: location.origin, code: issued.code, expires: expiresLabel(issued.expires_at), receiver, sendsTest: false });
       try { await navigator.clipboard.writeText(text); setNote(copiedNote(true)); }
       catch { setManual(text); setNote('コピーできませんでした。下の文を選んで写してください。'); }
     } catch (cause) { if (mounted.current) setError(message(cause)); }

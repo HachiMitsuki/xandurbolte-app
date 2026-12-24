@@ -103,5 +103,13 @@ export const bundledMigrations: readonly { name: string; sql: string }[] = [
   {
     "name": "0028_password_recovery.sql",
     "sql": "-- パスワードを作り直すための印。本人と持ち主が 1 つずつ持てる。既存の表と行は変えない。\nCREATE TABLE password_recovery_codes (\n  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n  kind TEXT NOT NULL CHECK (kind IN ('self', 'owner')),\n  code_hash TEXT NOT NULL UNIQUE,\n  created_at TEXT NOT NULL,\n  expires_at TEXT,\n  PRIMARY KEY (user_id, kind),\n  CHECK ((kind = 'self' AND expires_at IS NULL) OR (kind = 'owner' AND expires_at IS NOT NULL))\n);\n"
+  },
+  {
+    "name": "0029_api_key_scope.sql",
+    "sql": "-- 既存の鍵は依頼を出せるままにし、新しい OAuth の許可では本人が選んだときだけ認める。\nALTER TABLE api_keys ADD COLUMN can_request INTEGER NOT NULL DEFAULT 1 CHECK (can_request IN (0, 1));\nALTER TABLE api_keys ADD COLUMN expires_at TEXT;\nALTER TABLE oauth_codes ADD COLUMN can_request INTEGER NOT NULL DEFAULT 0 CHECK (can_request IN (0, 1));\n"
+  },
+  {
+    "name": "0040_admin_view.sql",
+    "sql": "CREATE TABLE terms_consents (\n  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n  version TEXT NOT NULL CHECK (length(version) = 10),\n  consented_at TEXT NOT NULL,\n  via TEXT NOT NULL CHECK (via IN ('signup', 'notice')),\n  PRIMARY KEY (user_id, version)\n);\n\n-- 見られた人が退会しても記録が消えないよう、users への参照は付けない。\n-- 残すのは日時と、だれの・どのゴールや依頼かを示す ID だけ。メールや見た中身は残さない。\nCREATE TABLE admin_view_logs (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  admin_user_id TEXT NOT NULL,\n  target_user_id TEXT,\n  what TEXT NOT NULL CHECK (what IN ('unlock', 'users', 'goals', 'requests')),\n  item_ids TEXT NOT NULL DEFAULT '[]',\n  viewed_at TEXT NOT NULL\n);\n"
   }
 ];

@@ -14,7 +14,7 @@ describe('AI の口のD1制約・一括保存', () => {
   afterEach(() => fixture.close());
 
   it('鍵hashは一意・名前の制約・usersの実削除に追従し、保管庫を作り直しても保存される', async () => {
-    const key = { id: crypto.randomUUID(), user_id: 'owner', name: '鍵', key_hash: await hashApiKey(crypto.randomUUID()), created_at: now, last_used_at: null, revoked_at: null };
+    const key = { id: crypto.randomUUID(), user_id: 'owner', name: '鍵', key_hash: await hashApiKey(crypto.randomUUID()), created_at: now, last_used_at: null, can_request: 1 as const, expires_at: null, revoked_at: null };
     await fixture.stores.apiKeys.create(key);
     const restored = createD1Stores(fixture.db);
     expect((await restored.apiKeys.listActive('owner'))[0]?.id).toBe(key.id);

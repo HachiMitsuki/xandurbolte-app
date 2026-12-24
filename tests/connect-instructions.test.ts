@@ -7,7 +7,14 @@ const receiver: ReceiverManifest = { version: '0.2.0', files: {
   'windows-x64': { file: 'xandurbolte-receiver-x64.exe', sha256: winSha },
   'macos-universal': { file: 'xandurbolte-receiver-macos', sha256: macSha },
 } };
-const input = { origin: 'https://xandurbolte.example', code, expires: '2026-12-17 18:30', receiver };
+const input = { origin: 'https://xandurbolte.example', code, expires: '2026-12-17 18:30', receiver, sendsTest: true };
+
+it('ゴールに結んだ鍵だけテストの依頼を案内する', () => {
+  expect(buildConnectInstructions(input)).toContain('つながりました。Yuirelay の画面に戻ってください。1〜2 分でテストの依頼が返り、緑になります');
+  const text = buildConnectInstructions({ ...input, sendsTest: false });
+  expect(text).toContain('つながりました。Yuirelay の「AI の口」の画面の「パソコン」の一覧に、このパソコンが出ます');
+  expect(text).not.toContain('テストの依頼');
+});
 const count = (text: string, part: string) => text.split(part).length - 1;
 
 describe('AI に貼る指示文', () => {
@@ -93,6 +100,20 @@ describe('AI に貼る指示文', () => {
     const setupLines = text.split('\n').filter((line) => line.includes('--setup'));
     expect(setupLines).toHaveLength(3);
     for (const line of setupLines) expect(line).toContain('--setup --runner claude --server ');
+  });
+
+  it('Mac の配布があるときだけ、バックグラウンド項目をオフにしないことと、フォルダの許可の答え方を伝えさせる', () => {
+    for (const sendsTest of [true, false]) {
+      const lines = buildConnectInstructions({ ...input, sendsTest }).split('\n');
+      const ok = lines.findIndex((line) => line.includes('RESULT=OK'));
+      // 「伝えて終える」のすぐ下に置く（離すと、読まずに終えてしまうため）
+      expect(lines[ok + 1]).toMatch(/^ {5}Mac では、終える前に次も伝える/);
+      expect(lines[ok + 1]).toContain('「バックグラウンド項目が追加されました」というお知らせが出ても、オフにしないでください');
+      expect(lines[ok + 1]).toContain('自分が頼んだ依頼でそのフォルダを使うなら許可し、覚えが無ければ許可しないでください');
+      expect(lines[ok + 2]).toContain('RESULT=NG');
+    }
+    const winOnly = buildConnectInstructions({ ...input, receiver: { version: '0.2.0', files: { 'windows-x64': receiver.files['windows-x64']! } } });
+    expect(winOnly).not.toContain('バックグラウンド項目');
   });
 
   it('住所の末尾の / があってもなくても同じ文になる', () => {

@@ -1,5 +1,20 @@
 import { localDate } from './today-view';
 
+export function keyScopeLabel(canRequest: 0 | 1): string {
+  return canRequest ? '依頼も出せる' : '読み書きだけ';
+}
+
+export function keyNotice(canRequest: 0 | 1): string {
+  return canRequest ? '鍵を持つ AI は、あなたのゴールを読み書きでき、つないだパソコンに依頼も出せます。'
+    : '鍵を持つ AI は、あなたのゴールを読み書きできます。';
+}
+
+export function keyExpiryLabel(value: string | null, now = new Date()): string {
+  if (value === null) return '期限なし';
+  const expiry = new Date(value);
+  return expiry <= now ? '期限切れ' : expiry.toLocaleDateString('ja-JP');
+}
+
 export function lastUsedLabel(value: string | null, now = new Date()): string {
   if (value === null) return 'まだ使っていません';
   const minutes = Math.max(0, Math.floor((now.getTime() - Date.parse(value)) / 60_000));

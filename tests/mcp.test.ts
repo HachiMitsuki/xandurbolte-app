@@ -3,7 +3,7 @@ import { createApp } from '../src/server/app';
 import { createMemoryStores } from '../src/server/stores/memory';
 import { createSession } from '../src/server/session';
 import { hashApiKey } from '../src/server/keys';
-import type { GoalWriteResult } from '../src/server/mcp-tools';
+import { callTool, type GoalWriteResult, ToolFailure } from '../src/server/mcp-tools';
 import type { Stores } from '../src/server/stores/types';
 import type { CreatedApiKey } from '../src/shared/keys';
 import type { CreatedMachine } from '../src/shared/claude-requests';
@@ -65,6 +65,56 @@ describe.each(['memory', 'D1 SQL'] as const)('AI の口 (%s)', (kind) => {
   async function humanGoal(title = '人のゴール', parent_id: string | null = null, cookie = ownerCookie): Promise<Goal> {
     return (await (await api('goals', 'POST', { title, parent_id }, cookie)).json()).goal;
   }
+
+  it('鍵の権限・期限は指定した型と日数だけ受け取る', async () => {
+    for (const fields of [{ can_request: null }, { can_request: 1 }, { can_request: 'false' },
+      { expires_days: '30' }, { expires_days: 0 }, { expires_days: 31 }, { expires_days: true }]) {
+      expect((await api('keys', 'POST', { name: '試験', ...fields })).status).toBe(400);
+    }
+    expect(await stores.apiKeys.listActive('owner')).toEqual([credential.key]);
+    for (const days of [30, 90, 365, null]) {
+      const response = await api('keys', 'POST', { name: '試験', can_request: true, expires_days: days });
+      expect(response.status).toBe(201);
+      const { key } = await response.json();
+      expect(key).toMatchObject({ can_request: 1, expires_at: days && new Date(+now + days * 86_400_000).toISOString() });
+      await api('keys/' + key.id, 'DELETE');
+    }
+  });
+
+  it('読み書きだけの鍵はゴールを扱えるが、依頼・返事・登録は引数の検証前に断る', async () => {
+    credential = await (await api('keys', 'POST', { name: '制限', can_request: false })).json();
+    expect(credential.key).toMatchObject({ can_request: 0, expires_at: null });
+    const goal = await create();
+    expect((await value('get_goal', { goal_id: goal.id })).goal.title).toBe('ゴール');
+    const owner = (await stores.users.findById('owner'))!;
+    const names = (await (await rpc('tools/list')).json()).result.tools.map((t: { name: string }) => t.name);
+    for (const name of ['create_claude_request', 'reply_claude_request', 'register_machine']) {
+      expect(names).not.toContain(name);
+      await expect(callTool(stores, owner, '制限', now.toISOString(), name, {}, { canRequest: false })).rejects.toBeInstanceOf(ToolFailure);
+      const denied = await call(name);
+      expect(denied.result.isError).toBe(true);
+      expect(denied.result.content[0].text).toContain('この鍵は読み書きだけの鍵');
+    }
+    expect((await call('register_machine', { name: 'PC' })).result.isError).toBe(true);
+    expect(await value('list_machines')).toEqual({ machines: [] });
+    expect(await value('list_claude_requests')).toEqual({ requests: [] });
+  });
+
+  it('期限の直前まで通り、期限ちょうどからは利用時刻を更新しない', async () => {
+    credential = await (await api('keys', 'POST', { name: '期限', expires_days: 30 })).json();
+    now = new Date(Date.parse(credential.key.expires_at!) - 1);
+    expect((await rpc('tools/list')).status).toBe(200);
+    const touch = vi.spyOn(stores.apiKeys, 'touch');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (let i = 0; i < 2; i++) {
+      now = new Date(+now + 1);
+      const response = await rpc('tools/list');
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: 'この鍵は期限が切れています。Yuirelay の「AI の口」で新しい鍵を作ってください。' });
+    }
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ reason: 'key_expired' }));
+    expect(touch).not.toHaveBeenCalled();
+  });
 
   it('register_machineは鍵を一度返し、SHA-256だけ保存し、一覧に出てclaimできる', async () => {
     const save = vi.spyOn(stores.machines, 'create');
@@ -153,16 +203,16 @@ describe.each(['memory', 'D1 SQL'] as const)('AI の口 (%s)', (kind) => {
     const created = await newKey('  名前 😀  ');
     expect(/^xbk_[A-Za-z0-9_-]{43}$/.test(created.secret)).toBe(true);
     expect(created.secret === credential.secret).toBe(false);
-    expect(created.key).toEqual({ id: expect.any(String), name: '名前 😀', created_at: now.toISOString(), last_used_at: null });
+    expect(created.key).toEqual({ id: expect.any(String), name: '名前 😀', created_at: now.toISOString(), last_used_at: null, can_request: 1, expires_at: null });
     const stored = save.mock.calls[0]![0];
-    expect(Object.keys(stored).sort()).toEqual(['id', 'user_id', 'name', 'key_hash', 'created_at', 'last_used_at', 'revoked_at'].sort());
+    expect(Object.keys(stored).sort()).toEqual(['id', 'user_id', 'name', 'key_hash', 'created_at', 'last_used_at', 'can_request', 'expires_at', 'revoked_at'].sort());
     expect(JSON.stringify(stored).includes(created.secret)).toBe(false);
     expect(/^[a-f0-9]{64}$/.test(stored.key_hash)).toBe(true);
     expect(stored.key_hash === await hashApiKey(created.secret)).toBe(true);
     if (fixture) expect(JSON.stringify(fixture.sqlite.prepare('SELECT * FROM api_keys').all()).includes(created.secret)).toBe(false);
     const listing = await (await api('keys')).json();
     expect(listing.keys).toHaveLength(2);
-    for (const key of listing.keys) expect(Object.keys(key).sort()).toEqual(['id', 'name', 'created_at', 'last_used_at'].sort());
+    for (const key of listing.keys) expect(Object.keys(key).sort()).toEqual(['id', 'name', 'created_at', 'last_used_at', 'can_request', 'expires_at'].sort());
     expect((await (await api('keys', 'GET', undefined, otherCookie)).json()).keys).toEqual([]);
     expect((await api(`keys/${created.key.id}`, 'DELETE')).status).toBe(204);
     expect((await (await api('keys')).json()).keys).toEqual([credential.key]);

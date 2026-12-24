@@ -1,3 +1,4 @@
+import type { AdminGoal, AdminRequest, AdminUser, AdminViewLog } from '../../shared/admin';
 import type { PublicUser } from '../../shared/auth';
 import type { PasswordHash } from '../password';
 import type { GrokQuestion } from '../../shared/grok';
@@ -50,6 +51,8 @@ export type RecoveryCodeRecord = { user_id: string; code_hash: string; created_a
 );
 
 export interface UserStore {
+  deletionInfo(id: string): Promise<import('../../shared/account').AccountDeletionInfo>;
+  deleteAccount(id: string, passwordHash: string, now: string): Promise<'deleted' | 'blocked' | 'conflict'>;
   recoveryCreatedAt(userId: string): Promise<string | null>;
   /** 読んだあとでパスワードが変わっていたら、コードを作らず false。 */
   saveRecoveryCode(readHash: string, code: RecoveryCodeRecord): Promise<boolean>;
@@ -127,7 +130,24 @@ export interface PasskeyStore {
   consumeChallenge(hash: string, expiresAt: string, now: string): Promise<boolean>;
 }
 
+export interface TermsStore {
+  consentedAt(userId: string, version: string): Promise<string | null>;
+  consent(userId: string, version: string, now: string, via: 'signup' | 'notice'): Promise<string>;
+}
+export type AdminUserRow = Omit<AdminUser, 'state'> & { consented_at: string | null };
+export type AdminLogEntry = Pick<AdminViewLog, 'target_user_id' | 'what' | 'item_ids' | 'viewed_at'> & { admin_user_id: string };
+export interface AdminViewStore {
+  listUsers(options: { excludeId: string; version: string; activity: boolean; limit: number; offset: number }): Promise<AdminUserRow[]>;
+  findUser(id: string, version: string): Promise<Pick<AdminUserRow, 'id' | 'email' | 'consented_at'> | null>;
+  listGoals(userId: string, limit: number, offset: number): Promise<AdminGoal[]>;
+  listRequests(userId: string, limit: number, offset: number): Promise<AdminRequest[]>;
+  log(entry: AdminLogEntry): Promise<void>;
+  listLogs(limit: number): Promise<AdminViewLog[]>;
+}
+
 export interface Stores {
+  terms: TermsStore;
+  adminViews: AdminViewStore;
   passkeys: PasskeyStore;
   passwordAttempts: PasswordAttemptStore;
   signing: SigningStore;
@@ -239,12 +259,13 @@ export interface ConnectStatusRow {
  * 作る・返事・受け取る（claim）はグループなら書ける人以上、読む・取り消す・結果（finish）はメンバーなら誰でも。
  */
 export interface ClaudeRequestStore {
+  countCreatedSince(userId: string, since: string): Promise<number>;
   listBoard(userId: string): Promise<Omit<OpenRequestBoard, 'checked_at'>>;
   listVisible(userId: string, goalId?: string): Promise<ClaudeRequestView[]>;
   /** 段 6: まだ終わっていない（待ち・動いている）見える依頼を古い順に overviewRequestsMax 件まで。見回りの材料。 */
   listOpen(userId: string): Promise<OpenRequest[]>;
   findVisible(userId: string, id: string): Promise<ClaudeRequest | null>;
-  create(request: ClaudeRequest, comment: GoalComment): Promise<boolean>;
+  create(request: ClaudeRequest, comment: GoalComment, quota?: { since: string; limit: number }): Promise<boolean>;
   /** by は返事を書いた人と口（pending_by・pending_via に残す。署名の画面が依頼した人と取り違えないため）。 */
   reply(userId: string, id: string, text: string, by: RequestAuthor, comment: GoalComment): Promise<boolean>;
   close(userId: string, id: string, comment: GoalComment): Promise<boolean>;
@@ -258,7 +279,7 @@ export interface ClaudeRequestStore {
   /** そのパソコンが動かしている依頼（ids）の先取りの期限を延ばし、stale の印を外す。延ばした件数を返す。 */
   heartbeat(machine: MachineRecord, ids: string[], now: string): Promise<number>;
   /** 結果と同じ書き込みで、知らせ箱にも 1 件（kind は data.status、本文は summary）入れる。結果を保存できたときだけ入る。 */
-  finish(machine: MachineRecord, id: string, data: FinishRequest, comment: GoalComment, summary: string): Promise<boolean>;
+  finish(machine: MachineRecord, id: string, data: FinishRequest, comment: GoalComment, summary: string, brief?: string): Promise<boolean>;
 }
 export interface RequestEventQuery {
   /** この番号より新しい物だけを古い順に。null は指定なし。 */
@@ -345,6 +366,7 @@ export interface OAuthClientRecord {
 export interface OAuthCodeRecord {
   /** 生のコードではなく SHA-256 の16進表現。 */
   code_hash: string; client_id: string; client_name: string; user_id: string; redirect_uri: string;
+  can_request: 0 | 1;
   code_challenge: string; resource: string; created_at: string; expires_at: string; used_at: string | null;
   /** コードを使用済みにしたときに決める oauth_tokens.id と、最初に再使用を検出した時刻。 */
   grant_token_id: string | null; reused_at: string | null;

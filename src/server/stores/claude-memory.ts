@@ -1,3 +1,4 @@
+import { MemoryAccount, removeOwned } from './account-memory';
 import { boardItem } from '../request-board';
 import { legacyRequestModel, offerCutoff, signingDraft } from './signing';
 import type { SignerOffer } from '../../shared/request-signing';
@@ -15,20 +16,29 @@ export function publicMachine({ user_id: _user, key_hash: _hash, created_by_key_
 
 /** 依頼の対象は、頼んだ本人の個人のゴールか、本人がメンバーのグループのゴール（D1版と同じ決まり）。 */
 export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, state: MemoryGoalState, users: Map<string, UserRecord>,
-  keys: Map<string, ApiKeyRecord>, machines: Map<string, MachineRecord>): Pick<Stores, 'signing' | 'machines' | 'machineConnectCodes' | 'claudeRequests' | 'requestEvents' | 'pushes'> {
+  keys: Map<string, ApiKeyRecord>, machines: Map<string, MachineRecord>, account = new MemoryAccount()): Pick<Stores, 'signing' | 'machines' | 'machineConnectCodes' | 'claudeRequests' | 'requestEvents' | 'pushes'> {
   const required = (userId: string) => users.get(userId)?.signing_required === 1;
   const offers = new Map<string, SignerOffer[]>();
-  const requests = new Map<string, ClaudeRequest>();
+  const { requests } = account;
   const events: MemoryRequestEvent[] = [];
-  const pushes = createMemoryPushStore(state, events, requests, machines);
+  const pushes = createMemoryPushStore(state, events, requests, machines, account);
   let lastEventSeq = 0;
   type CodeState = MachineConnectCodeRecord & { used_at: string | null; machine_id: string | null; announced_at: string | null; revoked_at: string | null; test_request_id: string | null };
   const codes = new Map<string, CodeState>();
+  account.cleanup.push(({ id, goals }) => {
+    offers.delete(id);
+    removeOwned(codes, id);
+    for (const code of codes.values()) if (code.goal_id && goals.has(code.goal_id)) code.goal_id = null;
+    for (const [key, row] of requests) if (row.user_id === id || goals.has(row.goal_id)) requests.delete(key);
+    for (let i = events.length - 1; i >= 0; i--) if (events[i]!.user_id === id) events.splice(i, 1);
+  });
   const copy = <T>(value: T | undefined): T | null => value ? { ...value } : null;
   const available = (userId: string, id: string) => {
     const machine = machines.get(id);
     return machine?.user_id === userId && machine.revoked_at === null && machine.paused === 0;
   };
+  const countCreatedSince = (userId: string, since: string) =>
+    [...requests.values()].filter((r) => r.user_id === userId && r.created_at > since && r.requested_via !== 'auto').length;
   // write は作る・返事・受け取る。グループのゴールなら書ける人以上だけ。
   const visible = (userId: string, id: string, write = false) => {
     const request = requests.get(id);
@@ -202,7 +212,9 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
             created_at: r.created_at, updated_at: r.updated_at, started_at: r.started_at, lease_until: r.lease_until }));
       },
       async findVisible(userId, id) { return copy(visible(userId, id) ?? undefined); },
-      async create(request, comment) {
+      async countCreatedSince(userId, since) { return countCreatedSince(userId, since); },
+      async create(request, comment, quota) {
+        if (quota && countCreatedSince(request.user_id, quota.since) >= quota.limit) return false;
         if (!memoryGoalAccessible(state, request.user_id, request.goal_id, true) || !available(request.user_id, request.machine_id)) return false;
         const r: ClaudeRequest = { ...request, status: request.box !== 1 && required(request.user_id) ? 'signing' : 'queued' };
         requests.set(request.id, r);
@@ -269,12 +281,13 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         }
         return changed;
       },
-      async finish(machine, id, data, comment, summary) {
+      async finish(machine, id, data, comment, summary, brief) {
         const r = visible(machine.user_id, id);
         if (!r || r.machine_id !== machine.id || r.status !== 'running' || machines.get(machine.id)?.revoked_at !== null) return false;
         if ([...summary].length < 1 || [...summary].length > 300) throw new Error('CHECK constraint failed: summary');
         if (data.check && [...data.check.output].length > 4000) throw new Error('CHECK constraint failed: check_output');
         const before = { ...r };
+        if (brief && state.goals.get(r.goal_id)?.team_id) comment = { ...comment, text: brief };
         const { check, ...result } = data;
         // 確かめの結果は送られたときだけ書き換える（D1 版と同じ）。
         Object.assign(r, result, check ? { check_status: check.status, check_output: check.output, check_attempts: check.attempts } : {},

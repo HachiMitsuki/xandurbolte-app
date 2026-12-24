@@ -287,7 +287,7 @@ describe.each(['memory', 'D1 SQL'] as const)('グループのゴールと AI の
     expect(await today('viewer')).toEqual([]);
   });
 
-  it('Claude への依頼: 書ける人は自分のパソコンで頼め、依頼と結果は本人だけに見え、結果のコメントはメンバー全員に見える', async () => {
+  it('Claude への依頼: 書ける人は自分のパソコンで頼め、結果の全文は本人だけに見える', async () => {
     const goal = await teamGoal('調べるゴール');
     const path = `teams/${teamId}/goals/${goal.id}/claude-requests`;
     expect(await call(path, 'POST', { machine_id: pcs.viewer!.machine.id, text: '', model: 'opus' }, 'viewer', 403)).toEqual({ error: 'この操作をする権限がありません。' });
@@ -316,13 +316,13 @@ describe.each(['memory', 'D1 SQL'] as const)('グループのゴールと AI の
     }
 
     const claimed = await (await machine('editor', 'claim')).json();
-    expect(claimed).toEqual({ signed_request: null, signed_reply: null, id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: 'editorのPC', model: 'opus', effort: 'high', claude_session_id: null, check_command: null,
+    expect(claimed).toEqual({ team: true, signed_request: null, signed_reply: null, id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: 'editorのPC', model: 'opus', effort: 'high', claude_session_id: null, check_command: null,
       prompt: `/goal 頼んだ人: 本人\nパソコン名: editorのPC\n使うモデル: Opus（effort: high）\nゴール名: ${goal.title}\nゴール ID: ${goal.id}\nグループ『家族』のゴール（グループ ID: ${teamId}）\n頼まれたこと: 調べて\n\n${requestInstructions}\n\n${goalCondition}` });
     expect((await machine('admin', 'claim')).status).toBe(204);
     tick();
     expect((await finish('editor', request.id)).status).toBe(204);
     expect((await call(`teams/${teamId}/goals/${goal.id}/comments`, 'GET', undefined, 'viewer', 200)).comments.at(-1)).toEqual({ id: expect.any(String),
-      goal_id: goal.id, user_id: 'editor', display_name: 'editorさん', text: '終わりました', created_at: now.toISOString(), ai_name: 'Claude（editorのPC）' });
+      goal_id: goal.id, user_id: 'editor', display_name: 'editorさん', text: '依頼が終わりました。結果は、頼んだ人だけに見えます（このゴールの「Claude への依頼」）。', created_at: now.toISOString(), ai_name: 'Claude（editorのPC）' });
     expect(await stores.teamGoals.findGoal(teamId, goal.id)).toMatchObject({ last_ai_name: 'Claude（editorのPC）', last_ai_at: now.toISOString(),
       updated_by_user_id: 'admin', updated_at: goal.updated_at });
     expect((await call(path, 'GET', undefined, 'editor', 200)).requests[0]).toMatchObject({ status: 'done', result: '終わりました', machine_name: 'editorのPC' });
@@ -343,6 +343,36 @@ describe.each(['memory', 'D1 SQL'] as const)('グループのゴールと AI の
     expect((await api(`claude-requests/${viaMcp.id}/cancel`, 'POST', {}, 'editor')).status).toBe(204);
     await call(`teams/${teamId}/members/editor`, 'PATCH', { role: 'editor' }, 'admin', 200);
     expect((await (await machine('editor', 'claim')).json()).id).toBe(request.id);
+  });
+
+  it.each([
+    ['done', '非公開の結果', null, 'passed', '依頼が終わりました。結果は、頼んだ人だけに見えます（このゴールの「Claude への依頼」）。\n確かめ: 合格'],
+    ['waiting', '非公開の質問', null, null, '依頼が返事を待っています。質問は、頼んだ人だけに見えます（このゴールの「Claude への依頼」）。'],
+    ['failed', '', '非公開のエラー', 'failed', '依頼が失敗しました。くわしくは、頼んだ人だけに見えます（このゴールの「Claude への依頼」）。\n確かめ: 不合格'],
+  ] as const)('グループの %s は定型文だけを共有する', async (status, result, error, checkStatus, message) => {
+    const goal = await teamGoal('調査');
+    const base = `teams/${teamId}/goals/${goal.id}`;
+    const path = base + '/claude-requests';
+    const { request } = await call(path, 'POST', { machine_id: pcs.editor!.machine.id, text: '調査して', model: 'opus', check_command: 'npm test' }, 'editor', 201);
+    expect((await machine('editor', 'claim')).status).toBe(200);
+    tick();
+    const check = checkStatus && { status: checkStatus, attempts: 2, output: '非公開の出力' };
+    expect((await machine('editor', `requests/${request.id}/finish`, {
+      status, result, error, check, claude_session_id: '44444444-4444-4444-8444-444444444444',
+    })).status).toBe(204);
+    const args = { goal_id: goal.id };
+    for (const who of ['admin', 'viewer'] as const) {
+      for (const page of [await call(base + '/comments', 'GET', undefined, who, 200), await value(who, 'list_comments', args)]) {
+        expect(page.comments.map((c: { text: string }) => c.text)).toContain(message);
+        expect(JSON.stringify(page)).not.toContain('非公開');
+      }
+      expect((await call(path, 'GET', undefined, who, 200)).requests).toEqual([]);
+      expect((await value(who, 'list_claude_requests', args)).requests).toEqual([]);
+      expect((await value(who, 'list_request_events')).events).toEqual([]);
+    }
+    for (const page of [await call(path, 'GET', undefined, 'editor', 200), await value('editor', 'list_claude_requests', args)]) {
+      expect(page.requests[0]).toMatchObject({ status, result, error, check_output: check?.output ?? null });
+    }
   });
 
   it('Claude への依頼: 頼んだ人が抜けた・外された・グループが消えたあとは、結果を返せず依頼も読めない。見るだけになっても結果は返せる', async () => {

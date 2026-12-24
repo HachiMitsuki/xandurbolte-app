@@ -7,7 +7,7 @@ import { createMemoryStores } from '../src/server/stores/memory';
 import { createSession } from '../src/server/session';
 import { hashPassword } from '../src/server/password';
 import type { Stores } from '../src/server/stores/types';
-import { sqliteStores } from './today-sqlite';
+import { applyMigration, migrationFiles, sqliteStores } from './today-sqlite';
 
 const origin = 'https://xandurbolte.example';
 const redirect = 'https://client.example/callback';
@@ -94,8 +94,8 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
   }
   const exchange = (clientId: string, code: string, extra: Record<string, string> = {}, headers: Record<string, string> = {}) =>
     token({ grant_type: 'authorization_code', client_id: clientId, code, redirect_uri: redirect, code_verifier: verifier, resource: origin, ...extra }, headers);
-  async function tokens(clientId: string) {
-    const response = await exchange(clientId, await getCode(clientId));
+  async function tokens(clientId: string, canRequest = false) {
+    const response = await exchange(clientId, await getCode(clientId, canRequest ? { can_request: '1' } : {}));
     expect(response.status).toBe(200);
     return response.json() as Promise<{ access_token: string; refresh_token: string; token_type: string; expires_in: number; scope: string }>;
   }
@@ -349,8 +349,67 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
     expect(loggedIn).toContain('value="allow"');
   });
 
+  async function checkRequest(access: string, allowed: boolean, viaOAuth = true) {
+    const list = await (await rpc(access, 'tools/list')).json();
+    const names = list.result.tools.map((tool: { name: string }) => tool.name);
+    expect(names.includes('register_machine')).toBe(!viaOAuth && allowed);
+    for (const name of ['create_claude_request', 'reply_claude_request']) expect(names.includes(name)).toBe(allowed);
+    const goal = await (await rpc(access, 'tools/call', { name: 'create_goal', arguments: { title: '試験' } })).json();
+    const goal_id = JSON.parse(goal.result.content[0].text).goal.id;
+    const result = (await (await rpc(access, 'tools/call', { name: 'create_claude_request',
+      arguments: { goal_id, text: '試験', model: 'sonnet' } })).json()).result;
+    if (allowed) expect(JSON.parse(result.content[0].text).request.id).toBeTruthy();
+    else {
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('つなぎ直すときに『パソコンへの依頼も出せるようにする』');
+    }
+  }
+
+  it.each([false, true])('許可画面の選択 %s を引き換え・更新で変えられない', async (allowed) => {
+    const client = await registered();
+    const initial = await (await getAuthorize(client.client_id, { can_request: '1' }, ownerCookie)).text();
+    expect(initial).toContain('type="checkbox" name="can_request"');
+    expect(initial).not.toMatch(/name="can_request"[^>]*checked/);
+    const pc = await app.request(origin + '/api/machines', { method: 'POST', headers: {
+      Cookie: ownerCookie, Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'PC' }) }, env);
+    expect(pc.status).toBe(201);
+    const code = await getCode(client.client_id, allowed ? { can_request: '1' } : {});
+    const issued = await (await exchange(client.client_id, code, { can_request: allowed ? '0' : '1' })).json();
+    await checkRequest(issued.access_token, allowed);
+    const renewed = await (await refresh(client.client_id, issued.refresh_token)).json();
+    await checkRequest(renewed.access_token, allowed);
+    expect(await stores.apiKeys.listActive('owner')).toMatchObject([{ can_request: allowed ? 1 : 0, expires_at: null }]);
+  });
+
+  it.runIf(kind === 'D1 SQL')('0028 の鍵と OAuth 接続は 0029 適用後も依頼できる', async () => {
+    fixture?.close();
+    const index = migrationFiles.indexOf('0029_api_key_scope.sql');
+    fixture = sqliteStores(migrationFiles.slice(0, index));
+    stores = fixture.stores;
+    app = createApp({ stores, now: () => now });
+    const user = { id: 'owner', email: 'owner@example.com', password_hash: '', password_salt: '', password_iterations: 100000, created_at: now.toISOString() };
+    await stores.users.create(user);
+    const key = 'xbk_' + 'a'.repeat(43);
+    const oldRefresh = 'xbr_' + 'b'.repeat(43);
+    for (const id of ['old', 'oauth']) {
+      fixture.sqlite.prepare('INSERT INTO api_keys (id, user_id, name, key_hash, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(id, user.id, id, await hashApiKey(id === 'old' ? key : id), user.created_at);
+    }
+    const until = new Date(+now + 3600000).toISOString();
+    fixture.sqlite.prepare(`INSERT INTO oauth_tokens (id, api_key_id, client_id, access_hash, access_expires_at, refresh_hash, refresh_expires_at, created_at)
+      VALUES ('t', 'oauth', ?, ?, ?, ?, ?, ?)`).run(chatgptId, 'c'.repeat(64), until, await hashApiKey(oldRefresh), until, user.created_at);
+    applyMigration(fixture.sqlite, migrationFiles[index]!);
+    const defaults = { can_request: 1, expires_at: null };
+    expect(await stores.apiKeys.listActive(user.id)).toMatchObject([defaults, defaults]);
+    const pc = await (await rpc(key, 'tools/call', { name: 'register_machine', arguments: { name: 'PC' } })).json();
+    expect(pc.result.isError).toBeUndefined();
+    await checkRequest(key, true, false);
+    const renewed = await (await refresh(chatgptId, oldRefresh)).json();
+    await checkRequest(renewed.access_token, true);
+  });
+
   it('OAuth では register_machine を一覧に出さず、直接呼んでもパソコンを足せない', async () => {
-    const issued = await tokens((await registered()).client_id);
+    const issued = await tokens((await registered()).client_id, true);
     const list = await (await rpc(issued.access_token, 'tools/list')).json();
     const names = list.result.tools.map((tool: { name: string }) => tool.name);
     expect(names).toContain('list_machines');
@@ -392,14 +451,20 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
     const password = await hashPassword('correct-password-1');
     await stores.users.create({ id: 'login', email: 'login@example.com', password_hash: password.hash, password_salt: password.salt,
       password_iterations: password.iterations, created_at: now.toISOString() });
-    const wrong = await postAuthorize(client.client_id, { decision: 'allow', email: 'login@example.com', password: 'wrong-password-1' });
+    const wrong = await postAuthorize(client.client_id, { decision: 'allow', email: 'login@example.com', password: 'wrong-password-1', can_request: '1' });
     expect(wrong.status).toBe(401);
-    expect(await wrong.text()).toContain('メールアドレスまたはパスワードが正しくありません。');
+    const retry = await wrong.text();
+    expect(retry).toMatch(/name="can_request"[^>]*checked/);
+    expect(retry).toContain('メールアドレスまたはパスワードが正しくありません。');
     const unknown = await postAuthorize(client.client_id, { decision: 'allow', email: 'nobody@example.com', password: 'correct-password-1' });
     expect(unknown.status).toBe(401);
-    const right = await postAuthorize(client.client_id, { decision: 'allow', email: 'login@example.com', password: 'correct-password-1' });
+    expect(await unknown.text()).not.toMatch(/name="can_request"[^>]*checked/);
+    const right = await postAuthorize(client.client_id, { decision: 'allow', email: 'login@example.com', password: 'correct-password-1', can_request: '1' });
     expect(right.headers.get('Set-Cookie')).toContain('xb_session=');
-    expect((await readReturnUrl(right)).searchParams.get('code')).toBeTruthy();
+    const loginCode = (await readReturnUrl(right)).searchParams.get('code');
+    expect(loginCode).toBeTruthy();
+    expect((await exchange(client.client_id, loginCode!)).status).toBe(200);
+    expect(await stores.apiKeys.listActive('login')).toMatchObject([{ can_request: 1 }]);
     const noLogin = await postAuthorize(client.client_id, { decision: 'allow' });
     expect(noLogin.status).toBe(401);
     expect(await noLogin.text()).toContain('type="password"');

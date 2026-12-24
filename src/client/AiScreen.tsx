@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { ApiKey, CreatedApiKey } from '../shared/keys';
 import { ApiError, connectApi, keyApi } from './api';
 import { GoalDialog } from './GoalDialog';
-import { lastUsedLabel, mcpAddCommand } from './ai-view';
+import { KeyOptions, readKeyOptions } from './KeyOptions';
+import { keyExpiryLabel, keyNotice, keyScopeLabel, lastUsedLabel, mcpAddCommand } from './ai-view';
 import { MachinePanel } from './MachinePanel';
 
 /** 「PCとつなぐ」ゴールが無いとき（消した・上限で作れなかった）だけ出す、作り直しのボタン。 */
@@ -63,14 +64,14 @@ export function AiScreen({ onConnectGoal }: { onConnectGoal?: (id: string) => vo
   }, []);
 
   function close() { setModal(null); setError(''); setCopied(''); }
-  async function submit(event: FormEvent) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (locked.current || !modal || modal.kind === 'created') return;
     const current = modal;
     locked.current = true; request.current++; setBusy(true); setError(''); setCopied('');
     try {
       if (current.kind === 'create') {
-        const result = await keyApi.create(name);
+        const result = await keyApi.create(name, readKeyOptions(event.currentTarget));
         if (mounted.current) { setKeys((previous) => [result.key, ...previous]); setModal({ kind: 'created', result }); setName(''); }
       } else {
         await keyApi.revoke(current.key.id);
@@ -97,9 +98,12 @@ export function AiScreen({ onConnectGoal }: { onConnectGoal?: (id: string) => vo
     <section className="ai-keys" aria-labelledby="keys-title"><div className="section-heading"><h2 id="keys-title">あなたの鍵</h2><button className="goal-button" disabled={loading || busy} onClick={() => { setLoading(true); void refresh(); }}>更新</button></div>
       {loading && <p className="muted" role="status">鍵を読み込んでいます…</p>}
       {!loading && !error && keys.length === 0 && <p className="muted">鍵はまだありません。「新しい鍵を作る」からはじめましょう。</p>}
-      {keys.length > 0 && <table className="key-table"><thead><tr><th scope="col">鍵の名前</th><th scope="col">作った日</th><th scope="col">最後に使った</th><th scope="col"><span className="visually-hidden">操作</span></th></tr></thead>
+      {keys.length > 0 && <table className="key-table"><thead><tr><th scope="col">鍵の名前</th><th scope="col">できること</th><th scope="col">期限</th><th scope="col">作った日</th><th scope="col">最後に使った</th><th scope="col"><span className="visually-hidden">操作</span></th></tr></thead>
         <tbody>{keys.map((key) => <tr key={key.id}>
-          <th scope="row">{key.name}</th><td data-label="作った日"><time dateTime={key.created_at}>{new Date(key.created_at).toLocaleDateString('ja-JP')}</time></td>
+          <th scope="row">{key.name}</th>
+          <td data-label="できること">{keyScopeLabel(key.can_request)}</td>
+          <td data-label="期限">{keyExpiryLabel(key.expires_at, date)}</td>
+          <td data-label="作った日"><time dateTime={key.created_at}>{new Date(key.created_at).toLocaleDateString('ja-JP')}</time></td>
           <td data-label="最後に使った"><time dateTime={key.last_used_at ?? undefined} title={key.last_used_at ? new Date(key.last_used_at).toLocaleString('ja-JP') : undefined}>{lastUsedLabel(key.last_used_at, date)}</time></td>
           <td><button className="goal-button danger" disabled={busy} aria-label={`${key.name}を取り消す`} onClick={() => { setError(''); setModal({ kind: 'revoke', key }); }}>取り消す</button></td>
         </tr>)}</tbody></table>}
@@ -108,7 +112,7 @@ export function AiScreen({ onConnectGoal }: { onConnectGoal?: (id: string) => vo
     <MachinePanel />
     <div className="ai-capabilities">
       <section><h2>AI が読める物（v1）</h2><ul><li>今日のToDo</li><li>ゴール 1 件（理想・本文・子・コメント）</li><li>ゴールの木</li><li>ゴールを言葉で探す</li><li>コメント一覧</li><li>パソコンの一覧・Claude への依頼</li></ul></section>
-      <section><h2>AI が書ける物（v1）</h2><ul><li>ゴールを作る・名前と理想・状態・期限を直す</li><li>本文に書き足す・書き換える</li><li>完了にする・完了を取り消す</li><li>コメントを書く</li><li>今日のToDoに入れる・外す</li><li>パソコンを足す</li><li>パソコンを選んで Claude に頼む・依頼に返事する</li></ul></section>
+      <section><h2>AI が書ける物（v1）</h2><ul><li>ゴールを作る・名前と理想・状態・期限を直す</li><li>本文に書き足す・書き換える</li><li>完了にする・完了を取り消す</li><li>コメントを書く</li><li>今日のToDoに入れる・外す</li><li>パソコンを足す（依頼も出せる通常の鍵だけ）</li><li>パソコンを選んで Claude に頼む・依頼に返事する（依頼も出せる鍵だけ）</li></ul></section>
     </div>
     <p className="ai-note">AI が書いた変更には鍵の名前が付き、ゴールの画面で人が書いた物と見分けられます。本文は書き換える前の版を最新20件残します（元に戻す画面は準備中です）。消す操作は v1 では AI に渡しません（人だけ）。</p>
     {modal && <GoalDialog title={modal.kind === 'create' ? '新しい鍵を作る' : modal.kind === 'created' ? '鍵を作りました' : '鍵を取り消す'} busy={busy} onClose={close}>
@@ -118,10 +122,11 @@ export function AiScreen({ onConnectGoal }: { onConnectGoal?: (id: string) => vo
         <pre tabIndex={0} aria-label="作成した鍵"><code>{secret}</code></pre>
         <div className="section-heading"><h3>Claude Code に打つ 1 行</h3><button className="goal-button" onClick={() => { void copy(command, '1 行'); }}>コピー</button></div>
         <pre tabIndex={0} aria-label="Claude Code に打つ1行"><code>{command}</code></pre>
-        <p className="muted">鍵を持つ AI は、あなたのゴールを読み書きできます。鍵は他の人に渡さないでください。</p>
+        <p className="muted">{keyNotice(modal.result.key.can_request)}鍵は他の人に渡さないでください。</p>
         <p role="status">{copied}</p><div className="goal-actions dialog-actions"><button className="goal-button" onClick={close}>閉じる</button></div>
       </div> : <form onSubmit={(event) => { void submit(event); }}>
-        {modal.kind === 'create' ? <><label htmlFor="key-name">鍵の名前<input id="key-name" autoFocus required value={name} disabled={busy} onChange={(event) => setName(event.target.value)} placeholder="事務所PC の Claude Code" /></label><p className="field-hint">どの AI の鍵か分かる名前を、1〜64文字で付けてください。</p></>
+        {modal.kind === 'create' ? <><label htmlFor="key-name">鍵の名前<input id="key-name" autoFocus required value={name} disabled={busy} onChange={(event) => setName(event.target.value)} placeholder="事務所PC の Claude Code" /></label><p className="field-hint">どの AI の鍵か分かる名前を、1〜64文字で付けてください。</p>
+          <KeyOptions busy={busy} /></>
           : <p>「{modal.key.name}」を取り消します。この鍵でつないだ AI は、ゴールを読み書きできなくなります。</p>}
         {error && <p className="error-message" role="alert">{error}</p>}
         <div className="goal-actions dialog-actions"><button className="goal-button" type="button" disabled={busy} onClick={close}>やめる</button>

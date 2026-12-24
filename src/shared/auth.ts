@@ -28,4 +28,5 @@ export interface AuthConfig {
   signup: 'open' | 'restricted';
   /** 利用規約とプライバシーの案内の住所（同じサーバーの中）。 */
   terms_url: string;
+  turnstile_site_key?: string;
 }

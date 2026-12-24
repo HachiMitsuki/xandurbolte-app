@@ -23,14 +23,14 @@ pub enum Unsigned {
 }
 
 #[cfg(windows)]
-fn terminal() -> bool {
+pub(crate) fn terminal() -> bool {
     use windows_sys::Win32::System::Console::{GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE};
     let mut mode = 0;
     unsafe { GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mut mode) != 0 }
 }
 
 #[cfg(target_os = "macos")]
-fn terminal() -> bool {
+pub(crate) fn terminal() -> bool {
     unsafe extern "C" {
         fn isatty(fd: i32) -> i32;
     }

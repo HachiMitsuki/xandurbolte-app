@@ -7,7 +7,7 @@ import { isObject, readGoalPatch, validDate, validText } from './goal-validation
 import type { GrokQuestion } from '../shared/grok';
 import { buildGrokBotPayload, buildGrokRequest, callGrok, callGrokBot, extractCitations, grokDayStart,
   grokFailure, grokTimeoutMessage, GROK_BOT_MODEL, GROK_BOT_POLL_MS, GROK_BOT_STALE_MS, GROK_STALE_MS } from './grok';
-import { createClaudeRequest, registerMachine, replyClaudeRequest, RequestFailure, requestModelMissingMessage, staleEventText } from './claude-service';
+import { checkRequestLimit, createClaudeRequest, registerMachine, replyClaudeRequest, RequestFailure, requestModelMissingMessage, staleEventText } from './claude-service';
 import { goalLimitMessage } from './access';
 import { canWrite, findGoalAccess, teamRef, viewerOnlyMessage, type GoalAccess } from './goal-access';
 import { checkCommandGuide, checkCommandMax, isRequestEffort, isRequestModel, overviewQueuedMinutes, requestBoxGuide, requestEffortGuide, requestEfforts, requestModelGuide, requestModels, type ClaudeRequest, type RequestModel } from '../shared/claude-requests';
@@ -18,6 +18,7 @@ export type GoalWriteResult = GoalSummary & { ideal_length: number; body_length:
 export interface McpContext {
   /** 認証した api_keys.id。MCP で足すパソコンをこの鍵に結ぶ。 */
   keyId?: string;
+  canRequest?: boolean;
   /** ChatGPT などの OAuth 接続ではパソコンを足せない。 */
   viaOAuth?: boolean;
   onSigning?: () => void;
@@ -31,6 +32,7 @@ export interface McpContext {
   /** 作れるゴールの数の上限（登録を開いたサーバーで、持ち主が許可していない人だけ。0 か無指定なら掛けない）。 */
   goalLimit?: number;
   machineLimit?: number;
+  requestLimit?: number;
 }
 
 function toGoalWriteResult(goal: Goal): GoalWriteResult {
@@ -128,7 +130,7 @@ export const mcpTools = [
   tool('register_machine', 'パソコンを足す。鍵は 1 回だけ返る。会話・記録・コメントに書かない。足したパソコンは、この AI の鍵を取り消すと一緒に外れる。', {
     name: string('パソコンの名前（前後の空白を除いて1〜64文字）', 1, 64),
   }, ['name']),
-  tool('create_claude_request', `自分のパソコンの Claude にゴールの作業を頼む（グループは書ける人以上）。machine を省くと「どのパソコンでもよい」になり、空いているパソコンが先に取る（取ったパソコンに固定され、返事の続きもそのパソコンで動く）。そのパソコンにしか無いデータ・道具を使う依頼（NAS・ComfyUI・片方の PC にだけある作業ファイル・Thunderbird・Excel の画面操作など）は machine を名指しする。頼む内容から、進める Claude のモデル（model）を必ず決めて入れる。目安: ${requestModelGuide}。model が無いと依頼は入らない。考える深さ（effort）は決めてもよい（決めないと Claude Code の今の設定のまま）。目安: ${requestEffortGuide}。依頼と結果は頼んだ本人にだけ見える。頼んだ人には鍵の名前を残す。`, {
+  tool('create_claude_request', `自分のパソコンの Claude にゴールの作業を頼む（グループは書ける人以上）。machine を省くと「どのパソコンでもよい」になり、空いているパソコンが先に取る（取ったパソコンに固定され、返事の続きもそのパソコンで動く）。そのパソコンにしか無いデータ・道具を使う依頼（NAS・ComfyUI・片方の PC にだけある作業ファイル・Thunderbird・Excel の画面操作など）は machine を名指しする。頼む内容から、進める Claude のモデル（model）を必ず決めて入れる。目安: ${requestModelGuide}。model が無いと依頼は入らない。考える深さ（effort）は決めてもよい（決めないと Claude Code の今の設定のまま）。目安: ${requestEffortGuide}。グループのゴールでは依頼の文は全員に見える。結果は頼んだ本人にだけ見える。頼んだ人には鍵の名前を残す。`, {
     goal_id: goalId, machine: string('パソコンの名前かID。省くと「どのパソコンでもよい」（空いているパソコンが取る）'), text: string('頼む内容。空ならゴールから次の一手を進める', 0, 4000),
     model: { type: 'string', enum: [...requestModels], description: `進める Claude のモデル。頼む内容から決める。目安: ${requestModelGuide}` },
     effort: { type: 'string', enum: [...requestEfforts], description: `進める Claude の考える深さ（任意）。考える系は高く、手を動かす系は低めに。目安: ${requestEffortGuide}` },
@@ -192,8 +194,19 @@ export class InvalidToolArguments extends Error {}
 export class ToolFailure extends Error {}
 function invalid(): never { throw new InvalidToolArguments('道具の名前と引数を確認してください。文字数・状態・期限の指定も確認してください。'); }
 
-export function readToolCall(params: unknown): { name: string; args: Record<string, unknown> } {
+export const requestTools: ReadonlySet<string> = new Set(['create_claude_request', 'reply_claude_request', 'register_machine']);
+
+function checkRequestPermission(name: string, context: McpContext) {
+  if (context.canRequest === false && requestTools.has(name)) {
+    throw new ToolFailure('この鍵は読み書きだけの鍵なので、パソコンへの依頼と返事は出せません。' + (context.viaOAuth
+      ? 'つなぎ直すときに『パソコンへの依頼も出せるようにする』を選んでください。'
+      : '出せるようにするには、Yuirelay の「AI の口」で「パソコンへの依頼も出せる」を選んで、新しい鍵を作ってください。'));
+  }
+}
+
+export function readToolCall(params: unknown, context: McpContext = {}): { name: string; args: Record<string, unknown> } {
   if (!isObject(params) || typeof params.name !== 'string') return invalid();
+  checkRequestPermission(params.name, context);
   const definition = mcpTools.find((entry) => entry.name === params.name);
   if (!definition) return invalid();
   const raw = params.arguments === undefined ? {} : params.arguments;
@@ -380,6 +393,7 @@ async function answerGrokQuestion(stores: Stores, userId: string, now: string, a
 }
 
 export async function callTool(stores: Stores, user: PublicUser, keyName: string, now: string, name: string, args: Record<string, unknown>, context: McpContext = {}): Promise<unknown> {
+  checkRequestPermission(name, context);
   const userId = user.id;
   if (name === 'ask_grok') return askGrok(stores, userId, keyName, now, args, context);
   if (name === 'get_grok_reply') return readGrokReply(stores, userId, now, args);
@@ -471,6 +485,7 @@ export async function callTool(stores: Stores, user: PublicUser, keyName: string
       // MCP から来た文は、鍵の名前が何でも AI の鍵の口（署名の画面で AI の文だと出す）。
       const by = { name: keyName, via: 'ai' } as const;
       if (name === 'reply_claude_request') return response(toRequestWriteResult(await replyClaudeRequest(stores, user, args.request_id as string, args.text as string, by, now, keyName)));
+      const quota = await checkRequestLimit(stores, userId, now, context.requestLimit);
       // machine を省いたら「どのパソコンでもよい」。
       const machine = args.machine === undefined ? null : await stores.machines.find(userId, args.machine as string)
         ?? (await stores.machines.listActive(userId)).find((m) => m.name === args.machine);
@@ -481,7 +496,7 @@ export async function callTool(stores: Stores, user: PublicUser, keyName: string
         throw new ToolFailure('パソコンが見つかりません。');
       }
       return response(await createClaudeRequest(stores, user, args.goal_id as string, machine?.id ?? null, args.text as string, args.model as RequestModel, by, now, keyName, undefined, isRequestEffort(args.effort) ? args.effort : null,
-        typeof args.check === 'string' && args.check.trim() !== '' ? args.check : null, args.box === true));
+        typeof args.check === 'string' && args.check.trim() !== '' ? args.check : null, args.box === true, quota));
     } catch (cause) { if (cause instanceof RequestFailure) throw new ToolFailure(cause.message); throw cause; }
   }
   if (name === 'list_today_todos') {

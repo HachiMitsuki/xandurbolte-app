@@ -1,3 +1,4 @@
+import { teamFinishMessages } from '../shared/claude-requests';
 import { Hono } from 'hono';
 import type { AppEnv } from './app';
 import type { MachineLoad, MachineRecord } from './stores/types';
@@ -74,7 +75,7 @@ export function createMachineRoutes(now: () => Date, runtime: PushRuntime = {}) 
     const request = await stores.claudeRequests.claim(machine, timestamp, load);
     backgroundPush(c, timestamp, runtime);
     if (!request) return c.body(null, 204);
-    // 個人のゴールは今までと同じ読み取り。グループのゴールは、依頼文にグループ名の1行を足す。窓口の形は変えない。
+    // 個人のゴールは今までと同じ読み取り。グループのゴールは、依頼文にグループ名の1行を足す。
     const access = await findGoalAccess(stores, machine.user_id, request.goal_id);
     if (!access) return c.body(null, 204);
     const goal = access.goal;
@@ -83,6 +84,7 @@ export function createMachineRoutes(now: () => Date, runtime: PushRuntime = {}) 
     const session = request.pending_text !== null && isSessionId(request.claude_session_id) ? request.claude_session_id : null;
     return c.json({ id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: machine.name, model: request.model ?? null, effort: request.effort ?? null,
       prompt: request.box === 1 ? buildBoxPrompt(request, goal.title) : buildRequestPrompt(request, machine.name, goal.title, team),
+      ...(team ? { team: true } : {}),
       ...(request.box === 1 ? { box: true } : {}),
       // 署名なしの返事（設定を切ってから出した物）には元の依頼の署名も付けない。付けると受け取り役は新しい依頼と見て
       // 「すでに受け取りました」で断る。署名を求めるパソコンは「署名の無い依頼」として断る（docs §4）。
@@ -117,11 +119,14 @@ export function createMachineRoutes(now: () => Date, runtime: PushRuntime = {}) 
     if (!user) return c.json({ error: '依頼が見つかりません。' }, 404);
     // Preserve the session on failed continuations when the process produced no ID.
     data.claude_session_id ??= request.claude_session_id;
-    // 確かめの結果（段 4）はコメントの先頭に 1 行（落ちたときは出力の最後も）。結果は 20000 字あり、コメントは 4000 字で切るため。
-    const comment = requestComment(user, request.goal_id, checkCommentText(data.check ?? null, request.check_command) + (data.result.trim() || data.error?.trim()
-      || (data.status === 'failed' ? '実行に失敗しました。' : '実行が終わりました。')), now().toISOString(), `Claude（${machine.name}）`);
+    // 個人と確認できたときだけ、結果や確かめの出力をコメントに残す。
+    const access = await findGoalAccess(stores, user.id, request.goal_id);
+    const brief = teamFinishMessages[data.status] + (request.check_command && data.check ? `\n確かめ: ${data.check.status === 'passed' ? '合格' : '不合格'}` : '');
+    const text = access?.kind === 'personal' ? checkCommentText(data.check ?? null, request.check_command) + (data.result.trim() || data.error?.trim()
+      || (data.status === 'failed' ? '実行に失敗しました。' : '実行が終わりました。')) : brief;
+    const comment = requestComment(user, request.goal_id, text, now().toISOString(), `Claude（${machine.name}）`);
     // 知らせ箱にも同じ書き込みで 1 件入る（受け取り役は今までどおり結果を返すだけ）。
-    if (!await stores.claudeRequests.finish(machine, id, data, comment, requestEventSummary(data, request.check_command))) {
+    if (!await stores.claudeRequests.finish(machine, id, data, comment, requestEventSummary(data, request.check_command), brief)) {
       return c.json({ error: '動いている依頼だけ結果を返せます。' }, 400);
     }
     // 「PCとつなぐ」のテストの依頼が done で終わったら、ゴールを完了にする（done のときだけ引く。失敗しても返事は変えない）。

@@ -80,6 +80,27 @@ it.skipIf(!perl)('Mac の偽サーバーは依頼を 1 件だけ渡し、道と�
   } finally { server.kill(); }
 }, 10000);
 
+it.skipIf(!perl)('Mac の偽サーバーは、合図のファイルがあるときだけ依頼を渡す', async () => {
+  const file = fileURLToPath(new URL('scripts/mac/fake-server.pl', root));
+  for (const [gate, expected] of [[file + '.none', [204, 204]], [file, [200, 204]]] as const) {
+    const server = spawn(perl!, [file, gate]);
+    try {
+      const port = await new Promise<string>((resolve) => server.stdout.on('data', (chunk) => resolve(String(chunk).trim())));
+      const claim = async () => (await fetch(`http://127.0.0.1:${port}/api/machine/claim`, {
+        method: 'POST', body: '{}', signal: AbortSignal.timeout(2000),
+      })).status;
+      assert.deepEqual([await claim(), await claim()], expected);
+    } finally { server.kill(); }
+  }
+}, 10000);
+
+it('Mac の点検は、依頼を渡す前に、使っている人の Claude アプリを開かない設定にする', () => {
+  const source = read('scripts/mac/clean-check.sh');
+  const off = source.indexOf('{open_in_desktop} = JSON::PP::false'), open = source.indexOf('touch "$gate"');
+  assert.ok(off > 0 && open > off);
+  assert.ok(source.includes('fake-server.pl" "$gate"'));
+});
+
 it('Mac の自動組み立ては、外の部品をコミット番号で固定し、点検が落ちてもできた物は取り出せる', () => {
   const workflow = read('.github/workflows/receiver-macos.yml');
   const uses = [...workflow.matchAll(/^\s*- uses: (\S+)/gm)].map(([, name]) => name ?? '');

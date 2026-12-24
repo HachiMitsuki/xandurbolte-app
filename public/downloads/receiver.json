@@ -1,13 +1,13 @@
 {
-  "version": "0.4.0",
+  "version": "0.5.0",
   "files": {
     "windows-x64": {
       "file": "xandurbolte-receiver-x64.exe",
-      "sha256": "3aee87df65855e7652b721fe6a2f7817e77b4aee4f819044342f96995b0a1b4e"
+      "sha256": "cad55edde609bb93a43c0ff0e3f514a6e1b91f0a0978929f57e80f29d23c7b34"
     },
     "macos-universal": {
       "file": "xandurbolte-receiver-macos",
-      "sha256": "875305bf8f4340ca5e3ea35271734a7a55598af35c7ac982e954ae212879c3c8"
+      "sha256": "77601608891dafd396185cd7052368c8f499857aa406aa97279036f17d7fe894"
     }
   }
 }

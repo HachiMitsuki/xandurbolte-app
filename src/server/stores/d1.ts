@@ -1,4 +1,6 @@
+import { accountMethods } from './account-d1';
 import type { D1Database } from '@cloudflare/workers-types';
+import { createD1AdminStores } from './admin-d1';
 import { createD1GrokQuestionStore } from './grok-d1';
 import type { ApiKeyRecord, SessionRecord, Stores, UserRecord } from './types';
 import type { ApiKey } from '../../shared/keys';
@@ -17,6 +19,7 @@ const usableCode = 'code_hash = ? AND (expires_at IS NULL OR expires_at > ?)';
 
 export function createD1Stores(db: D1Database): Stores {
   return {
+    ...createD1AdminStores(db),
     pushes: createD1PushStore(db),
     grokQuestions: createD1GrokQuestionStore(db),
     lineNotifications: createD1LineNotificationStore(db),
@@ -30,15 +33,15 @@ export function createD1Stores(db: D1Database): Stores {
     passwordAttempts: createD1PasswordAttemptStore(db),
     apiKeys: {
       async listActive(userId) {
-        return (await db.prepare('SELECT id, name, created_at, last_used_at FROM api_keys WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC, id')
+        return (await db.prepare('SELECT id, name, created_at, last_used_at, can_request, expires_at FROM api_keys WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC, id')
           .bind(userId).all<ApiKey>()).results;
       },
       findActiveByHash: (hash) => db.prepare('SELECT * FROM api_keys WHERE key_hash = ? AND revoked_at IS NULL').bind(hash).first<ApiKeyRecord>(),
       async create(key, limit = 0) {
-        return (await db.prepare(`INSERT INTO api_keys (id, user_id, name, key_hash, created_at, last_used_at, revoked_at)
-          SELECT ?, ?, ?, ?, ?, NULL, NULL
+        return (await db.prepare(`INSERT INTO api_keys (id, user_id, name, key_hash, created_at, last_used_at, revoked_at, can_request, expires_at)
+          SELECT ?, ?, ?, ?, ?, NULL, NULL, ?, ?
           WHERE ? = 0 OR (SELECT COUNT(*) FROM api_keys WHERE user_id = ? AND revoked_at IS NULL) < ?`)
-          .bind(key.id, key.user_id, key.name, key.key_hash, key.created_at, limit, key.user_id, limit).run()).meta.changes === 1;
+          .bind(key.id, key.user_id, key.name, key.key_hash, key.created_at, key.can_request, key.expires_at, limit, key.user_id, limit).run()).meta.changes === 1;
       },
       async touch(id, now) {
         await db.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ? AND revoked_at IS NULL').bind(now, id).run();
@@ -55,6 +58,7 @@ export function createD1Stores(db: D1Database): Stores {
       },
     },
     users: {
+      ...accountMethods(db),
       findByEmail: (email) => db.prepare('SELECT * FROM users WHERE email = ?').bind(email).first<UserRecord>(),
       findById: (id) => db.prepare('SELECT * FROM users WHERE id = ?').bind(id).first<UserRecord>(),
       async create(user, limits) {

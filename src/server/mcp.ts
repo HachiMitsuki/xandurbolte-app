@@ -7,10 +7,10 @@ import type { Stores } from './stores/types';
 import { createD1Stores } from './stores/d1';
 import { hashApiKey } from './keys';
 import { isObject } from './goal-validation';
-import { callTool, InvalidToolArguments, mcpTools, readToolCall, ToolFailure } from './mcp-tools';
+import { callTool, InvalidToolArguments, mcpTools, readToolCall, requestTools, ToolFailure } from './mcp-tools';
 import { dailyLimitMessage, logUnexpectedError } from './database-errors';
 import { RecordFailure } from './team-records';
-import { freeMachineLimit, freeGoalLimit, isSignupOpen, isTrusted } from './access';
+import { freeMachineLimit, freeRequestHourlyLimit, freeGoalLimit, isSignupOpen, isTrusted } from './access';
 import { GROK_BOT_POLL_MS, GROK_DEFAULT_DAILY_LIMIT, GROK_DEFAULT_MODEL, GROK_WAIT_MS } from './grok';
 
 const protocols = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -45,12 +45,12 @@ export function createMcpRoutes(now: () => Date, injectedStores?: Stores, option
     // 既存の鍵（xbk_）の失敗は今までどおり素の `Bearer`。鍵を付けていない呼び出しと、OAuth のトークン（xbo_）の失敗には、
     // OAuth の入口（resource_metadata）を添える。ChatGPT はこれを見てログイン画面を出す。
     const oauthChallenge = authorization === undefined || /^Bearer xbo_/i.test(authorization);
-    const unauthorized = (reason: string) => {
+    const unauthorized = (reason: string, error = '有効な鍵を指定してください。') => {
       c.header('WWW-Authenticate', oauthChallenge
         ? `Bearer resource_metadata="${selfOrigin}/.well-known/oauth-protected-resource"${authorization !== undefined ? ', error="invalid_token"' : ''}`
         : 'Bearer');
       warn(401, reason);
-      return c.json({ error: '有効な鍵を指定してください。' }, 401);
+      return c.json({ error }, 401);
     };
     const secret = /^Bearer ((?:xbk|xbo)_[A-Za-z0-9_-]{43})$/i.exec(authorization ?? '')?.[1];
     if (!secret) return unauthorized(authorization === undefined ? 'no_authorization' : 'malformed_authorization');
@@ -61,6 +61,10 @@ export function createMcpRoutes(now: () => Date, injectedStores?: Stores, option
     const viaOAuth = /^xbo_/i.test(secret);
     const key = viaOAuth ? await stores.oauth.findByAccessHash(hash, timestamp) : await stores.apiKeys.findActiveByHash(hash);
     if (!key) return unauthorized(viaOAuth ? 'oauth_token_not_valid' : 'unknown_key');
+    if (!viaOAuth && key.expires_at !== null && Date.parse(key.expires_at) <= Date.parse(timestamp)) {
+      return unauthorized('key_expired', 'この鍵は期限が切れています。Yuirelay の「AI の口」で新しい鍵を作ってください。');
+    }
+    const permissions = { viaOAuth, canRequest: key.can_request === 1 };
     const user = await stores.users.findById(key.user_id);
     if (!user) return unauthorized('user_missing');
     await stores.apiKeys.touch(key.id, timestamp);
@@ -90,10 +94,11 @@ export function createMcpRoutes(now: () => Date, injectedStores?: Stores, option
     const protocolVersion = c.req.header('MCP-Protocol-Version');
     if (protocolVersion !== undefined && !protocols.includes(protocolVersion)) return c.json({ error: 'この MCP のバージョンには対応していません。' }, 400);
     if (data.method === 'ping') return success({});
-    if (data.method === 'tools/list') return success({ tools: viaOAuth ? mcpTools.filter((tool) => tool.name !== 'register_machine') : mcpTools });
+    if (data.method === 'tools/list') return success({ tools: mcpTools.filter(({ name }) =>
+      (permissions.canRequest || !requestTools.has(name)) && (!viaOAuth || name !== 'register_machine')) });
     if (data.method !== 'tools/call') return failure(-32601, 'このmethodはありません。');
     try {
-      const { name, args } = readToolCall(data.params);
+      const { name, args } = readToolCall(data.params, permissions);
       const model = c.env?.XAI_MODEL?.trim() ?? '';
       const botUrl = c.env?.GROKBOT_WEBHOOK_URL?.trim();
       const botKey = c.env?.GROKBOT_WEBHOOK_KEY?.trim();
@@ -108,8 +113,9 @@ export function createMcpRoutes(now: () => Date, injectedStores?: Stores, option
       } catch { /* app.request のテストには executionCtx が無い。 */ }
       const trusted = isTrusted(c.env, user.email);
       const result = await callTool(stores, user, key.name, timestamp, name, args, {
-        keyId: key.id, viaOAuth,
+        keyId: key.id, ...permissions,
         onSigning: () => backgroundPush(c, timestamp, options, true),
+        requestLimit: trusted ? 0 : freeRequestHourlyLimit(c.env),
         machineLimit: trusted ? 0 : freeMachineLimit(c.env),
         goalLimit: isSignupOpen(c.env) && !trusted ? freeGoalLimit(c.env) : 0,
         grok: {

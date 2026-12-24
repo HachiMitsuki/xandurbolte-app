@@ -14,6 +14,7 @@ export interface ConnectInstructionInput {
   /** 表示用の期限（例 2026-12-17 18:30）。 */
   expires: string;
   receiver: ReceiverManifest;
+  sendsTest: boolean;
 }
 
 const missing = (name: string) => `${name} 版は準備中です。この種類のパソコンなら、止まって持ち主に伝える`;
@@ -27,6 +28,9 @@ const missing = (name: string) => `${name} 版は準備中です。この種類�
  * （connect-guide.ts の説明）。Codex に貼られたときは、手順の前で止まり、パソコン版のボタンを案内させる。
  * 手順 5 は --runner claude を付ける（受け取り役が Claude Code を見つけられないときに、黙って Codex を選ばず
  * no-claude で止まるため。受け取り役 0.2.0 から受け付ける）。
+ *
+ * Mac の配布があるときだけ、つないだあとに Mac が出すお知らせ（バックグラウンド項目）と、フォルダの許可の画面の
+ * 答え方を伝えさせる（2026-12-24）。知らずにオフにする・許可の画面が開いたままになると、依頼が動かないため。
  */
 export function buildConnectInstructions(input: ConnectInstructionInput): string {
   const origin = input.origin.replace(/\/+$/, '');
@@ -76,7 +80,10 @@ export function buildConnectInstructions(input: ConnectInstructionInput): string
     ] : [`   - Windows: ${missing('Windows')}`]),
     ...(mac ? [`   - Mac: chmod +x "$TMPDIR/${mac.file}" のあと "$TMPDIR/${mac.file}" --setup --runner claude --server ${origin} --code ${code}`] : [`   - Mac: ${missing('Mac')}`]),
     '6. 最後の行で判断する',
-    '   - RESULT=OK: 「つながりました。Yuirelay の画面に戻ってください。1〜2 分でテストの依頼が返り、緑になります」と伝えて終える。',
+    input.sendsTest
+      ? '   - RESULT=OK: 「つながりました。Yuirelay の画面に戻ってください。1〜2 分でテストの依頼が返り、緑になります」と伝えて終える。'
+      : '   - RESULT=OK: 「つながりました。Yuirelay の「AI の口」の画面の「パソコン」の一覧に、このパソコンが出ます」と伝えて終える。',
+    ...(mac ? ['     Mac では、終える前に次も伝える:「「バックグラウンド項目が追加されました」というお知らせが出ても、オフにしないでください（オフにすると、受け取り役が動かなくなることがあります）。あとで、依頼の途中に、フォルダへのアクセスを許可するか聞く画面が出ることがあります。自分が頼んだ依頼でそのフォルダを使うなら許可し、覚えが無ければ許可しないでください。答えるまで、その依頼は止まることがあります」'] : []),
     '   - RESULT=NG <理由コード>: その前の日本語の 1 行（次にすることも書いてある）をそのまま見せて止まる。日本語が化けて読めないときは、理由コードをそのまま伝える。つなぐ鍵は 1 回しか使えないので、同じコマンドをくり返さない（claude-not-logged-in だけは別。手順 2 の下の行のとおり）。',
     '',
     '## してはいけないこと',

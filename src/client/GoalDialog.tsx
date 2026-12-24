@@ -1,15 +1,16 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
 
 export function GoalDialog({ title, busy, onClose, children }: { title: string; busy: boolean; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
   useEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
     return () => dialog.close();
   }, []);
-  return <dialog className="goal-dialog" ref={ref} aria-labelledby="goal-dialog-title" aria-busy={busy}
+  return <dialog className="goal-dialog" ref={ref} aria-labelledby={titleId} aria-busy={busy}
     onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
-    <div className="dialog-heading"><h2 id="goal-dialog-title">{title}</h2><button className="goal-button" type="button" aria-label="閉じる" disabled={busy} onClick={onClose}>×</button></div>
+    <div className="dialog-heading"><h2 id={titleId}>{title}</h2><button className="goal-button" type="button" aria-label="閉じる" disabled={busy} onClick={onClose}>×</button></div>
     {children}
   </dialog>;
 }

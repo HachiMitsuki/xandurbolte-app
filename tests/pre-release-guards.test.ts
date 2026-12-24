@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, type Bindings } from '../src/server/app';
 import { audioBytes, normalBytes, publicBytes } from '../src/server/body-limit';
 import { createSession } from '../src/server/session';
@@ -20,7 +20,7 @@ async function setup(sqlite = false) {
   const send = (path: string, body: string, headers: Record<string, string> = {}, method = 'POST') =>
     app.request(origin + path, { method, body, headers: { Cookie: cookie, 'Content-Type': json, ...headers } }, env);
   const post = (path: string, body: unknown) => send('/api/' + path, JSON.stringify(body));
-  return { fixture, stores, send, post, env };
+  return { fixture, stores, send, post, env, now };
 }
 
 describe.each(['memory', 'D1 SQL'])('無料の人の上限 %s', (kind) => {
@@ -30,12 +30,17 @@ describe.each(['memory', 'D1 SQL'])('無料の人の上限 %s', (kind) => {
 
   it('同時に作っても鍵30本・パソコン10台まで。取り消すと空きが戻る', async () => {
     const { post, stores, send } = ctx;
+    const { code } = await (await post('machine-connect-codes', {})).json();
     for (const [path, limit] of [['keys', 30], ['machines', 10]] as const) {
       const responses = await Promise.all(Array.from({ length: limit + 3 }, (_, i) => post(path, { name: 'item' + i })));
       expect(responses.filter((r) => r.status === 201)).toHaveLength(limit);
       expect(responses.filter((r) => r.status === 403)).toHaveLength(3);
     }
-    const { code } = await (await post('machine-connect-codes', {})).json();
+    const issue = vi.spyOn(stores.machineConnectCodes, 'issue');
+    const denied = await post('machine-connect-codes', {});
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: '無料でつなげるパソコンは 10 台までです。使っていないパソコンを外すと、またつなげます。' });
+    expect(issue).not.toHaveBeenCalled();
     const connect = () => post('machine-connect', { code, name: 'new', ai_key: true });
     expect((await connect()).status).toBe(403);
     const pc = (await stores.machines.listActive('u'))[0]!;
@@ -50,19 +55,57 @@ describe.each(['memory', 'D1 SQL'])('無料の人の上限 %s', (kind) => {
 
   it.each([
     { ALLOWED_EMAILS: ' USER@example.com ' }, { SIGNUP_MODE: 'closed' },
-    { FREE_KEY_LIMIT: '0', FREE_MACHINE_LIMIT: '0' },
+    { FREE_KEY_LIMIT: '0', FREE_MACHINE_LIMIT: '0', FREE_REQUEST_HOURLY_LIMIT: '0' },
   ])('許可・非公開・0 は制限しない %j', async (overrides) => {
-    Object.assign(ctx.env, { FREE_KEY_LIMIT: '1', FREE_MACHINE_LIMIT: '1' }, overrides);
+    Object.assign(ctx.env, { FREE_KEY_LIMIT: '1', FREE_MACHINE_LIMIT: '1', FREE_REQUEST_HOURLY_LIMIT: '1' }, overrides);
     for (const path of ['keys', 'machines']) {
       for (const name of ['one', 'two']) expect((await ctx.post(path, { name })).status).toBe(201);
     }
+    expect((await ctx.post('machine-connect-codes', {})).status).toBe(201);
+    const { goal } = await (await ctx.post('goals', { title: '調査' })).json();
+    for (let i = 0; i < 2; i++) expect((await ctx.post(`goals/${goal.id}/claude-requests`, { machine_id: 'any', model: 'opus', text: '' })).status).toBe(201);
+  });
+
+  it('画面と MCP の合計で直近 1 時間に 30 件まで。接続テストは枠外', async () => {
+    const { post, send, now, stores } = ctx;
+    const { goal } = await (await post('goals', { title: '個人' })).json();
+    const { team } = await (await post('teams', { name: '家族', display_name: '本人' })).json();
+    const base = `teams/${team.id}/goals`;
+    const group = (await (await post(base, { title: '共有' })).json()).goal;
+    const { machine } = await (await post('machines', { name: 'PC' })).json();
+    const { secret } = await (await post('keys', { name: 'AI' })).json();
+    const create = (path = `goals/${goal.id}`) => post(path + '/claude-requests', { machine_id: machine.id, model: 'opus', text: '調査' });
+    const mcp = async () => (await (await send('/mcp', JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'create_claude_request', arguments: { goal_id: goal.id, machine: 'PC', model: 'opus', text: '調査' } } }),
+      { Authorization: 'Bearer ' + secret })).json()).result;
+    expect((await mcp()).isError).toBeUndefined();
+    expect((await create(base + '/' + group.id)).status).toBe(201);
+    for (let i = 2; i < 29; i++) expect((await create()).status).toBe(201);
+    const pair = await Promise.all([create(), create()]);
+    expect(pair.map((r) => r.status).sort()).toEqual([201, 429]);
+    const error = '1 時間に出せる依頼は 30 件までです。少し待ってからもう一度お試しください。';
+    const denied = await create(base + '/' + group.id);
+    expect(denied.status).toBe(429);
+    expect(await denied.json()).toEqual({ error });
+    const blocked = await mcp();
+    expect(blocked.isError).toBe(true);
+    expect(JSON.parse(blocked.content[0].text)).toEqual({ error });
+
+    const { code } = await (await post('machine-connect-codes', { goal_id: goal.id })).json();
+    const pc = await (await post('machine-connect', { code, name: '追加' })).json();
+    const claim = await send('/api/machine/claim', '{}', { Authorization: 'Bearer ' + pc.secret });
+    expect(claim.status).toBe(200);
+    expect((await stores.claudeRequests.findVisible('u', (await claim.json()).id))?.requested_via).toBe('auto');
+    expect(await stores.claudeRequests.countCreatedSince('u', new Date(now.getTime() - 3600000).toISOString())).toBe(30);
+    now.setTime(now.getTime() + 3600000);
+    expect((await create()).status).toBe(201);
   });
 
   it('OAuth の許可後、引き換え前に最後の枠が埋まったら鍵もトークンも追加しない', async () => {
     const { stores, post } = ctx;
     const now = new Date().toISOString();
     await post('keys', { name: 'first' });
-    const key = { id: 'oauth-key', user_id: 'u', name: 'OAuth', key_hash: 'a'.repeat(64), created_at: now, last_used_at: null, revoked_at: null };
+    const key = { id: 'oauth-key', user_id: 'u', name: 'OAuth', key_hash: 'a'.repeat(64), created_at: now, last_used_at: null, can_request: 1 as const, expires_at: null, revoked_at: null };
     const expires = new Date(Date.now() + 60000).toISOString();
     const token = { id: 'grant', client_id: 'client', api_key_id: key.id, created_at: now, revoked_at: null,
       access_hash: 'b'.repeat(64), refresh_hash: 'c'.repeat(64), access_expires_at: expires, refresh_expires_at: expires };

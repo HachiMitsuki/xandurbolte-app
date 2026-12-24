@@ -85,7 +85,7 @@ describe(`D1 rows_read bench (N=${N})`, () => {
     }
     cookie = `${SESSION_COOKIE}=${await createSession(stores.sessions, 'owner', now)}`;
     mcpSecret = 'xbk_' + 'a'.repeat(43);
-    await stores.apiKeys.create({ id: 'key', user_id: 'owner', name: 'bench', key_hash: await hashApiKey(mcpSecret), created_at: ts, last_used_at: null, revoked_at: null } as any);
+    await stores.apiKeys.create({ id: 'key', user_id: 'owner', name: 'bench', key_hash: await hashApiKey(mcpSecret), created_at: ts, last_used_at: null, can_request: 1 as const, expires_at: null, revoked_at: null } as any);
     machineSecret = 'xbm_' + 'b'.repeat(43);
     await stores.machines.create({ id: 'machine', user_id: 'owner', name: 'PC', key_hash: await hashApiKey(machineSecret), created_at: ts, last_seen_at: null, paused: 0, revoked_at: null });
 

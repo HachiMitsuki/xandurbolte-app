@@ -40,7 +40,7 @@ export function RequestReply({ request, busy, onReply }: {
   </form>;
 }
 
-// 依頼と結果は頼んだ本人にだけ見える。teamId を渡すとグループのゴールの窓口を使う（書ける人以上だけが出す）。
+// 一覧には自分の依頼だけを出す。teamId を渡すとグループのゴールの窓口を使う（書ける人以上だけが出す）。
 export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalId: string; teamId?: string | null; onChanged: () => Promise<void> }) {
   const { canSign, phoneSign } = useSigning();
   const [requests, setRequests] = useState<ClaudeRequestView[]>([]);
@@ -151,7 +151,7 @@ export function GoalClaudeRequests({ goalId, teamId = null, onChanged }: { goalI
     {requests.length > 0 && <div className="request-toolbar"><RequestSummary requests={requests} /></div>}
     {loading && <p role="status" className="muted">依頼を読み込んでいます…</p>}
     {!loading && requests.length === 0 && <p className="muted">依頼はまだありません。使うパソコンを選んで、Claude に頼めます。</p>}
-    {teamId && <p className="field-hint">ここに出るのは自分の依頼だけです。依頼と結果のコメントは、グループのメンバー全員に見えます。</p>}
+    {teamId && <p className="field-hint">依頼の文は、グループの全員に見えます。結果は、あなただけに見えます。</p>}
     <ul ref={list} className="request-list">{requests.map((request) => { const look = requestLook(request); return <li key={request.id} className={`request-card card-${look.tone}${focused === request.id ? ' request-focus' : ''}`}>
       <div className="request-meta"><RequestStatusBadge request={request} />
         <span>{request.machine_name}</span><span>モデル: {request.model ? requestModelLabels[request.model] : '指定なし'}</span>{request.effort && <span>effort: {request.effort}</span>}{request.box === 1 && <span title={requestBoxGuide}>箱の中</span>}<span>頼んだ人: {request.requested_by}{viaNote(request.requested_via)}</span>
