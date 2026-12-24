@@ -1,3 +1,4 @@
+import { MemoryAccount, removeOwned } from './account-memory';
 import { pushSendingLeaseSeconds, type PushDeliveryStatus, type PushDevice, type PushInboxEvent } from '../../shared/push';
 import type { ClaudeRequest } from '../../shared/claude-requests';
 import { reminderNo } from '../push-schedule';
@@ -18,9 +19,13 @@ type Outbox = Pick<PushClaim, 'id' | 'purpose' | 'reminder_no' | 'attempts' | 'q
 function publicDevice({ user_id: _user, token: _token, ...device }: Device) { return device; }
 
 export function createMemoryPushStore(state: MemoryGoalState, events: MemoryRequestEvent[],
-  requests: Map<string, ClaudeRequest>, machines: Map<string, MachineRecord>): PushStore {
+  requests: Map<string, ClaudeRequest>, machines: Map<string, MachineRecord>, account = new MemoryAccount()): PushStore {
   const devices = new Map<string, Device>();
   const rows: Outbox[] = [];
+  account.cleanup.push(({ id }) => {
+    removeOwned(devices, id);
+    for (let i = rows.length - 1; i >= 0; i--) if (rows[i]!.event.user_id === id) rows.splice(i, 1);
+  });
   let cursor = 0, until = '1970-01-01T00:00:00.000Z';
   const active = (user: string, at?: string) => [...devices.values()].filter((d) =>
     d.user_id === user && !d.disabled_at && (!at || d.created_at <= at));

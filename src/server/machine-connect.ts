@@ -56,7 +56,8 @@ export function createMachineConnectRoutes(now: () => Date) {
         const stores = c.get('stores');
         const created = await stores.machines.findActiveByHash(await hashApiKey(secret));
         const label = [...name].slice(0, 64 - [...'受け取り役（）'].length).join('');
-        if (created) aiKey = (await createApiKey(stores, created.user_id, `受け取り役（${label}）`, timestamp, trusted ? 0 : freeKeyLimit(c.env)))?.secret;
+        // 受け取り役は鍵を取り直せず、期限を付けると黙って止まる。
+        if (created) aiKey = (await createApiKey(stores, created.user_id, `受け取り役（${label}）`, timestamp, trusted ? 0 : freeKeyLimit(c.env), { can_request: 0, expires_at: null }))?.secret;
       } catch (error) { logUnexpectedError(error); }
     }
     return c.json({ machine: { id: machine.id, name }, secret, ...(aiKey ? { ai_key: aiKey } : {}) }, 201);

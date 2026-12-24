@@ -1,9 +1,9 @@
-import { freeMachineLimit, isTrusted } from './access';
+import { freeMachineLimit, freeRequestHourlyLimit, isTrusted, machineLimitMessage } from './access';
 import { backgroundPush, type PushRuntime } from './push-routes';
 import { Hono } from 'hono';
 import type { AppEnv } from './app';
 import { isObject, validText } from './goal-validation';
-import { closeClaudeRequest, createClaudeRequest, findRequest, registerMachine, replyClaudeRequest, RequestFailure, requestBoxInvalidMessage, requestEffortInvalidMessage, requestModelRequiredMessage } from './claude-service';
+import { checkRequestLimit, closeClaudeRequest, createClaudeRequest, findRequest, registerMachine, replyClaudeRequest, RequestFailure, requestBoxInvalidMessage, requestEffortInvalidMessage, requestModelRequiredMessage } from './claude-service';
 import { anyMachineValue, appAuthor, checkCommandGuide, isRequestEffort, isRequestModel } from '../shared/claude-requests';
 import { findGoalAccess } from './goal-access';
 import { connectCodeMinutes, newConnectCode } from './machine-connect';
@@ -37,6 +37,8 @@ export function createClaudeRoutes(now: () => Date, runtime: PushRuntime = {}) {
     const goalId = data.goal_id as string | undefined;
     // 知らせを書けるのは自分の個人のゴールだけ。グループのゴール・他人のゴールは見つからない扱い。
     if (goalId !== undefined && (await findGoalAccess(stores, userId, goalId))?.kind !== 'personal') return c.json({ error: 'ゴールが見つかりません。' }, 404);
+    const limit = isTrusted(c.env, c.get('goalUser')!.email) ? 0 : freeMachineLimit(c.env);
+    if (limit && (await stores.machines.listActive(userId)).length >= limit) return c.json({ error: machineLimitMessage(limit) }, 403);
     const created = now(), expires = new Date(created.getTime() + connectCodeMinutes(c.env) * 60000);
     const issued = await newConnectCode();
     await stores.machineConnectCodes.issue({ id: crypto.randomUUID(), user_id: userId, token_hash: issued.hash, goal_id: goalId ?? null,
@@ -74,8 +76,10 @@ export function createClaudeRoutes(now: () => Date, runtime: PushRuntime = {}) {
     if (data.effort !== undefined && data.effort !== null && !isRequestEffort(data.effort)) return c.json({ error: requestEffortInvalidMessage }, 400);
     // 個人の窓口なので、グループのゴールは自分が作った物でも見つからない扱い（グループは /api/teams/:id/goals/:goalId/claude-requests）。
     // machine_id が 'any' なら「どのパソコンでもよい」（パソコンの ID は UUID なので重ならない）。
-    const request = await createClaudeRequest(c.get('stores'), c.get('goalUser')!, c.req.param('id'), data.machine_id === anyMachineValue ? null : data.machine_id, data.text, data.model, appAuthor, now().toISOString(), null, null, isRequestEffort(data.effort) ? data.effort : null,
-      typeof data.check_command === 'string' && data.check_command.trim() !== '' ? data.check_command : null, data.box === true);
+    const stores = c.get('stores'), user = c.get('goalUser')!, timestamp = now().toISOString();
+    const quota = await checkRequestLimit(stores, user.id, timestamp, isTrusted(c.env, user.email) ? 0 : freeRequestHourlyLimit(c.env));
+    const request = await createClaudeRequest(stores, user, c.req.param('id'), data.machine_id === anyMachineValue ? null : data.machine_id, data.text, data.model, appAuthor, timestamp, null, null, isRequestEffort(data.effort) ? data.effort : null,
+      typeof data.check_command === 'string' && data.check_command.trim() !== '' ? data.check_command : null, data.box === true, quota);
     if (request.status === 'signing') backgroundPush(c, request.updated_at, runtime, true);
     return c.json({ request }, 201);
   });

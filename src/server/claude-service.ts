@@ -1,4 +1,4 @@
-import { machineLimitMessage } from './access';
+import { machineLimitMessage, requestLimitMessage } from './access';
 import prompt from '../shared/request-prompt.json';
 import type { PublicUser } from '../shared/auth';
 import { anyMachineLabel, checkCommandProblem, checkOutputMax, isLegacyReply, isSessionId, requestEffortGuide, requestEfforts, requestEventSummaryLines, requestEventSummaryMax, requestLeaseMinutes, requestModelGuide, requestModelLabels, requestModels, type CheckResult, type ClaudeRequest, type FinishRequest, type Machine, type RequestAuthor, type RequestEffort, type RequestModel } from '../shared/claude-requests';
@@ -10,7 +10,7 @@ import { hashApiKey } from './keys';
 import { canWrite, findGoalAccess, viewerOnlyMessage } from './goal-access';
 
 export class RequestFailure extends Error {
-  constructor(message: string, readonly status: 400 | 403 | 404) { super(message); }
+  constructor(message: string, readonly status: 400 | 403 | 404 | 429) { super(message); }
 }
 /** パソコンの鍵。`xbm_`＋乱数32バイトのbase64url（43字）。 */
 export function newMachineSecret(): string {
@@ -152,6 +152,13 @@ export const staleEventText = {
   before: 'パソコン「',
   after: `」から ${requestLeaseMinutes} 分以上知らせがありません（止まった・眠っている・落ちたかもしれません）。自動で回し直してはいません。パソコンを確かめ、回し直すなら新しい依頼として出してください。`,
 };
+export async function checkRequestLimit(stores: Stores, userId: string, now: string, limit = 0) {
+  if (!limit) return;
+  const since = new Date(Date.parse(now) - 3600000).toISOString();
+  if (await stores.claudeRequests.countCreatedSince(userId, since) >= limit) throw new RequestFailure(requestLimitMessage(limit), 429);
+  return { since, limit };
+}
+
 // 依頼できるのは、自分の個人のゴールと、書ける人以上のグループのゴール。使えるのは自分のパソコンだけ。
 // 依頼と結果は頼んだ本人にだけ見える（依頼のコメントはゴールのコメントなので、グループならメンバー全員に見える）。
 // scope は窓口の範囲。null は個人のゴールだけ（/api/goals/:id/…）、文字列はそのグループのゴールだけ、省略は両方（MCP）。
@@ -159,7 +166,7 @@ export const staleEventText = {
 // checkCommand は完成の確かめコマンド（段 4・無ければ null）。決まりに合わなければ依頼を入れない。
 // box は箱の依頼（requestBoxGuide）。署名を求める設定でも署名待ちにしない。
 // by は頼んだ人の名前と口（画面は appAuthor・MCP は鍵の名前と ai・つながりのテストは auto）。口は署名の画面で AI の文かを出すのに使う。
-export async function createClaudeRequest(stores: Stores, user: PublicUser, goalId: string, machineId: string | null, text: string, model: RequestModel, by: RequestAuthor, now: string, source: string | null, scope?: string | null, effort: RequestEffort | null = null, checkCommand: string | null = null, box = false) {
+export async function createClaudeRequest(stores: Stores, user: PublicUser, goalId: string, machineId: string | null, text: string, model: RequestModel, by: RequestAuthor, now: string, source: string | null, scope?: string | null, effort: RequestEffort | null = null, checkCommand: string | null = null, box = false, quota?: { since: string; limit: number }) {
   const requestedBy = by.name;
   const check = checkCommand === null ? null : checkCommand.trim();
   const problem = check === null ? null : checkCommandProblem(check);
@@ -179,7 +186,10 @@ export async function createClaudeRequest(stores: Stores, user: PublicUser, goal
     created_at: now, updated_at: now, started_at: null, finished_at: null, check_command: check, check_status: null, check_output: null, check_attempts: 0, box: box ? 1 : 0 };
   // 確かめコマンドは Claude の安全の決まりを通らずにパソコンで動くので、依頼のコメントに全文を出す（あとで見える）。
   const comment = requestComment(user, goalId, `依頼（${requestedBy} → ${target === 'any' ? anyMachineLabel : machine.name}・${requestModelLabels[model]}${effort ? `・effort ${effort}` : ''}${box ? '・箱' : ''}${check ? `・確かめ: ${check}` : ''}）: ${text || defaultRequestText}`, now, source);
-  if (!await stores.claudeRequests.create(request, comment)) throw new RequestFailure('依頼を作れませんでした。ゴールとパソコンを確認してください。', 400);
+  if (!await stores.claudeRequests.create(request, comment, quota)) {
+    if (quota) await checkRequestLimit(stores, user.id, now, quota.limit);
+    throw new RequestFailure('依頼を作れませんでした。ゴールとパソコンを確認してください。', 400);
+  }
   return findRequest(stores, user.id, request.id);
 }
 export async function closeClaudeRequest(stores: Stores, user: PublicUser, id: string, now: string) {

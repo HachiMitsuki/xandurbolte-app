@@ -8,9 +8,9 @@ Yuirelay（前の名前は Xandurbolte）を、ほかの人が自分の Cloudfla
 | リポジトリ | 役目 | 枝と履歴 |
 | --- | --- | --- |
 | 開発用 `HachiMitsuki/xandurbolte`（非公開） | 作る所。PR はすべてここに取り込む。持ち主の本番もここから出す | `main` で開発する |
-| 公開用 `HachiMitsuki/xandurbolte-app`（公開） | 確かめた版を配る所。ほかの人はこれを写す（fork） | 既定の枝は `release`。版ごとに中身を写した 1 コミットを作り、PR で取り込む（下の「枝の保護」） |
+| 公開用 `HachiMitsuki/xandurbolte-app`（公開） | 確かめた版を配る所。ほかの人はこれを写す（fork） | 既定の枝は `release`。版ごとに中身を写した 1 コミットを作り、出す係が進める（下の「出し方」） |
 
-- 公開用では直接直しをコミットしない・ほかの人の PR を受けない。直しは開発用で行い、下の手順で確かめた版だけを写す。公開用の PR は、持ち主が版を取り込むための物だけ。開発用のコミット履歴は公開用に持ち込まない
+- 公開用では直接直しをコミットしない・ほかの人の PR を受けない。直しは開発用で行い、下の手順で確かめた版だけを写す。版を取り込む PR も、2026-12-24 からは使わない（出す係が進める）。開発用のコミット履歴は公開用に持ち込まない
 - 公開用の `release` と `next` は前に進めるだけ。戻す・書き換え・force push・枝の削除はしない（相手の写しが合わせられなくなるため）。2026-12-21 から GitHub の保護（下の「枝の保護」）でも止まる
 - 持ち主の本番を `main` 以外の枝（`deploy/…`）から出さない。出すと、`main` と本番が食い違い、配る版に入れ忘れが出る（2026-12-12 に `deploy/grok-ask` を `main` に取り込んでそろえた）
 - 相手は既定の `release` だけを写せばよい。Cloudflare の公開に使う枝（Production branch）も `release` にする（[相手向けの手順](UPDATING.md)）
@@ -21,14 +21,14 @@ Yuirelay（前の名前は Xandurbolte）を、ほかの人が自分の Cloudfla
 
 | 枝 | 誰が見るか | 進め方 |
 | --- | --- | --- |
-| `next` | 持ち主の本番（環境変数 `UPDATE_BRANCH=next`・`UPDATE_REPO_URL`＝組織の写し） | 確かめる前の版を 1 コミットずつ作り、PR（merge commit）で取り込む |
-| `release` | ほかの人の写し（`UPDATE_BRANCH` を付けなければ `release`） | `next` で確かめたコミットを、PR（merge commit）で取り込む。タグ `vX.Y.Z` はこのとき付ける |
+| `next` | 持ち主の本番（環境変数 `UPDATE_BRANCH=next`・`UPDATE_REPO_URL`＝組織の写し） | 確かめる前の版を、今の本番の上の 1 コミットにして、出す係が進める |
+| `release` | ほかの人の写し（`UPDATE_BRANCH` を付けなければ `release`） | `next` で確かめたコミットを、出す係が merge commit で進める。タグ `vX.Y.Z` もこのとき出す係が付ける |
 
 - `release` には `next` に無い中身を入れない。`next` の確かめたコミットを取り込むだけにする（本番が写しを合わせるときにぶつかるため）。取り込みで増える merge commit は `release` にしか無いが、中身（ファイル）は取り込んだ `next` のコミットと同じ
-- 本番の帯と 1 押しは `next` の `package.json` の版と比べ、`next` に合わせる。環境変数 `UPDATE_BRANCH`（既定 `release`）は、組み立て時（帯・画面）とサーバー（1 押し）の両方で読む。不正な枝名は `release` に戻す
-- 出し方は下の「出し方」のとおり。まず `next` へ PR で取り込み、本番で確かめてから `release` へ PR で取り込んでタグを付ける
+- 本番の帯と 1 押しは `next` の `package.json` の版と比べ、`next` に合わせる。環境変数 `UPDATE_BRANCH`（既定 `release`）は、組み立て時（帯・画面）とサーバー（1 押し）の両方で読む。不正な枝名は `release` に戻す。1 押しは、2026-12-24 から持ち主の本番では使えない（鍵を消し、写しの `next` も出す係しか進められないため）。ほかの人の写しでは今までどおり
+- 出し方は下の「出し方」のとおり。まず `next` に出し、本番で確かめてから `release` で配る
 - 本番を乗り換えたあとも、古い本番（直接アップロード型）は同じ D1 を使う間、表の更新は「足すだけ」の決まりを守る
-- 2026-12-22 から、持ち主の本番の住所は `https://yuirelay.pages.dev/`（Cloudflare Pages の `yuirelay`）。前の `xandurbolte-app` と同じ組織の写しの `next` につながっているので、写しを合わせると 2 つとも出る。一番古い `xandurbolte`（直接アップロード型）を残している間は、下の「出し方」の 2 でここにも出す
+- 2026-12-22 から、持ち主の本番の住所は `https://yuirelay.pages.dev/`（Cloudflare Pages の `yuirelay`）。前の `xandurbolte-app` と同じ組織の写しの `next` につながっているので、写しの `next` が進むと 2 つとも出る。一番古い `xandurbolte`（直接アップロード型）を残している間は、下の「前の出し方」の 2 でここにも出す
 
 ## 版の番号
 
@@ -40,12 +40,12 @@ Yuirelay（前の名前は Xandurbolte）を、ほかの人が自分の Cloudfla
 - 変わったことは `CHANGELOG.md` の上に足す（相手が帯から読む）
 - 出した版には `v1.2.0` の形のタグを付ける（`release` へ取り込んだあとの `release` の先頭のコミット）
 
-## 出す係に頼む出し方（2026-12-22 に用意・12-24 から小さな版で試している。**まだ切り替えていない**）
+## 出し方（出す係に頼む。2026-12-24 に切り替えた）
 
-本番に出す鍵を AI のいるパソコンから離すため、出すのを別の公開リポジトリ `HachiMitsuki/yuirelay-gate`（出す係）に任せる形を用意した。
-元は [release-gate/](release-gate/README.md)。持ち主が準備をして試し、切り替えるまでは、下の「出し方」（今までの手順）で出す。
+本番に出す鍵を AI のいるパソコンから離すため、出すのは別の公開リポジトリ `HachiMitsuki/yuirelay-gate`（出す係）がする。元は [release-gate/](release-gate/README.md)。
+2026-12-24 に小さな版で試し、決めた 8 項目がすべて思ったとおりに動いたので、同じ日に前の出し方を閉じた。公開用と組織の写しの `next`・`release` は、出す係の鍵でしか進まない（下の「枝の保護」）。
 
-**切り替えたあとの AI の仕事は、候補を置くところまで。**
+**AI の仕事は、候補を置くところまで。**
 
 1. 開発用の `main` で `package.json` の `version` と `CHANGELOG.md` を上げる PR を作り、取り込む（今までと同じ）
 2. 何が出るかを手元で見る。何も送らない
@@ -60,14 +60,20 @@ Yuirelay（前の名前は Xandurbolte）を、ほかの人が自分の Cloudfla
    node scripts/propose-release.mjs
    ```
 4. あとは出す係がする。検査に落ちたら、立てた札に理由が書かれる。通れば持ち主のスマホに知らせが行き、30 分後に出る。**出たかどうかは、出す係の札の「出ました」を見て報告する**（自分で出したと言わない）
-5. 本番で確かめた版を、ほかの人に配るとき（`release`）: `node scripts/propose-release.mjs --distribute`。持ち主が「出して」と書くまで出ない
+5. 本番で確かめた版を、ほかの人に配るとき（`release`）: `node scripts/propose-release.mjs --distribute`。持ち主が「出して」と書くまで出ない。この道は、まだ本物で使っていない（2026-12-24 の時点）。最初の 1 回は、`release` とタグが進んだかを確かめる
 
 - 持ち主が「出して」と書くまで出ない物は 3 つ: 受け取り役の実行ファイル・データベースの表を「足す」以外で変える更新・配る版
 - 枝の名前は `publish/vX.Y.Z-<番号の先頭 7 字>`。同じ版を作り直しても（Mac 用を入れた 2 回目など）ぶつからない
 - 候補は、今の本番の上の 1 コミットでないと断られる。ほかの版が先に出たら、作り直す
 - 1 日の上限は 10 件。止められたら、持ち主が「再開」と書くまで受け付けない
 
-## 出し方（今までの手順。切り替えるまで使う）
+## 前の出し方（2026-12-24 に閉じた。ふだんは使わない）
+
+手順を残すのは、出す係が使えなくなったときに戻せるようにするため。
+
+- 4・5 の PR の取り込みは、`--admin` でも通らない（下の「枝の保護」の `only-gate-updates` のため。本番を動かしうるので、断られるかを実際には試していない）
+- 戻すとき: 持ち主が、公開用と組織の写しの Settings → Rules → Rulesets → `only-gate-updates` を **Disabled** にする。終わったら **Active** に戻す
+- 2 の一番古い本番（`xandurbolte`）は、Cloudflare へ直接出す形なので、この決まりでは止まらない
 
 1. 開発用の `main` で `package.json` の `version` と `CHANGELOG.md` を上げる PR を作り、取り込む
 2. 開発用の `main` から持ち主の本番に出す（`wrangler pages deploy dist --project-name xandurbolte --branch main`）。表の更新は初回の API/MCP 要求で当たる（自動更新を止めている場合は先に手で当てる）。しばらく自分で使って確かめ、そのコミットの SHA を控える
@@ -160,7 +166,7 @@ Yuirelay（前の名前は Xandurbolte）を、ほかの人が自分の Cloudfla
 
    - `--admin` で断られたときは、GitHub の PR の画面で「Merge without waiting for requirements to be met (bypass rules)」に印を付けて「Create a merge commit」を押す
    - `--admin` はこの手順のときだけ使う。PR の画面で中身（ファイルの数・`publish/` の枝の先が版のコミットか）を見てから押す
-   - 持ち主の本番は、今までどおり帯の 1 押し（組織の写しの `next` を合わせる）で受け取る。組織の写しの `next` は PR なしで合わせられる（下の「枝の保護」）
+   - 持ち主の本番は、組織の写しの画面で「Sync fork」を押して受け取る（帯の 1 押しは、鍵を消したので使えない）。組織の写しの `next` は PR なしで合わせられる（下の「枝の保護」）
    - `publish/v1.2.0` の枝は残しても害は無い（保護の外）。片付けるときは `gh pr merge` に `--delete-branch` を付ける
 
 5. 本番で確かめたら、`release` へ PR で取り込み、タグを付ける。`next` が確かめた版より先に進んでいても出せるよう、確かめた `next` のコミットに枝を作って取り込む
@@ -181,23 +187,32 @@ Yuirelay（前の名前は Xandurbolte）を、ほかの人が自分の Cloudfla
 
 6. 相手の画面に「新しい版があります」の帯が出る（最新の版の確認結果は 6 時間保存するため、すぐには出ないことがある）
 
-## 枝の保護（2026-12-21）
+## 枝の保護（2026-12-21・2026-12-24 に出す係だけの決まりを足した）
 
 GitHub の鍵 1 本で `next` を書き換えると、そのまま持ち主の本番に出る。`release` も、force push で履歴ごと書き換えたり枝を消したりできた（2026-12-21 の点検まで保護が無かった）。そのため、公開用の 2 つのリポジトリの `release`・`next` に GitHub のルールセット（Settings → Rules → Rulesets の `protect-release-next`）をかけた。
 
 | リポジトリ | 対象の枝 | 決まり | 抜けられる人 |
 | --- | --- | --- | --- |
-| 公開用 `HachiMitsuki/xandurbolte-app` | `release`・`next` | 枝の削除の禁止・force push の禁止・PR が必須（承認 1・新しい push で前の承認を取り消す・最後の push は別の人が承認・取り込み方は merge commit だけ） | 管理者（＝持ち主だけ）が、PR を取り込むときだけ。直接の push は持ち主もできない |
+| 公開用 `HachiMitsuki/xandurbolte-app` | `release`・`next` | 枝の削除の禁止・force push の禁止・PR が必須（承認 1・新しい push で前の承認を取り消す・最後の push は別の人が承認・取り込み方は merge commit だけ） | 出す係の鍵。管理者（＝持ち主だけ）も PR を取り込むときは抜けられるが、下の `only-gate-updates` で止まる。直接の push は持ち主もできない |
 | 組織の写し `Xandurbolte/xandurbolte-app` | `release`・`next` | 枝の削除の禁止・force push の禁止だけ | だれもいない |
 
 - **承認を 1 にして、持ち主だけ抜けられるようにした理由**: 1 人で運営しているので、持ち主は自分の PR を承認できない（GitHub の決まり）。承認 1 だけだと詰まるので、持ち主（管理者）だけが PR の取り込みのときに承認なしで通れるようにした。承認を 0 にしなかったのは、あとで AI 用のアカウントに書き込みの権限を渡したとき、その AI が自分の PR を自分で取り込めてしまうため
 - **取り込み方を merge commit だけにした理由**: 版のコミットがそのまま残り（SHA が変わらない）、`release` に `next` のコミットがそのまま入るため。squash や rebase はコミットを作り直すので、`next` と `release` の履歴がずれる
-- **組織の写しを PR 必須にしなかった理由**: 持ち主の本番の帯の 1 押し（サーバーが `merge-upstream` を呼ぶ）と「Sync fork」は、写しの `next` へ直接書く。PR 必須にするとこの 2 つが止まる。削除と force push の禁止は、合わせる動き（早送りか merge commit）を止めない
+- **組織の写しを PR 必須にしなかった理由**: 持ち主の本番の帯の 1 押し（サーバーが `merge-upstream` を呼ぶ）と「Sync fork」は、写しの `next` へ直接書く。PR 必須にするとこの 2 つが止まる。削除と force push の禁止は、合わせる動き（早送りか merge commit）を止めない。2026-12-24 に下の `only-gate-updates` を足したので、持ち主の写しではこの 2 つも止まる
 - **AI 用の GitHub アカウントを作るときの前提**: AI には持ち主の鍵（gh のログインなど）を使わせず、AI 用のアカウントを使う。管理者はルールセットを変えられるので、持ち主の鍵を持った AI には保護が効かないため
   - 公開用には、足しても共同作業者（書き込み）まで。個人のリポジトリでは管理者は持ち主だけなので、AI は持ち主の承認なしに `release`・`next` へ入れられない。承認のあとに AI が push すると、承認が取り消される。force push と削除もできない
   - 組織 `Xandurbolte` には入れない。組織の写しの `next` は PR 必須ではないので、書ける人なら本番へ直接出せるため。入れる必要が出たら、先に写しにも「PR 必須・持ち主だけ抜けられる」を足す
-- **困ったとき**: 画面の Rulesets で `protect-release-next` を開き、Enforcement status を Disabled にすれば止まる（消さない）。直したら Active に戻す
+- **困ったとき**: 画面の Rulesets で `protect-release-next` を開き、Enforcement status を Disabled にすれば止まる（消さない）。出す係を使わずに進めるときは、`only-gate-updates` も同じようにする。直したら Active に戻す
 - **まだ守っていない物**: タグ `v*`（消す・付け直すことができる）。確かめ（テスト）が通ることを PR の条件にはしていない。公開用には PR で動く確かめが無いため（`receiver-macos` は `next`・`release`・タグへの push でだけ動く）。必須にすると、結果が来ないまま PR が止まる。条件にするなら、PR で動く確かめを開発用で作って次の版で公開用に入れ、1 回動いたのを見てから、その名前をルールセットの必須の確かめに足す
+
+### 出す係だけが進められる決まり `only-gate-updates`（2026-12-24）
+
+`protect-release-next` に重ねて、公開用と組織の写しの両方の `release`・`next` に、更新そのものを止める決まり（Restrict updates）をかけた。通れるのは書ける Deploy key だけで、いまは出す係の `yuirelay-gate` の 1 本しか無い。
+
+- **なぜ**: AI のいるパソコンに持ち主のログインが残っていても、押し間違いや、だまされた AI が、そのまま本番に出せないようにするため。持ち主の push・PR の取り込み・「Sync fork」・帯の 1 押しも止まる。ほかの人の写しには関係ない
+- **この 2 つのリポジトリに、書ける Deploy key を足さない**: 例外は鍵の名前ではなく種類に効くので、足した鍵も通れてしまう
+- **まだ守れないこと**: 管理者は、この決まりを切れる。持ち主のログインを AI のいるパソコンから外すまで、守りは途中
+- 入れ方・点検・戻し方: [release-gate/setup/README.md](release-gate/setup/README.md) の 5
 
 ## 公開しない物
 
@@ -280,8 +295,8 @@ wrangler と同じ `d1_migrations` にファイル名で記録するため、手
 3. 受け取り役を変えた版は、公開用の `next` に **2 回**出す。
    1. 1 回目はコードだけ。
    2. GitHub の組み立てが終わったら、`gh run download <run-id> -R HachiMitsuki/xandurbolte-app -n receiver-macos -D <フォルダ>` で受け取り、`pwsh -File scripts/release-receiver.ps1 -MacArtifactDir <フォルダ>` で置く（SHA-256 と、Mac の実行ファイルの印を確かめてから写す）。`public/downloads/` をコミットして 2 回目に出す。
-   3. `release` へ取り込むのは 2 回目のあと。ほかの人には、Mac 版が入った物だけが届く。
-   - 1 回目・2 回目とも「出し方」の 3・4 のとおり、`publish/` の枝に上げて PR で `next` に取り込む（2 回目の枝の名前は `publish/vX.Y.Z-mac` など、1 回目と分ける）。Mac の組み立ては、PR を取り込んだとき（`next` への push）に動く
+   3. `release` で配るのは 2 回目のあと。ほかの人には、Mac 版が入った物だけが届く。
+   - 1 回目・2 回目とも「出し方」のとおり、出す係に候補を置く（受け取り役の実行ファイルが変わる版は、持ち主が「出して」と書くまで出ない）。枝の名前は道具が分ける。Mac の組み立ては、`next` が進んだときに動く
    - **`next` に 1 回だけ出すやり方**（2026-12-22 の 1.22.0 から。こちらがおすすめ）: 版のコミットを準備の枝（`publish/vX.Y.Z-mac-build`）に上げ、`gh workflow run receiver-macos.yml -R HachiMitsuki/xandurbolte-app --ref publish/vX.Y.Z-mac-build` で先に Mac 用を組み立てる。できた物を上の 2 と同じ台本で置いてから、`next` へ 1 回で出す。なぜ: 準備の枝は本番につながっていないので、Mac 用が古いままの版が本番に出る時間が無くなる
    - 組み立てが「The job was not acquired by Runner」で失敗したら、GitHub の Mac の機械が空いていないだけ。`gh run rerun <run-id>` でかけ直す
 4. `-MacArtifactDir` を付けないときは、今ある Mac 用と `receiver.json` の Mac の行をそのまま残す。

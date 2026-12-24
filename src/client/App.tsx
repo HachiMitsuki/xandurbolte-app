@@ -1,15 +1,18 @@
 import { RequestLanes } from './RequestLanes';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AuthConfig, AuthResponse, SessionUser } from '../shared/auth';
+import { usageReviewText } from '../shared/terms';
 import type { InvitationPeek } from '../shared/teams';
 import { ApiError, authConfigApi, authRequest, connectApi, invitationApi, keyApi, passkeyApi, teamApi, updateApi } from './api';
 import { getPasskey, passkeyErrorMessage, passkeySupported } from './passkey';
 import { PasskeySettings } from './PasskeySettings';
 import { PasswordReset } from './PasswordReset';
 import { RecoveryCodeSettings } from './RecoveryCodeSettings';
+import { AccountDeletion } from './AccountDeletion';
 import { PasswordSettings } from './PasswordSettings';
 import { NoticeInbox } from './NoticeInbox';
 import { ThemeSettings } from './ThemeSettings';
+import { TurnstileBox } from './TurnstileBox';
 import { SigningSettings } from './SigningSettings';
 import { submitSigningHash, takeSigningHash } from './desktop-signing';
 import { NotificationSettings } from './NotificationSettings';
@@ -28,6 +31,7 @@ import { useTodayTodos } from './useTodayTodos';
 import { useTeams } from './useTeams';
 import { isDesktopApp } from './desktop-app';
 import { SetupDialog } from './SetupDialog';
+import { TermsNotice } from './TermsNotice';
 import { DesktopDownload } from './DesktopDownload';
 import { buildCredentials, needsTermsConsent, registerBlockedReason, restrictedConfig } from './signup-view';
 import { UpdateBanner } from './UpdateBanner';
@@ -35,7 +39,8 @@ import { appVersion, appVersionText, updateBranch, updateRepoUrl, updateUpstream
 import { checkForUpdate } from './update-check';
 import { readDismissedVersion, saveDismissedVersion, shouldShowBanner } from './update-view';
 import { readSetup, saveSetup, setupStorage, shouldCheckSetup, shouldOfferSetup } from './setup-view';
-import { guideHash, isGuideHash, mobileLabel, sectionFromHash, sectionIcons, sectionPaths, sections, type Section } from './nav-view';
+import { guideHash, isAdminHash, isGuideHash, mobileLabel, sectionFromHash, sectionIcons, sectionPaths, sections, type Section } from './nav-view';
+import { AdminEntry, AdminScreen } from './AdminScreen';
 import { GuideScreen } from './GuideScreen';
 import { invalidInvitationText, invitationPeekText, parseTeamHash, teamHash, teamListHash, validTeamText, type TeamRoute } from './team-view';
 import { Logo } from './Logo';
@@ -48,7 +53,10 @@ export function App() {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [authConfig, setAuthConfig] = useState<AuthConfig>(restrictedConfig);
   const [acceptTerms, setAcceptTerms] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [resetCount, setResetCount] = useState(0);
   const [checking, setChecking] = useState(true);
+  const [deleted, setDeleted] = useState(false);
   const [recoveryKey, setRecoveryKey] = useState(0);
   const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
   const [email, setEmail] = useState('');
@@ -60,6 +68,7 @@ export function App() {
   const [section, setSection] = useState<Section>(() => sectionFromHash(window.location.hash));
   const [route, setRoute] = useState<TeamRoute | null>(() => parseTeamHash(window.location.hash));
   const [guideOpen, setGuideOpen] = useState(() => isGuideHash(window.location.hash));
+  const [adminOpen, setAdminOpen] = useState(() => isAdminHash(window.location.hash));
   const [invite, setInvite] = useState<InviteState | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
@@ -83,6 +92,7 @@ export function App() {
       setSection(sectionFromHash(window.location.hash));
       setRoute(parseTeamHash(window.location.hash));
       setGuideOpen(isGuideHash(window.location.hash));
+      setAdminOpen(isAdminHash(window.location.hash));
     };
     changed();
     window.addEventListener('hashchange', changed);
@@ -201,7 +211,7 @@ export function App() {
       setError('メールアドレスと10〜200文字のパスワードを入力してください。');
       return;
     }
-    const blocked = registerBlockedReason(authConfig, mode, acceptTerms);
+    const blocked = registerBlockedReason(authConfig, mode, acceptTerms, turnstileToken);
     if (blocked) { setError(blocked); return; }
     const joining = mode === 'register' && usableInvite;
     if (joining && !validTeamText(displayName)) {
@@ -212,15 +222,22 @@ export function App() {
     try {
       const data = await authRequest(mode, buildCredentials(authConfig, mode, joining
         ? { email: email.trim(), password, invite: joining.token, display_name: displayName }
-        : { email: email.trim(), password }));
+        : { email: email.trim(), password }, turnstileToken));
       await signedIn(data, joining || null);
-    } catch (cause) { setError(errorMessage(cause)); }
+    } catch (cause) {
+      if (mode === 'register' && authConfig.turnstile_site_key) {
+        setTurnstileToken('');
+        setResetCount((count) => count + 1);
+      }
+      setError(errorMessage(cause));
+    }
     finally { setBusy(false); }
   }
 
   /** ログイン・登録のあとの流れ（パスワードでもパスキーでも同じ）。joining は招待付きの登録のときだけ。 */
   async function signedIn(data: AuthResponse | null, joining: InviteState | null) {
     setPassword('');
+    setDeleted(false);
     if (joining) {
       // 招待付きの登録で入ったグループへ。返事にグループの ID が無いので、入ったばかりの一覧から名前で選ぶ。
       const joined = await teamApi.list().then(({ teams: list }) => list.find((team) => team.name === joining.peek?.team.name) ?? list[0]).catch(() => undefined);
@@ -244,6 +261,20 @@ export function App() {
     finally { setBusy(false); }
   }
 
+  function signedOut(removed: boolean) {
+    // アカウント削除時は通知端末も同じ処理で消え、再度の解除にはログインできない。
+    setRequestFocus(null);
+    setUser(null);
+    setSetupOpen(false);
+    setPassword('');
+    setMode('login');
+    setDeleted(removed);
+    if (removed) {
+      setEmail('');
+      setError('');
+    }
+  }
+
   async function logout() {
     if (busy) return;
     setBusy(true);
@@ -251,11 +282,7 @@ export function App() {
     try {
       await removeAndroidDevice();
       await authRequest('logout');
-      setRequestFocus(null);
-      setUser(null);
-      setSetupOpen(false);
-      setPassword('');
-      setMode('login');
+      signedOut(false);
     } catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
   }
@@ -273,6 +300,7 @@ export function App() {
         {mode === 'reset' ? <PasswordReset termsUrl={authConfig.terms_url} onBack={() => setMode('login')}
           onSignedIn={(data) => signedIn(data, null)} /> : <>
           <h1 id="auth-title">{mode === 'login' ? 'ログイン' : 'アカウントを登録'}</h1>
+          {deleted && mode === 'login' && <p role="status">アカウントを消しました。</p>}
           <p className="auth-description">{mode === 'login' ? 'あなたのゴールへ。' : 'メールアドレスとパスワードで始めましょう。'}</p>
           {inviteToken && invite?.token === inviteToken && <div className="invite-notice" role="status">
             {invite.peek ? <><p>{invitationPeekText(invite.peek)}</p><p className="muted">{mode === 'login' ? 'ログインすると、参加の画面へ進みます。はじめての方は下の「登録する」から。' : '登録すると、そのままこのグループに入ります。'}</p></>
@@ -295,10 +323,13 @@ export function App() {
               <p className="field-hint" id="invite-display-name-hint">1〜64文字。グループのメンバーに見えます。</p>
             </>}
             {needsTermsConsent(authConfig, mode) && <div className="terms-consent">
-              <input id="accept-terms" name="accept_terms" type="checkbox" required checked={acceptTerms}
+              <input id="accept-terms" name="accept_terms" type="checkbox" required checked={acceptTerms} aria-describedby="usage-review-hint"
                 onChange={(event) => setAcceptTerms(event.target.checked)} disabled={busy} />
               <label htmlFor="accept-terms"><a href={authConfig.terms_url} target="_blank" rel="noopener noreferrer">利用規約とプライバシーの案内</a>に同意する</label>
             </div>}
+            {needsTermsConsent(authConfig, mode) && <p className="field-hint" id="usage-review-hint">{usageReviewText}</p>}
+            {needsTermsConsent(authConfig, mode) && authConfig.turnstile_site_key &&
+              <TurnstileBox siteKey={authConfig.turnstile_site_key} onToken={setTurnstileToken} resetCount={resetCount} />}
             {error && <p className="error-message" role="alert">{error}</p>}
             <button className="primary-button" type="submit" disabled={busy}>
               {busy ? '処理しています…' : mode === 'login' ? 'ログイン' : '登録してはじめる'}
@@ -310,6 +341,7 @@ export function App() {
             onClick={() => { setMode('reset'); setError(''); setPassword(''); }}>パスワードを忘れた方</button>}
           <button className="switch-button" type="button" disabled={busy} onClick={() => {
             setMode(mode === 'login' ? 'register' : 'login'); setError(''); setPassword('');
+            setAcceptTerms(false);
           }}>{mode === 'login' ? 'はじめての方は登録する' : '登録済みの方はログイン'}</button>
         </>}
         {/* 別のタブ（パソコン版ではいつものブラウザ）で開き、手を動かしながら読めるようにする。 */}
@@ -345,17 +377,21 @@ export function App() {
           <small className="app-version">{appVersionText}</small>
         </div>
       </aside>
-      {setupOpen && <SetupDialog
-        onConnected={() => saveSetup(setupStorage(), user.id, 'connected')}
-        onLater={() => { saveSetup(setupStorage(), user.id, 'later'); setSetupOpen(false); }}
-        onClose={() => setSetupOpen(false)}
-        connectGoalId={user.connect_goal_id}
-        onOpenConnect={() => {
-          // 「あとで」と同じ記憶にする。ゴールでつながれば鍵ができるので、次からはこの窓は出ない。
-          saveSetup(setupStorage(), user.id, 'later'); setSetupOpen(false);
-          if (user.connect_goal_id) window.location.hash = `/goals/${user.connect_goal_id}`;
-        }} />}
+      <TermsNotice key={'terms-' + user.id} termsUrl={authConfig.terms_url}>
+        {setupOpen && <SetupDialog
+          onConnected={() => saveSetup(setupStorage(), user.id, 'connected')}
+          onLater={() => { saveSetup(setupStorage(), user.id, 'later'); setSetupOpen(false); }}
+          onClose={() => setSetupOpen(false)}
+          connectGoalId={user.connect_goal_id}
+          onOpenConnect={() => {
+            // 「あとで」と同じ記憶にする。ゴールでつながれば鍵ができるので、次からはこの窓は出ない。
+            saveSetup(setupStorage(), user.id, 'later'); setSetupOpen(false);
+            if (user.connect_goal_id) window.location.hash = `/goals/${user.connect_goal_id}`;
+          }} />}
+      </TermsNotice>
       <main className={`main-content ${section === 'ゴール' || (section === 'グループ' && route?.kind === 'team') ? 'goals-main' : ''}`} id="main" tabIndex={-1}>
+        {/* 自分の依頼や知らせにはグループの物もあるので、管理者の画面には並べない。 */}
+        {section === '設定' && adminOpen ? <AdminScreen key={user.id} /> : <>
         {signingResult && <div className="notice-inbox" role="status">{signingResult}{' '}
           <button className="goal-button" onClick={() => setSigningResult('')}>閉じる</button></div>}
         {/* 隣どうしの目印（key）は必ず別にする。同じだと、画面を移るたびに古い枠が残って増える。 */}
@@ -380,12 +416,15 @@ export function App() {
             <PasswordSettings email={user.email} onChanged={() => setRecoveryKey((key) => key + 1)} />
             <RecoveryCodeSettings key={recoveryKey} />
             <SigningSettings /><NotificationSettings />
+            <AdminEntry />
+            <AccountDeletion onDeleted={() => signedOut(true)} />
           </> : <section className="empty-state" aria-labelledby="preparing-title">
           <span className="empty-mark" aria-hidden="true">X</span>
           <p className="status-label">準備中</p>
           <h2 id="preparing-title">{section}を、ここから。</h2>
           <p>この機能は準備中です。<br />あなたの理想に向かう場所を、少しずつ整えています。</p>
         </section>}
+        </>}
       </main>
     </div>
   );

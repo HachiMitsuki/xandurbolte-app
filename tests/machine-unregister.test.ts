@@ -47,6 +47,7 @@ describe.each(['memory', 'D1 SQL'] as const)('パソコンが自分を外す・A
     expect(body.ai_key).toMatch(/^xbk_[A-Za-z0-9_-]{43}$/);
     expect((await mcp(body.ai_key, 'tools/list')).status).toBe(200);
     const keys = await stores.apiKeys.listActive('owner');
+    expect(keys[0]).toMatchObject({ can_request: 0, expires_at: null });
     expect(keys.map((k) => k.name)).toEqual(['受け取り役（家のPC）']);
   });
 

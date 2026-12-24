@@ -9,6 +9,8 @@ mod receiver;
 mod runs;
 mod safebox;
 mod sessions;
+mod guard;
+mod settings;
 mod setup;
 mod signing;
 #[cfg(all(test, windows))]
@@ -46,6 +48,7 @@ enum Mode {
     Ack(String, String),
     Setup(setup::SetupArgs),
     Uninstall(setup::UninstallArgs),
+    Settings(&'static str, bool),
 }
 struct Options {
     dir: PathBuf,
@@ -133,6 +136,15 @@ fn parse_args(args: Vec<OsString>, default: PathBuf) -> std::result::Result<Opti
             "--runner" => runner = Some(value()?.into_string().map_err(|_| app)?),
             "--no-mcp" => no_mcp = true,
             "--remove-config" => remove_config = true,
+            "--merge-config" | "--team-goals" => {
+                let key = if name == "--merge-config" { "merge_config_changes" } else { "team_goals" };
+                let on = match value()?.to_str() {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => return Err(app),
+                };
+                modes.push(Mode::Settings(key, on));
+            }
             _ => return Err(false),
         }
     }
@@ -229,6 +241,11 @@ fn check(dir: &Path, home: &Path, out: &mut impl Write) -> i32 {
             return 1;
         }
     }
+    for field in settings::describe(config_ok.then_some(&config)).split_whitespace() {
+        if inapp::line(out, &format!("CHECK {field}")).is_err() {
+            return 1;
+        }
+    }
     if inapp::line(out, &format!("CHECK mode={mode}")).is_err() {
         return 1;
     }
@@ -259,6 +276,7 @@ fn run(options: Options) -> i32 {
         Mode::Uninstall(a) => {
             return setup::uninstall(&setup::native(), &options.dir, a, &mut io::stdout().lock())
         }
+        Mode::Settings(key, on) => return settings::run(&options.dir, key, *on),
         Mode::Check => return check(&options.dir, &home, &mut io::stdout().lock()),
         Mode::Remote(path) => return claude::remote_job(&options.dir, path, &home).unwrap_or(1),
         Mode::Box(path) => return safebox::job(&options.dir, path).unwrap_or(1),

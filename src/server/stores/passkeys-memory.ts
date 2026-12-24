@@ -1,12 +1,14 @@
+import { MemoryAccount, removeOwned } from './account-memory';
 import { toBase64url } from '../passkey';
-import type { PasskeyRecord, PasskeyStore, UserRecord } from './types';
+import type { PasskeyStore, UserRecord } from './types';
 
 export const PASSKEYS_PER_USER = 10;
 /** 期限が切れて 1 分たった使用済みの合言葉を消す（期限ぎりぎりの要求が重なっても、記録が先に消えないように）。 */
 export const usedChallengeCutoff = (now: string) => new Date(Date.parse(now) - 60_000).toISOString();
 
-export function createMemoryPasskeyStore(users: Map<string, UserRecord>): PasskeyStore {
-  const passkeys = new Map<string, PasskeyRecord>();
+export function createMemoryPasskeyStore(users: Map<string, UserRecord>, account = new MemoryAccount()): PasskeyStore {
+  const { passkeys } = account;
+  account.cleanup.push(({ id }) => removeOwned(passkeys, id));
   const used = new Map<string, string>();
   let secret: string | null = null;
   return {

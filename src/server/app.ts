@@ -3,12 +3,15 @@ import { Hono, type MiddlewareHandler } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { D1Database } from '@cloudflare/workers-types';
 import type { AuthConfig, PublicUser, SessionUser } from '../shared/auth';
+import { termsVersion } from '../shared/terms';
 import {
   DEFAULT_SIGNUP_DAILY_LIMIT, DEFAULT_SIGNUP_IP_HOURLY_LIMIT, DEFAULT_SIGNUP_TOTAL_LIMIT,
   isSignupOpen, isTrusted, readLimit, signupIpHash,
 } from './access';
 import { hashPassword } from './password';
+import { turnstileKeys, verifyTurnstile } from './turnstile';
 import { checkPassword, loginWaitMessage } from './password-check';
+import { createAccountRoutes } from './account-routes';
 import { createPasswordRoutes } from './password-routes';
 import { createPasswordSession, createSession, hashSessionToken, SESSION_COOKIE, SESSION_COOKIE_OPTIONS, SESSION_MAX_AGE, validSessionToken } from './session';
 import { createD1Stores } from './stores/d1';
@@ -16,6 +19,8 @@ import type { SignupLimits, Stores, UserRecord, UserStore } from './stores/types
 import { parseAllowedEmails, readCredentials } from './validation';
 import { createSigningRoutes } from './request-signing';
 import { createPasskeyRoutes } from './passkey-routes';
+import { createAdminRoutes } from './admin-routes';
+import { createTermsRoutes } from './terms-routes';
 import { createGoalRoutes } from './goals';
 import { createUpdateRoutes } from './update';
 import { createMcpRoutes } from './mcp';
@@ -34,6 +39,9 @@ import { displayNameError, invalidInvitation, invitationTokenHash, readTeamText 
 export interface Bindings {
   DB: D1Database;
   AUTO_MIGRATE?: string;
+  /** 管理者 1 人の利用者 ID。未設定・空白なら切。メールは本人の物か確かめていないので、
+   * メールで決めると、同じアドレスで先に登録した人が管理者になれてしまう。 */
+  ADMIN_VIEW_USER_ID?: string;
   XAI_API_KEY?: string;
   GROKBOT_WEBHOOK_URL?: string;
   GROKBOT_WEBHOOK_KEY?: string;
@@ -43,6 +51,8 @@ export interface Bindings {
   ALLOWED_EMAILS?: string;
   /** open のときだけ、だれでも登録できる（規約への同意つき）。未設定・ほかの値は今までどおり許可リストか招待だけ。 */
   SIGNUP_MODE?: string;
+  TURNSTILE_SITE_KEY?: string;
+  TURNSTILE_SECRET_KEY?: string;
   /** 1 日（直近 24 時間）に受け付ける新しい登録の数（既定 20・0 は上限なし）。 */
   SIGNUP_DAILY_LIMIT?: string;
   /** 受け付ける登録の合計（既定 200・0 は上限なし）。 */
@@ -61,6 +71,7 @@ export interface Bindings {
   FREE_TEAM_LIMIT?: string;
   FREE_KEY_LIMIT?: string;
   FREE_MACHINE_LIMIT?: string;
+  FREE_REQUEST_HOURLY_LIMIT?: string;
   UPDATE_GITHUB_TOKEN?: string;
   UPDATE_REPO_URL?: string;
   /** 合わせる枝の名前（既定 release。先行の枝 next を受け取る本番だけ next にする）。 */
@@ -168,6 +179,8 @@ export function createApp(options: PushRuntime & { stores?: Stores; now?: () => 
 
   app.get('/api/auth/config', (c) => {
     const config: AuthConfig = { signup: isSignupOpen(c.env) ? 'open' : 'restricted', terms_url: '/legal.html' };
+    const keys = config.signup === 'open' && turnstileKeys(c.env);
+    if (keys) config.turnstile_site_key = keys.siteKey;
     return c.json(config);
   });
 
@@ -212,6 +225,16 @@ export function createApp(options: PushRuntime & { stores?: Stores; now?: () => 
     };
     const early = await limitResponse();
     if (early) return early;
+    // 一度しか使えないので、入力・招待・上限を確かめてから送る。
+    const keys = open && turnstileKeys(c.env);
+    if (keys) {
+      const result = await verifyTurnstile({
+        secretKey: keys.secretKey, token: isObject(data) ? data.turnstile_token : undefined,
+        ip, hostname: new URL(c.req.url).hostname, fetch: options.fetch ?? fetch,
+      });
+      if (result === 'rejected') return c.json({ error: '人間かどうかの確かめが済んでいないか、期限が切れました。もう一度確かめてから登録してください。' }, 403);
+      if (result === 'unavailable') return c.json({ error: '人間かどうかの確かめが、いまできません。少し待ってからもう一度お試しください。' }, 503);
+    }
     const password = await hashPassword(credentials.password);
     const user: UserRecord = {
       id: crypto.randomUUID(), email: credentials.email, password_hash: password.hash,
@@ -229,6 +252,11 @@ export function createApp(options: PushRuntime & { stores?: Stores; now?: () => 
         return registered === 'duplicate' ? c.json(duplicate, 409) : c.json(invalidInvitation, 404);
       }
     } else if (!await stores.users.create(user, limits)) return await limitResponse() ?? c.json(duplicate, 409);
+    // 古い画面での登録には、今の版への同意を付けない。記録できなかったときもログイン後に知らせる。
+    if (open && isObject(data) && data.terms_version === termsVersion) {
+      try { await stores.terms.consent(user.id, termsVersion, user.created_at, 'signup'); }
+      catch { logUnexpectedError(new Error('Signup consent could not be saved')); }
+    }
     const token = await createSession(stores.sessions, user.id, now());
     setCookie(c, SESSION_COOKIE, token, { ...SESSION_COOKIE_OPTIONS, maxAge: SESSION_MAX_AGE });
     return c.json({ user: sessionUser(c.env, user) }, 201);
@@ -279,7 +307,10 @@ export function createApp(options: PushRuntime & { stores?: Stores; now?: () => 
   app.route('/api/update', createUpdateRoutes(now, options.fetch ?? fetch));
   app.route('/api', createSigningRoutes(now));
   app.route('/api', createPasskeyRoutes(now, sessionUser));
+  app.route('/api', createAccountRoutes(now));
   app.route('/api', createPasswordRoutes(now, sessionUser));
+  app.route('/api', createAdminRoutes(now));
+  app.route('/api', createTermsRoutes(now));
   app.route('/api', createGoalRoutes(now, options));
   app.route('/api/machine', createMachineRoutes(now, options));
   // ログインも鍵も要らない（つなぐ鍵がその代わり）。/api/machine/* の鍵の確かめの外に置く。

@@ -133,29 +133,29 @@ const TASK_FAILED: &str = "常駐の設定（ログインしたときに受け�
 /// The receiver runs the terminal Claude Code (`claude`), whose login is not the one of the Claude desktop app
 /// (2026-12-17: logged in to the app on a MacBook, the terminal login had run out, every request failed).
 #[cfg(windows)]
-const NOT_LOGGED_IN: &str = "このパソコンのターミナル版 Claude Code（claude コマンド）のログインが切れているか、ログインしていません（Claude のアプリのログインとは別です）。PowerShell などのターミナルで claude auth login をしてログインしてから、指示文をもう一度貼ってください（30 分を過ぎたら、サンダーボルトでコピーし直してください）。";
+const NOT_LOGGED_IN: &str = "このパソコンのターミナル版 Claude Code（claude コマンド）のログインが切れているか、ログインしていません（Claude のアプリのログインとは別です）。PowerShell などのターミナルで claude auth login をしてログインしてから、指示文をもう一度貼ってください（30 分を過ぎたら、Yuirelay でコピーし直してください）。";
 #[cfg(target_os = "macos")]
-const NOT_LOGGED_IN: &str = "このパソコンのターミナル版 Claude Code（claude コマンド）のログインが切れているか、ログインしていません（Claude のアプリのログインとは別です）。Mac の「ターミナル」アプリで claude auth login をしてログインしてから、指示文をもう一度貼ってください（30 分を過ぎたら、サンダーボルトでコピーし直してください）。";
+const NOT_LOGGED_IN: &str = "このパソコンのターミナル版 Claude Code（claude コマンド）のログインが切れているか、ログインしていません（Claude のアプリのログインとは別です）。Mac の「ターミナル」アプリで claude auth login をしてログインしてから、指示文をもう一度貼ってください（30 分を過ぎたら、Yuirelay でコピーし直してください）。";
 // Codex: the way to connect is the desktop app's button "このパソコンで受け取る" only (2026-12-18: the instruction text
 // pasted into Codex was stopped by Codex twice; the button worked). So the Codex lines point back to the button, not
 // to pasting the instruction text again. macOS has no desktop app: there the lines only say to try again.
 #[cfg(windows)]
-const NO_CLAUDE: &str = "Claude Code も Codex も見つかりません。Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れてログインしてから、サンダーボルトで指示文をもう一度コピーして貼ってください。Codex を使うときは、Codex を入れて codex login をしてから、パソコン版の「このパソコンで受け取る」をもう一度押してください（指示文は Codex に貼っても止められます）。";
+const NO_CLAUDE: &str = "Claude Code も Codex も見つかりません。Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れてログインしてから、Yuirelay で指示文をもう一度コピーして貼ってください。Codex を使うときは、Codex を入れて codex login をしてから、パソコン版の「このパソコンで受け取る」をもう一度押してください（指示文は Codex に貼っても止められます）。";
 #[cfg(target_os = "macos")]
-const NO_CLAUDE: &str = "Claude Code も Codex も見つかりません。Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れてログインしてから、サンダーボルトで指示文をもう一度コピーして貼ってください（Mac で Codex だけを使ってつなぐ道は、いまはありません）。";
+const NO_CLAUDE: &str = "Claude Code も Codex も見つかりません。Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れてログインしてから、Yuirelay で指示文をもう一度コピーして貼ってください（Mac で Codex だけを使ってつなぐ道は、いまはありません）。";
 #[cfg(windows)]
-const CODEX_NOT_LOGGED_IN: &str = "このパソコンの Codex（codex コマンド）にログインしていないか、ログインが切れています。PowerShell などのターミナルで codex login をしてから、サンダーボルトに戻って、パソコン版の「このパソコンで受け取る」をもう一度押してください。";
+const CODEX_NOT_LOGGED_IN: &str = "このパソコンの Codex（codex コマンド）にログインしていないか、ログインが切れています。PowerShell などのターミナルで codex login をしてから、Yuirelay に戻って、パソコン版の「このパソコンで受け取る」をもう一度押してください。";
 #[cfg(target_os = "macos")]
 const CODEX_NOT_LOGGED_IN: &str = "このパソコンの Codex（codex コマンド）にログインしていないか、ログインが切れています。Mac の「ターミナル」アプリで codex login をしてから、やり直してください（つなぐ鍵はまだ使われていません）。";
 #[cfg(windows)]
-const CODEX_MODEL_UNAVAILABLE: &str = "このパソコンの Codex の設定にあるモデルが、このアカウントでは使えません。Codex の設定（ユーザーのフォルダの .codex/config.toml の model）を使えるモデルに直すか消してから、サンダーボルトに戻って、パソコン版の「このパソコンで受け取る」をもう一度押してください。";
+const CODEX_MODEL_UNAVAILABLE: &str = "このパソコンの Codex の設定にあるモデルが、このアカウントでは使えません。Codex の設定（ユーザーのフォルダの .codex/config.toml の model）を使えるモデルに直すか消してから、Yuirelay に戻って、パソコン版の「このパソコンで受け取る」をもう一度押してください。";
 #[cfg(target_os = "macos")]
 const CODEX_MODEL_UNAVAILABLE: &str = "このパソコンの Codex の設定にあるモデルが、このアカウントでは使えません。Codex の設定（ユーザーのフォルダの .codex/config.toml の model）を使えるモデルに直すか消してから、やり直してください（つなぐ鍵はまだ使われていません）。";
 const CODEX_LOGIN_UNSURE: &str = "注意: Codex を短く動かしてログインを確かめましたが、ログイン以外の理由で確かめきれませんでした。このまま続けます。テストの依頼が失敗したら、ターミナルで codex login をしてください。";
 const LOGIN_UNSURE: &str = "注意: ターミナル版 Claude Code を短く動かしてログインを確かめましたが、ログイン以外の理由（時間切れ・使用量の上限・ネットなど）で確かめきれませんでした。このまま続けます。テストの依頼が失敗したら、ターミナルで claude auth login をしてください。";
 pub const REASONS: &[(&str, &str)] = &[
-    ("bad-server", "サーバーの住所が正しくありません（https で始まる住所だけ使えます）。サンダーボルトの画面で指示文をもう一度コピーして貼ってください。"),
-    ("bad-code", "指示文のつなぐ鍵の形が正しくありません。サンダーボルトの画面で指示文をもう一度コピーして貼ってください。"),
+    ("bad-server", "サーバーの住所が正しくありません（https で始まる住所だけ使えます）。Yuirelay の画面で指示文をもう一度コピーして貼ってください。"),
+    ("bad-code", "指示文のつなぐ鍵の形が正しくありません。Yuirelay の画面で指示文をもう一度コピーして貼ってください。"),
     ("bad-args", "指定した内容（パソコンの名前や引数）が正しくありません。名前は前後の空白を除いて 1〜64 文字にして、指示文をもう一度コピーして貼ってください。"),
     ("already-installed", "このパソコンにはもう受け取り役が入っています。入れ直すときは、先に --uninstall --remove-config で外してください。"),
     ("no-claude", NO_CLAUDE),
@@ -168,13 +168,14 @@ pub const REASONS: &[(&str, &str)] = &[
     ("codex-model-unavailable", CODEX_MODEL_UNAVAILABLE),
     ("workdir-failed", "作業フォルダを使えません（作れない・フォルダではない）。--workdir で別のフォルダを指定するか、フォルダの場所を確かめてから、指示文をもう一度コピーして貼ってください。"),
     ("copy-failed", "受け取り役の実行ファイルを設定フォルダへ写せませんでした。フォルダの場所・空き容量・他のプログラムが使っていないかを確かめて、指示文をもう一度コピーして貼ってください。"),
-    ("name-taken", "同じ名前のパソコンがすでに登録されています。--name で別の名前を指定し、サンダーボルトで指示文をもう一度コピーして貼ってください。"),
-    ("code-unusable", "この指示文のつなぐ鍵は使えません（期限切れ・使用済み・作り直し済み）。サンダーボルトの画面で指示文をもう一度コピーしてください。"),
-    ("network", "サーバーとうまくやり取りできませんでした。ネットのつながりを確かめ、サンダーボルトの画面で指示文をもう一度コピーしてやり直してください。"),
+    ("name-taken", "同じ名前のパソコンがすでに登録されています。--name で別の名前を指定し、Yuirelay で指示文をもう一度コピーして貼ってください。"),
+    ("code-unusable", "この指示文のつなぐ鍵は使えません（期限切れ・使用済み・作り直し済み）。Yuirelay の画面で指示文をもう一度コピーしてください。"),
+    ("machine-limit", "つなげるパソコンの数が上限に達しています。Yuirelay の画面の「パソコン」で、使っていないパソコンを外してから、指示文をもう一度コピーして貼ってください（つなぐ鍵はまだ使われていません）。"),
+    ("network", "サーバーとうまくやり取りできませんでした。ネットのつながりを確かめ、Yuirelay の画面で指示文をもう一度コピーしてやり直してください。"),
     ("save-failed", "パソコンの鍵と設定を保存できませんでした。入れかけた物は元に戻しました。フォルダの場所を確かめ、指示文をもう一度コピーして貼ってください。"),
-    ("mcp-failed", "AI の口（Claude Code からサンダーボルトを使う設定）を足せませんでした。入れかけた物は元に戻しました。指示文をもう一度コピーして貼るか、--no-mcp を付けてやり直してください。"),
+    ("mcp-failed", "AI の口（Claude Code から Yuirelay を使う設定）を足せませんでした。入れかけた物は元に戻しました。指示文をもう一度コピーして貼るか、--no-mcp を付けてやり直してください。"),
     ("task-failed", TASK_FAILED),
-    ("first-contact-failed", "サーバーへの最初の連絡に失敗しました。入れかけた物は元に戻しました。ネットのつながりを確かめ、サンダーボルトで指示文をもう一度コピーして貼ってください。"),
+    ("first-contact-failed", "サーバーへの最初の連絡に失敗しました。入れかけた物は元に戻しました。ネットのつながりを確かめ、Yuirelay で指示文をもう一度コピーして貼ってください。"),
     ("remove-failed", "鍵や設定のファイルを消せませんでした。受け取り役のプログラムが動いていないか確かめて、もう一度 --uninstall を実行してください。"),
 ];
 pub fn reason(code: &str) -> &'static str {
@@ -451,7 +452,7 @@ pub fn setup(p: &dyn Platform, default_dir: &Path, dir: &Path, args: SetupArgs, 
     };
     match run_setup(p, default_dir, dir, &args, &code, &mut undo, out) {
         Ok(name) => {
-            say(out, &format!("つながりました（{name}）。サンダーボルトの画面に戻ってください。1〜2 分で緑になります。"));
+            say(out, &format!("つながりました（{name}）。Yuirelay の画面に戻ってください。1〜2 分で緑になります。"));
             say(out, "RESULT=OK");
             0
         }
@@ -568,6 +569,7 @@ fn run_setup(
             }
             409 if attempt < 9 => continue,
             409 => return Err(("name-taken", false)),
+            403 => return Err(("machine-limit", false)),
             404 => return Err(("code-unusable", false)),
             400 => return Err(("bad-args", false)),
             _ => return Err(("network", false)),
@@ -579,11 +581,15 @@ fn run_setup(
     // 8. key and config
     p.write_key(&dir.join("key.dpapi"), &machine_key.0).map_err(|_| ("save-failed", true))?;
     undo.wrote_key = true;
-    let config = if use_codex {
+    let mut config = if use_codex {
         json!({"url": origin_url(&origin), "working_directory": workdir.display().to_string(), "runner": "codex", "codex_path": tool.display().to_string()})
     } else {
         json!({"url": origin_url(&origin), "working_directory": workdir.display().to_string(), "claude_path": tool.display().to_string()})
     };
+    config["max_parallel"] = json!(2);
+    config["busy_limit_minutes"] = json!(60);
+    config["team_goals"] = json!(false);
+    let config = util::record(config).map_err(|_| ("save-failed", true))?;
     let bytes = serde_json::to_vec_pretty(&config).map_err(|_| ("save-failed", true))?;
     util::atomic(&dir.join("config.json"), &bytes).map_err(|_| ("save-failed", true))?;
     undo.wrote_config = true;
@@ -619,8 +625,8 @@ fn run_setup(
     p.task_create(&args.task_name, &xml).map_err(|_| ("task-failed", true))?;
     undo.task_created = true;
     // 11. first contact
-    // capacity 3 = no limit of its own (a new config has no max_parallel; receiver::capacity).
-    match http::post(&origin, "/api/machine/heartbeat", &machine_key.0, &json!({"ids": [], "running": 0, "capacity": 3})) {
+    let capacity = crate::receiver::capacity(&config);
+    match http::post(&origin, "/api/machine/heartbeat", &machine_key.0, &json!({"ids": [], "running": 0, "capacity": capacity})) {
         Ok((200, _)) => {}
         _ => return Err(("first-contact-failed", true)),
     }
@@ -629,7 +635,7 @@ fn run_setup(
         say(out, "常駐の起動は次のログオンで始まります（今すぐ動かせませんでした）。");
     }
     if use_codex {
-        say(out, "依頼はこのパソコンの Codex で動きます（モデルは Codex の設定のまま。サンダーボルトで選ぶモデルは使いません）。");
+        say(out, "依頼はこのパソコンの Codex で動きます（モデルは Codex の設定のまま。Yuirelay で選ぶモデルは使いません）。");
     }
     Ok(final_name)
 }
@@ -657,7 +663,7 @@ pub fn uninstall(p: &dyn Platform, dir: &Path, args: &UninstallArgs, out: &mut d
                 .as_ref()
                 .is_some_and(|o| matches!(http::post(o, "/api/machine/unregister", &key.0, &json!({})), Ok((204, _))));
             if !sent {
-                say(out, "注意: サーバーに「このパソコンを外す」を知らせられませんでした。サンダーボルトの画面でパソコンを外してください。");
+                say(out, "注意: サーバーに「このパソコンを外す」を知らせられませんでした。Yuirelay の画面でパソコンを外してください。");
             }
         }
         let ai_key_path = dir.join("ai-key.dpapi");
@@ -1129,6 +1135,8 @@ impl Platform for Mac {
                 home().join(".local/bin/claude"),
                 PathBuf::from("/opt/homebrew/bin/claude"),
                 PathBuf::from("/usr/local/bin/claude"),
+                // The old local install. The shell finds it through an alias, so it is never on PATH.
+                home().join(".claude/local/claude"),
             ])
             .find(|p| is_program(p))
     }
@@ -1625,7 +1633,10 @@ mod tests {
         let config = util::read_record(&dir.join("config.json")).unwrap();
         assert_eq!(util::s(&config, "url"), fake.server());
         assert_eq!(util::s(&config, "claude_path"), "C:\\fake\\claude.exe");
-        assert_eq!(config.len(), 3);
+        assert_eq!(config.len(), 6);
+        assert_eq!(config["max_parallel"], 2);
+        assert_eq!(config["busy_limit_minutes"], 60);
+        assert_eq!(config["team_goals"], false);
         assert_eq!(p.events(), ["auth", "mcp_get", "write_key", "mcp_add", "task_create", "task_run"]);
         let seen = fake.seen.lock().unwrap().clone();
         assert_eq!(fake.paths(), ["/api/machine-connect", "/api/machine/heartbeat"]);
@@ -1633,7 +1644,7 @@ mod tests {
         let sent: Value = serde_json::from_str(&seen[0].body).unwrap();
         assert_eq!((sent["name"].as_str(), sent["ai_key"].as_bool()), (Some("試しのPC"), Some(true)));
         let beat: Value = serde_json::from_str(&seen[1].body).unwrap();
-        assert_eq!(beat, json!({"ids": [], "running": 0, "capacity": 3}));
+        assert_eq!(beat, json!({"ids": [], "running": 0, "capacity": 2}));
     }
 
     #[test]
@@ -1675,6 +1686,19 @@ mod tests {
         assert!(text.contains("もう一度コピー"));
         assert!(!dir.exists());
         assert_eq!(fake.paths(), ["/api/machine-connect"]);
+    }
+
+    #[test]
+    fn machine_limit_keeps_the_code() {
+        let t = Temp::new();
+        let fake = serve(|_, _| (403, "{}".into()));
+        let p = FakePlatform::new(&t.0);
+        let dir = t.0.join("cfg");
+        let (code, text) = run(&p, &dir, args(&fake));
+        assert_ne!(code, 0);
+        assert_eq!(last(&text), "RESULT=NG machine-limit");
+        assert!(text.contains("つなぐ鍵はまだ使われていません"));
+        assert!(!dir.join("config.json").exists());
     }
 
     #[test]
@@ -1842,7 +1866,10 @@ mod tests {
         assert_eq!(util::s(&config, "runner"), "codex");
         assert_eq!(util::s(&config, "codex_path"), "C:\\fake\\codex.cmd");
         assert!(config.get("claude_path").is_none() && config.get("in_app").is_none() && config.get("remote_control").is_none());
-        assert_eq!(config.len(), 4);
+        assert_eq!(config.len(), 7);
+        assert_eq!(config["max_parallel"], 2);
+        assert_eq!(config["busy_limit_minutes"], 60);
+        assert_eq!(config["team_goals"], false);
         assert!(dir.join("ai-key.dpapi").is_file() && dir.join("key.dpapi").is_file());
         assert_eq!(p.events(), ["codex_auth", "codex_mcp_get", "write_key", "write_key", "task_create", "task_run"]);
         assert!(fake.seen.lock().unwrap()[0].body.contains("\"ai_key\":true"));
@@ -2098,7 +2125,7 @@ mod tests {
         let used = [
             "bad-server", "bad-code", "bad-args", "already-installed", "no-claude", "no-codex", "no-pwsh", "claude-not-logged-in",
             "codex-not-logged-in", "codex-model-unavailable",
-            "workdir-failed", "copy-failed", "name-taken", "code-unusable", "network", "save-failed", "mcp-failed",
+            "workdir-failed", "copy-failed", "name-taken", "code-unusable", "machine-limit", "network", "save-failed", "mcp-failed",
             "task-failed", "first-contact-failed", "remove-failed",
         ];
         for code in used {

@@ -43,10 +43,10 @@ const hmacKey = (secret: string) => crypto.subtle.importKey('raw', encoder.encod
 const challengeMessage = (purpose: string, rpId: string, body: Uint8Array) => concat(encoder.encode(`${purpose}|${rpId}|`), body);
 
 /** 表に書かずに確かめられる合言葉。乱数 16 ＋ 期限（ms・8・大きい方が先）＋ HMAC 32。 */
-export async function createChallenge(secret: string, purpose: string, rpId: string, now: Date): Promise<string> {
+export async function createChallenge(secret: string, purpose: string, rpId: string, now: Date, ms = CHALLENGE_MS): Promise<string> {
   const body = new Uint8Array(24);
   crypto.getRandomValues(body.subarray(0, 16));
-  new DataView(body.buffer).setBigUint64(16, BigInt(now.getTime() + CHALLENGE_MS));
+  new DataView(body.buffer).setBigUint64(16, BigInt(now.getTime() + ms));
   const mac = await crypto.subtle.sign('HMAC', await hmacKey(secret), challengeMessage(purpose, rpId, body));
   return toBase64url(concat(body, new Uint8Array(mac)));
 }

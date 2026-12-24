@@ -1,9 +1,19 @@
+import { MemoryAccount } from './account-memory';
 import type { Stores, TeamMinutesRecord } from './types';
 
 /** D1 版と同じ決まりをテスト用に再現する。 */
-export function createMemoryTeamMinutesStore(liveTeam: (teamId: string) => boolean): Stores['teamMinutes'] {
+export function createMemoryTeamMinutesStore(liveTeam: (teamId: string) => boolean, account = new MemoryAccount()): Stores['teamMinutes'] {
   const rows = new Map<string, TeamMinutesRecord>();
   const usage = new Map<string, number>();
+  account.cleanup.push(({ id, teams, goals }) => {
+    for (const [key, row] of rows) {
+      if (teams.has(row.team_id)) rows.delete(key);
+      if (row.created_by === id) row.created_by = null;
+      if (row.updated_by === id) row.updated_by = null;
+      if (row.goal_id && goals.has(row.goal_id)) row.goal_id = null;
+    }
+    for (const key of usage.keys()) if (teams.has(key.split('\u0000')[0]!)) usage.delete(key);
+  });
   const live = (teamId: string, id: string) => { const r = rows.get(id); return r && r.team_id === teamId && r.deleted_at === null ? r : null; };
   const newestFirst = (a: TeamMinutesRecord, b: TeamMinutesRecord) => b.held_on.localeCompare(a.held_on) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
   return {

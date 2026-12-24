@@ -1,4 +1,6 @@
+import { MemoryAccount, removeOwned } from './account-memory';
 import type { ApiKeyRecord, MachineRecord, OAuthClientRecord, OAuthCodeRecord, OAuthTokenRecord, RecoveryCodeRecord, SessionRecord, Stores, UserRecord } from './types';
+import { createMemoryAdminStores } from './admin-memory';
 import { createMemoryGrokQuestionStore } from './grok-memory';
 import { createMemoryGoalState, createMemoryGoalStores } from './goals-memory';
 import { createMemoryClaudeStores } from './claude-memory';
@@ -28,18 +30,20 @@ export function createMemoryStores(): Stores {
     const key = keys.get(token.api_key_id);
     if (key) key.revoked_at ??= now;
   }
+  const account = new MemoryAccount();
   const goalState = createMemoryGoalState();
   const goalStores = createMemoryGoalStores(goalState);
   const copy = <T>(value: T | undefined): T | null => value ? { ...value } : null;
 
   return {
-    grokQuestions: createMemoryGrokQuestionStore(),
-    passkeys: createMemoryPasskeyStore(users),
+    grokQuestions: createMemoryGrokQuestionStore(account),
+    passkeys: createMemoryPasskeyStore(users, account),
     passwordAttempts: createMemoryPasswordAttemptStore(),
     lineNotifications: createMemoryLineNotificationStore(),
     ...goalStores,
-    ...createMemoryClaudeStores(goalStores, goalState, users, keys, machines),
-    ...createMemoryTeamStores(goalState, users),
+    ...createMemoryClaudeStores(goalStores, goalState, users, keys, machines, account),
+    ...createMemoryAdminStores(users, goalState, machines, account),
+    ...createMemoryTeamStores(goalState, users, account),
     oauth: {
       async createClient(client, limit) {
         if (limit.hourly > 0) {
@@ -135,7 +139,7 @@ export function createMemoryStores(): Stores {
       async listActive(userId) {
         return [...keys.values()].filter((key) => key.user_id === userId && key.revoked_at === null)
           .sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id))
-          .map(({ id, name, created_at, last_used_at }) => ({ id, name, created_at, last_used_at }));
+          .map(({ id, name, created_at, last_used_at, can_request, expires_at }) => ({ id, name, created_at, last_used_at, can_request, expires_at }));
       },
       async findActiveByHash(hash) { return copy([...keys.values()].find((key) => key.key_hash === hash && key.revoked_at === null)); },
       async create(key, limit = 0) {
@@ -157,6 +161,21 @@ export function createMemoryStores(): Stores {
       },
     },
     users: {
+      async deletionInfo(id) { return account.info(id, goalState, machines, keys); },
+      async deleteAccount(id, hash, now) {
+        if (users.get(id)?.password_hash !== hash) return 'conflict';
+        if (account.info(id, goalState, machines, keys).blocking_teams.length) return 'blocked';
+        account.remove(id, now, goalState);
+        for (const [key, row] of oauthTokens) if (keys.get(row.api_key_id)?.user_id === id) oauthTokens.delete(key);
+        for (const [key, row] of usedRefresh) if (!oauthTokens.has(row.token_id)) usedRefresh.delete(key);
+        removeOwned(sessions, id);
+        removeOwned(codes, id);
+        removeOwned(keys, id);
+        removeOwned(machines, id);
+        removeOwned(oauthCodes, id);
+        users.delete(id);
+        return 'deleted';
+      },
       async findByEmail(email) {
         return copy([...users.values()].find((user) => user.email === email));
       },

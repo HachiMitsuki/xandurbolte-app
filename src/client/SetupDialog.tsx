@@ -3,7 +3,8 @@ import { codexMacNote, codexPasteStopped, desktopButtonLabel } from '../shared/c
 import type { CreatedApiKey } from '../shared/keys';
 import { ApiError, keyApi } from './api';
 import { GoalDialog } from './GoalDialog';
-import { mcpAddCommand } from './ai-view';
+import { KeyOptions, readKeyOptions } from './KeyOptions';
+import { keyNotice, mcpAddCommand } from './ai-view';
 import { guideHash } from './nav-view';
 
 const message = (cause: unknown) => cause instanceof ApiError ? cause.message : '処理に失敗しました。もう一度お試しください。';
@@ -27,12 +28,12 @@ export function SetupDialog({ onConnected, onLater, onClose, connectGoalId = nul
   const command = created ? mcpAddCommand(location.origin, created.secret) : '';
   const trimmed = name.trim();
 
-  async function submit(event: FormEvent) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (locked.current || created) return;
     locked.current = true; setBusy(true); setError('');
     try {
-      const result = await keyApi.create(trimmed);
+      const result = await keyApi.create(trimmed, readKeyOptions(event.currentTarget));
       setCreated(result);
       onConnected();
     } catch (cause) { setError(message(cause)); }
@@ -61,7 +62,7 @@ export function SetupDialog({ onConnected, onLater, onClose, connectGoalId = nul
       </ol>
       <div className="section-heading"><h3>② Claude Code に打つ 1 行</h3><button className="goal-button primary" type="button" onClick={() => { void copy(); }}>コピー</button></div>
       <pre tabIndex={0} aria-label="Claude Code に打つ1行"><code>{command}</code></pre>
-      <p><strong>この画面を閉じると、鍵入りの 1 行は二度と表示されません。</strong>鍵を持つ AI は、あなたのゴールを読み書きできます。他の人に渡さないでください。</p>
+      <p><strong>この画面を閉じると、鍵入りの 1 行は二度と表示されません。</strong>{keyNotice(created.key.can_request)}他の人に渡さないでください。</p>
       <p role="status">{copied}</p>
       <h3>③ つながったかの確かめ方</h3>
       <p>ターミナルで <code>claude mcp list</code> を打ち、xandurbolte（Yuirelay の AI の口の名前）が出れば完了です。Claude Code の会話では <code>/mcp</code> でも見られます。そのあと「Yuirelay の今日のToDoを見せて」と話しかけてみてください。</p>
@@ -78,6 +79,7 @@ export function SetupDialog({ onConnected, onLater, onClose, connectGoalId = nul
       </ol>
       <label htmlFor="setup-key-name">鍵の名前<input id="setup-key-name" autoFocus required value={name} disabled={busy} onChange={(event) => setName(event.target.value)} /></label>
       <p className="field-hint">どの AI の鍵か分かる名前を、1〜64文字で付けてください（例: 事務所のパソコンの Claude Code）。</p>
+      <KeyOptions busy={busy} />
       {error && <p className="error-message" role="alert">{error}</p>}
       <p className="muted">つながなくても、ゴールと今日のToDo は人の手で使えます。あとでつなぐときは、メニューの「AI の口」から。</p>
       <div className="goal-actions dialog-actions">

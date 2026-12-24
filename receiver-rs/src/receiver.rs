@@ -79,6 +79,7 @@ impl Log {
                 | worktree::LOG_KEPT
                 | worktree::LOG_CLEANED
                 | worktree::LOG_LEFT
+                | worktree::LOG_HELD
         ) {
             return;
         }

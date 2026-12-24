@@ -30,17 +30,19 @@ dir="$HOME/config"
 exe="$HOME/check"
 server=
 owned=no
+gate="$tmp/gate"
 loaded() { launchctl print "$service" >/dev/null 2>&1; }
+unload() {
+    for ((i=0;i<10;i++)); do
+        loaded || return 0
+        launchctl bootout "$service" >/dev/null 2>&1
+        sleep 0.2
+    done
+    ! loaded
+}
 cleanup() {
     if [ "$owned" = yes ]; then
-        for ((i=0;i<10;i++)); do
-            loaded || break
-            launchctl bootout "$service" >/dev/null 2>&1
-            sleep 0.2
-        done
-        if loaded; then
-            ng cleanup "could not unload $service"
-        fi
+        unload || ng cleanup "could not unload $service"
     fi
     if [ -n "$server" ]; then kill "$server" 2>/dev/null; wait "$server" 2>/dev/null; fi
     rm -rf "$tmp" || ng cleanup 'temporary directory remains'
@@ -78,7 +80,7 @@ ok architectures 'arm64 x86_64'
 loaded && fail launchd 'label in use'
 owned=yes
 events="$tmp/events"
-/usr/bin/perl "$script/fake-server.pl" > "$events" &
+/usr/bin/perl "$script/fake-server.pl" "$gate" > "$events" &
 server=$!
 for ((i=0;i<50;i++)); do [ -s "$events" ] && break; sleep 0.1; done
 read -r port < "$events" && [[ $port =~ ^[0-9]+$ ]] || fail server 'no port'
@@ -129,6 +131,16 @@ setup
     grep -q ' /api/machine-connect$' "$events" && grep -q ' /api/machine/heartbeat$' "$events" ||
     fail receiver-setup 'check launchd GUI session and first heartbeat'
 ok receiver-setup 'launchd and heartbeat'
+# launchd gives the resident the real HOME, not ours. After a request it opens the conversation in the Claude app of
+# the person using this Mac (claude://resume), so switch that off before the server hands out the request (the gate).
+# Loading the saved plist again is also what happens at the next login.
+unload || fail receiver-reload 'could not unload'
+/usr/bin/perl -MJSON::PP -0777 -pi -e '
+    my $v = decode_json($_); $v->{open_in_desktop} = JSON::PP::false; $_ = encode_json($v)' "$dir/config.json" &&
+    grep -q '"open_in_desktop":false' "$dir/config.json" || fail receiver-reload config
+touch "$gate" || fail receiver-reload gate
+launchctl bootstrap "gui/$(id -u)" "$plist" >/dev/null 2>&1 && loaded || fail receiver-reload 'saved plist does not start'
+ok receiver-reload 'starts from the saved plist'
 deadline=$((SECONDS+100))
 while ! grep -q '/finish match$' "$events" && ((SECONDS < deadline)); do sleep 1; done
 if grep -q ' /api/machine/claim$' "$events" && grep -q '/finish match$' "$events"; then
@@ -136,6 +148,8 @@ if grep -q ' /api/machine/claim$' "$events" && grep -q '/finish match$' "$events
 else
     ng receiver-round-trip 'missing claim or matching finish'
 fi
+sleep 2 # the app would be opened just after the finish
+if grep -qi 'desktop app' "$dir/receiver.log"; then ng receiver-isolated 'touched the Claude app'; fi
 run --uninstall --remove-config
 [ "$rc" = 0 ] && [ "$result" = RESULT=OK ] && ! loaded &&
     [ ! -e "$plist" ] && [ ! -e "$dir/key.dpapi" ] && [ ! -e "$dir/config.json" ] &&

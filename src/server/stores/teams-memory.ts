@@ -1,6 +1,7 @@
+import { MemoryAccount } from './account-memory';
 import { summarizeGoal, type Goal } from '../../shared/goals';
 import type { TeamComment, TeamGoal } from '../../shared/teams';
-import type { MemberChange, Stores, TeamInvitationRecord, TeamMemberRecord, TeamMessageRecord, UserRecord } from './types';
+import type { MemberChange, Stores, TeamInvitationRecord, TeamMemberRecord, UserRecord } from './types';
 import { createMemoryTeamMinutesStore } from './team-minutes-memory';
 import { compareGoalOrder, filterReachableGoals } from './goal-visibility';
 import { isPersonal, memoryAddToday, memoryCountOwnedLive, memoryMembership, memoryTeamVisible, type MemoryGoalState } from './goals-memory';
@@ -9,12 +10,29 @@ import { withinSignupLimits } from './signup-limits';
 const writableColumns = new Set(['title', 'ideal', 'body', 'status', 'due_date', 'completed_at', 'assignee_user_id']);
 
 /** D1版と同じ決まりをテスト用に再現する。確認から書き込みまでの間に await を挟まない。 */
-export function createMemoryTeamStores(state: MemoryGoalState, users: Map<string, UserRecord>): Pick<Stores, 'teams' | 'teamGoals' | 'teamMessages' | 'teamMinutes'> {
+export function createMemoryTeamStores(state: MemoryGoalState, users: Map<string, UserRecord>, account = new MemoryAccount()): Pick<Stores, 'teams' | 'teamGoals' | 'teamMessages' | 'teamMinutes'> {
   const { goals, comments, versions, teams, members } = state;
   const invitations = new Map<string, TeamInvitationRecord>();
   // チャット。D1 の teams.last_message_seq・team_members.last_read_seq・team_messages に当たる。
-  const lastSeq = new Map<string, number>(), lastRead = new Map<string, number>(), messages = new Map<string, TeamMessageRecord>();
+  const lastSeq = new Map<string, number>(), lastRead = new Map<string, number>();
+  const { messages } = account;
   const readKey = (teamId: string, userId: string) => `${teamId}\u0000${userId}`;
+  account.cleanup.push(({ id, teams: removed, next, now }) => {
+    for (const [key, row] of invitations) {
+      if (removed.has(row.team_id)) invitations.delete(key);
+      if (row.used_by === id) row.used_by = null;
+      if (row.created_by === id && !removed.has(row.team_id)) {
+        row.created_by = next.get(row.team_id)!;
+        if (!row.used_at) row.revoked_at ??= now;
+      }
+    }
+    for (const [key, row] of messages) if (removed.has(row.team_id) || row.user_id === id) messages.delete(key);
+    for (const key of removed) lastSeq.delete(key);
+    for (const key of lastRead.keys()) {
+      const [team, user] = key.split('\u0000');
+      if (removed.has(team!) || user === id) lastRead.delete(key);
+    }
+  });
   const teamMessages = (teamId: string) => [...messages.values()].filter((m) => m.team_id === teamId).sort((a, b) => a.seq - b.seq);
   const liveTeam = (teamId: string) => { const team = teams.get(teamId); return team && team.deleted_at === null ? team : null; };
   const member = (teamId: string, userId: string | null) => userId === null ? null : members.get(teamId)?.get(userId) ?? null;
@@ -242,7 +260,7 @@ export function createMemoryTeamStores(state: MemoryGoalState, users: Map<string
         return true;
       },
     },
-    teamMinutes: createMemoryTeamMinutesStore((teamId) => liveTeam(teamId) !== null),
+    teamMinutes: createMemoryTeamMinutesStore((teamId) => liveTeam(teamId) !== null, account),
     teamMessages: {
       async latest(teamId, limit) { return teamMessages(teamId).slice(-limit).map((m) => ({ ...m })); },
       async after(teamId, seq, limit) { return teamMessages(teamId).filter((m) => m.seq > seq).slice(0, limit).map((m) => ({ ...m })); },

@@ -1,8 +1,10 @@
+import { MemoryAccount, removeOwned } from './account-memory';
 import type { GrokQuestion } from '../../shared/grok';
 import type { GrokQuestionStore } from './types';
 
-export function createMemoryGrokQuestionStore(): GrokQuestionStore {
+export function createMemoryGrokQuestionStore(account = new MemoryAccount()): GrokQuestionStore {
   const rows = new Map<string, GrokQuestion>();
+  account.cleanup.push(({ id }) => removeOwned(rows, id));
   return {
     async reserve(question, dayStart, dailyLimit) {
       // 確認と追加の間に await を挟まない。

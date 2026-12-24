@@ -63,7 +63,7 @@ export function ConnectPanel({ onDone }: { onDone?: () => void }) {
       if (!status.goal_id) throw new ApiError('「PCとつなぐ」ゴールが見つかりません。', 404);
       const issued = await connectApi.issueCode(status.goal_id);
       lastExpires.current = issued.expires_at;
-      const text = buildConnectInstructions({ origin: location.origin, code: issued.code, expires: expiresLabel(issued.expires_at), receiver });
+      const text = buildConnectInstructions({ origin: location.origin, code: issued.code, expires: expiresLabel(issued.expires_at), receiver, sendsTest: true });
       try { await navigator.clipboard.writeText(text); setNote(copiedNote()); }
       catch { setManual(text); setNote('コピーできませんでした。下の文を選んで写してください。'); }
       await load();

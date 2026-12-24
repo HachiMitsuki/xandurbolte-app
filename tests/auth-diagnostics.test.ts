@@ -88,7 +88,7 @@ it.each([
 
 it('accepts a key silently until revocation', async () => {
   await stores.apiKeys.create({ id: 'id', user_id: 'owner', key_hash: await hashApiKey(key), name: 'key',
-    created_at: now.toISOString(), revoked_at: null, last_used_at: null });
+    created_at: now.toISOString(), revoked_at: null, last_used_at: null, can_request: 1 as const, expires_at: null });
   expect((await rpc('Bearer ' + key)).status).toBe(200);
   expect(warn).not.toHaveBeenCalled();
   expect(await stores.apiKeys.revoke('owner', 'id', now.toISOString())).toBe(true);

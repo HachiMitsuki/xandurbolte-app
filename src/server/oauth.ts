@@ -142,7 +142,7 @@ const resourceAllowed = (resource: string, origin: string) => [origin, `${origin
 const jsonHeaders = { 'Cache-Control': 'no-store', Pragma: 'no-cache' };
 
 const pageStyle = 'body{font-family:system-ui,sans-serif;max-width:34rem;margin:2rem auto;padding:0 1rem;line-height:1.7;color:#1b1b1b}'
-  + 'h1{font-size:1.3rem}ul{padding-left:1.2rem}label{display:block;margin:.6rem 0}input{display:block;width:100%;box-sizing:border-box;padding:.5rem;font-size:1rem}'
+  + 'h1{font-size:1.3rem}ul{padding-left:1.2rem}label{display:block;margin:.6rem 0}input[type=checkbox]{display:inline;width:auto}input{display:block;width:100%;box-sizing:border-box;padding:.5rem;font-size:1rem}'
   + 'button{font-size:1rem;padding:.6rem 1.2rem;margin:.8rem .5rem 0 0;cursor:pointer}.note{color:#555;font-size:.9rem}.err{color:#b00020;font-weight:bold}'
   + '.warn{border:2px solid #b00020;background:#fff4f5;padding:0 1rem;overflow-wrap:anywhere}'
   + '.dest{font-size:1.4rem;font-weight:bold;margin:.4rem 0}.dest,.warn code{word-break:break-all}';
@@ -240,7 +240,7 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
     return stores.users.findById(session.user_id);
   }
 
-  function consentPage(c: Context<AppEnv>, client: ResolvedClient, request: AuthRequest, user: UserRecord | null, status: 200 | 401 | 429, message?: string) {
+  function consentPage(c: Context<AppEnv>, client: ResolvedClient, request: AuthRequest, user: UserRecord | null, status: 200 | 401 | 429, message?: string, canRequest = false) {
     const name = escapeHtml(client.name);
     const redirect = new URL(request.redirect_uri);
     const hidden = Object.entries({
@@ -263,11 +263,13 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
       + '<p>許可すると、この AI アプリは、あなたの名前と権限の範囲で次のことができます。</p><ul>'
       + '<li>ゴールと今日の ToDo を読む・作る・直す・完了にする</li>'
       + '<li>コメントや、グループのチャット・議事録に書く</li>'
-      + '<li>パソコンの Claude に頼む</li></ul>'
+      + '</ul>'
       + '<p>ゴールを消すことはできません。</p>'
       + (client.verified ? `<p class="note">許可したあと ${escapeHtml(redirect.host)} に戻ります。</p>` : '')
       + `<p class="note">やめるときは、Yuirelay の AI の画面の鍵の一覧で「${escapeHtml(keyName(client))}」を取り消すと、つながらなくなります。</p>`
       + `<form method="post" action="/oauth/authorize">${hidden}`
+      + `<label><input type="checkbox" name="can_request" value="1" autocomplete="off"${canRequest ? ' checked' : ''}> パソコンへの依頼も出せるようにする</label>`
+      + '<p class="note">入れると、この AI が、つないだパソコンの Claude Code・Codex を動かせます。読み書きだけでよければ、入れないでください。</p>'
       + (user
         ? `<p>${escapeHtml(user.email)} でログインしています。</p>`
           + '<button type="submit" name="decision" value="allow">許可する</button>'
@@ -358,6 +360,7 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
     if (rejected) return rejected;
     const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
     const text = (name: string) => { const value = form[name]; return typeof value === 'string' ? value : undefined; };
+    const canRequest = text('can_request') === '1';
     const request = readAuthRequest(text);
     const checked = await check(c, request, returnPage);
     if ('response' in checked) return checked.response;
@@ -374,15 +377,15 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
       const checked = credentials ? await checkPassword(c, now(), { email: credentials.email }, found, credentials.password) : 'wrong';
       if (typeof checked === 'number') {
         c.header('Retry-After', String(checked));
-        return consentPage(c, client, request, null, 429, loginWaitMessage(checked));
+        return consentPage(c, client, request, null, 429, loginWaitMessage(checked), canRequest);
       }
       const token = found && checked === 'ok' ? await createPasswordSession(stores.sessions, found, now()) : null;
-      if (!found || !token) return consentPage(c, client, request, null, 401, invalidCredentials);
+      if (!found || !token) return consentPage(c, client, request, null, 401, invalidCredentials, canRequest);
       user = found;
       setCookie(c, SESSION_COOKIE, token, { ...SESSION_COOKIE_OPTIONS, maxAge: SESSION_MAX_AGE });
     } else {
       user = await sessionUser(c);
-      if (!user) return consentPage(c, client, request, null, 401, 'ログインしてください。');
+      if (!user) return consentPage(c, client, request, null, 401, 'ログインしてください。', canRequest);
     }
 
     const limit = isTrusted(c.env, user.email) ? 0 : freeKeyLimit(c.env);
@@ -395,7 +398,7 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
       code_hash: await hashApiKey(code), client_id: client.id, client_name: keyName(client), user_id: user.id,
       redirect_uri: request.redirect_uri, code_challenge: request.code_challenge, resource: request.resource ?? `${origin}/mcp`,
       created_at: created.toISOString(), expires_at: new Date(created.getTime() + CODE_SECONDS * 1000).toISOString(), used_at: null,
-      grant_token_id: null, reused_at: null,
+      grant_token_id: null, reused_at: null, can_request: canRequest ? 1 : 0,
     });
     return returnPage(c, request.redirect_uri, { code, state: request.state });
   });
@@ -500,7 +503,7 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
       const keyId = crypto.randomUUID();
       const granted = await stores.oauth.createGrant({
         id: keyId, user_id: record.user_id, name: tidyClientName(record.client_name), key_hash: await hashApiKey(`unused_${randomToken(32)}`),
-        created_at: timestamp, last_used_at: null, revoked_at: null,
+        created_at: timestamp, last_used_at: null, revoked_at: null, can_request: record.can_request, expires_at: null,
       }, { id: tokenId, api_key_id: keyId, client_id: clientId, ...hashes, created_at: timestamp, revoked_at: null } satisfies OAuthTokenRecord, codeHash, limit);
       if (!granted && limit && reachedLimit((await stores.apiKeys.listActive(record.user_id)).length, limit)) {
         return fail('key_limit', 'invalid_grant', keyLimitMessage(limit));

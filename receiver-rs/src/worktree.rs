@@ -22,7 +22,7 @@
 //! only after every link is removed and checked gone: `git worktree remove` deleted the files behind a junction in
 //! a test on 2026-12-18. Until then the worktree is locked (`git worktree lock`): git then refuses to remove it,
 //! even with `--force`, so neither a person nor another tool deletes the data through it by mistake.
-use crate::{sessions, util::*, winapi};
+use crate::{guard, sessions, util::*, winapi};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -45,6 +45,7 @@ pub const LOG_MERGED: &str = "Worktree merged.";
 pub const LOG_CONFLICT: &str = "Worktree merge conflict; branch kept.";
 pub const LOG_KEPT: &str = "Worktree kept with unmerged work.";
 pub const LOG_CLEANED: &str = "Worktree cleaned.";
+pub const LOG_HELD: &str = "Worktree kept; it changes settings.";
 pub const LOG_LEFT: &str = "Worktree left in place; check it by hand.";
 
 /// Per-request worktrees are on unless config.json says `"worktrees": false`.
@@ -83,8 +84,7 @@ fn git(config: &Record, dir: &Path, args: &[&str]) -> Result<Out> {
     let mut stderr = child.stderr.take().ok_or(())?;
     let out = thread::spawn(move || {
         let mut b = Vec::new();
-        let _ = stdout.read_to_end(&mut b);
-        b
+        stdout.read_to_end(&mut b).map(|_| b)
     });
     let err = thread::spawn(move || {
         let mut b = Vec::new();
@@ -104,7 +104,7 @@ fn git(config: &Record, dir: &Path, args: &[&str]) -> Result<Out> {
         let _ = child.kill();
         let _ = child.wait();
     }
-    let out = out.join().unwrap_or_default();
+    let out = out.join().map_err(|_| ())?.map_err(|_| ())?;
     let err = String::from_utf8_lossy(&err.join().unwrap_or_default()).into_owned();
     Ok(Out { ok: status.is_some_and(|s| s.success()), code: status.and_then(|s| s.code()), out, err })
 }
@@ -293,7 +293,9 @@ fn literal(paths: &[String]) -> Vec<String> {
     paths.iter().map(|p| format!(":(literal){p}")).collect()
 }
 fn names(paths: &[String]) -> String {
-    let shown: Vec<&str> = paths.iter().take(5).map(String::as_str).collect();
+    let shown: Vec<String> = paths.iter().take(5).map(|p| {
+        p.replace(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'), "�")
+    }).collect();
     let more = if paths.len() > 5 { format!(" ほか {} 個", paths.len() - 5) } else { String::new() };
     format!("{}{more}", shown.join("、"))
 }
@@ -432,20 +434,115 @@ pub fn prompt_note(entry: &Record) -> String {
         "【受け取り役から】この依頼は、作業用フォルダ {path}（git worktree・枝 {branch}）で動いています。同じパソコンのほかの依頼と同時に動いても、ぶつからないようにするためです。\n\
          - 本体 {main} の最後の記録（コミット）から作りました。本体でまだ記録していない新しい変更や新しいファイルを見たいときは、本体のファイルを読んでください（書き換えはこのフォルダで）。\n\
          {data}\n\
-         - 終わったら受け取り役が、このフォルダの変更を記録して本体に取り込み、片付けます。自分で本体へ取り込んだり、このフォルダを消したり（git worktree remove・git clean など）しないでください。リンクの先にある本体のデータまで消えます。\n\n",
+         - 終わったら受け取り役が、このフォルダの変更を記録して本体に取り込み、片付けます。自動で動く設定を変えた場合などは、取り込まずに枝に残すことがあります。自分で本体へ取り込んだり、このフォルダを消したり（git worktree remove・git clean など）しないでください。リンクの先にある本体のデータまで消えます。\n\n",
         path = s(entry, "path"),
         branch = s(entry, "branch"),
         main = s(entry, "main"),
     )
 }
 
+fn output(config: &Record, dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let out = git(config, dir, args)?;
+    out.ok.then_some(out.out).ok_or(())
+}
+
+fn hooks_path(config: &Record, main: &Path) -> Result<Option<String>> {
+    let out = git(config, main, &["config", "-z", "--path", "--get", "core.hooksPath"])?;
+    if out.code == Some(1) && out.err.is_empty() {
+        return Ok(None);
+    }
+    if !out.ok {
+        return Err(());
+    }
+    let raw = std::str::from_utf8(&out.out).map_err(|_| ())?.strip_suffix('\0').ok_or(())?;
+    let mut path = PathBuf::new();
+    for part in main.join(raw).components() {
+        match part {
+            std::path::Component::ParentDir => { path.pop(); }
+            _ => path.push(part),
+        }
+    }
+    // Also recognize an absolute path through a different spelling of the repository root.
+    for root in path.ancestors() {
+        if same_folder(root, main) {
+            let rel = path.strip_prefix(root).map_err(|_| ())?;
+            return Ok(Some(rel.to_str().ok_or(())?.replace('\\', "/")));
+        }
+    }
+    Ok(None)
+}
+
+fn tip(config: &Record, entry: &Record) -> Result<String> {
+    let branch = format!("refs/heads/{}", s(entry, "branch"));
+    let bytes = output(config, Path::new(s(entry, "main")), &["rev-parse", "--verify", &branch])?;
+    Ok(text(&bytes))
+}
+
+// Compare the merge base to the staged result before commit, then to the exact commit we will merge.
+fn inspect(config: &Record, entry: &Record, revision: Option<&str>) -> Result<Vec<String>> {
+    let main = Path::new(s(entry, "main"));
+    let path = Path::new(s(entry, "path"));
+    let end = match revision {
+        Some(oid) => oid.to_owned(),
+        None => tip(config, entry)?,
+    };
+    let base = text(&output(config, main, &["merge-base", "--all", "HEAD", &end])?);
+    if base.lines().count() != 1 {
+        return Err(());
+    }
+    let changes = changes_since(config, path, &base, revision)?;
+    Ok(guard::held(&changes, hooks_path(config, main)?.as_deref()))
+}
+
+fn changes_since(config: &Record, path: &Path, base: &str, revision: Option<&str>) -> Result<Vec<guard::Change>> {
+    let mut args = vec!["diff", "--no-ext-diff", "--name-status", "-z", "--no-renames", "--ignore-submodules=none"];
+    if let Some(oid) = revision {
+        args.extend([base, oid, "--"]);
+    } else {
+        args.extend(["--cached", base, "--"]);
+    }
+    let bytes = output(config, path, &args)?;
+    let mut fields = std::str::from_utf8(&bytes).map_err(|_| ())?.split_terminator('\0');
+    let mut changes = Vec::new();
+    while let Some(status) = fields.next() {
+        let name = fields.next().ok_or(())?;
+        let mut change = guard::Change { name: name.into(), ..Default::default() };
+        if guard::package(name) {
+            let blob = |rev: &str| output(config, path, &["cat-file", "blob", &format!("{rev}:{name}")]);
+            if status != "A" {
+                change.before = Some(blob(base)?);
+            }
+            if status != "D" {
+                change.after = Some(blob(revision.unwrap_or(""))?);
+            }
+        }
+        changes.push(change);
+    }
+    Ok(changes)
+}
+
+fn check_changes(dir: &Path, config: &Record, entry: &Record, revision: Option<&str>) -> Option<Vec<String>> {
+    if crate::settings::merge_now(dir) {
+        return None;
+    }
+    match inspect(config, entry, revision) {
+        Ok(paths) if paths.is_empty() => None,
+        result => Some(result.unwrap_or_default()),
+    }
+}
+
 /// Commits what the run changed in the worktree (the links left out by name, even if someone made git see them).
-/// Ok(true) when something was committed. The commit hooks of the repository run as usual.
-fn commit(config: &Record, entry: &Record, title: &str) -> Result<bool> {
+/// Some lists the changes to hold; an empty list means the check failed.
+fn commit(dir: &Path, config: &Record, entry: &Record, title: &str) -> Result<Option<Vec<String>>> {
     let path = Path::new(s(entry, "path"));
     // Only links git does not leave out are named (git add fails when a path it ignores is named, even to exclude it).
     let links = links_of(entry);
-    let mut args: Vec<String> = ["add", "-A", "--", "."].map(String::from).to_vec();
+    // Even staging can run a post-index-change hook before the new index has been checked.
+    let mut args = Vec::new();
+    if !crate::settings::merge_now(dir) {
+        args.extend(["-c", "core.hooksPath=/dev/null"].map(String::from));
+    }
+    args.extend(["add", "-A", "--", "."].map(String::from));
     // Named without a trailing slash: git refuses `name/` when the link is a symbolic link (macOS: "beyond a symbolic
     // link", 128). Without it git looks at the disk for a folder-only pattern (`data/`): a junction counts as a folder
     // (ignored, as before), a symbolic link does not (not ignored: then left out by name below).
@@ -460,15 +557,21 @@ fn commit(config: &Record, entry: &Record, title: &str) -> Result<bool> {
     if !git(config, path, &refs)?.ok {
         return Err(());
     }
-    match git(config, path, &["diff", "--cached", "--quiet"])?.code {
-        Some(0) => return Ok(false),
+    let held = check_changes(dir, config, entry, None);
+    match git(config, path, &["diff", "--cached", "--quiet", "--ignore-submodules=none"])?.code {
+        Some(0) => return Ok(held),
         Some(1) => {}
         _ => return Err(()),
     }
     let id = s(entry, "id");
     let message = format!("依頼 {}: {}\n\nXandurbolte の依頼 {id} の作業用フォルダの変更（受け取り役が記録）", &id[..8], title);
-    if git(config, path, &["commit", "-q", "-m", &message])?.ok {
-        Ok(true)
+    let mut args = Vec::new();
+    if held.is_some() {
+        args.extend(["-c", "core.hooksPath=/dev/null"]);
+    }
+    args.extend(["commit", "-q", "-m", &message]);
+    if git(config, path, &args)?.ok {
+        Ok(held)
     } else {
         Err(())
     }
@@ -481,33 +584,59 @@ pub enum Merge {
     Nothing,
     /// Not merged; why, in Japanese, for the result.
     Conflict(String),
+    Held(Vec<String>),
 }
 /// A merge, cherry-pick, revert or rebase of someone else is half done in the working folder.
-fn half_done(config: &Record, main: &Path) -> bool {
-    ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"].iter().any(|r| ok(config, main, &["rev-parse", "-q", "--verify", r]))
-        || ["rebase-merge", "rebase-apply"].iter().any(|d| {
-            git(config, main, &["rev-parse", "--git-path", d]).is_ok_and(|o| o.ok && main.join(text(&o.out)).exists())
-        })
+fn half_done(config: &Record, main: &Path) -> Result<bool> {
+    for name in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
+        match git(config, main, &["rev-parse", "-q", "--verify", name])?.code {
+            Some(0) => return Ok(true),
+            Some(1) => {}
+            _ => return Err(()),
+        }
+    }
+    for name in ["rebase-merge", "rebase-apply"] {
+        let path = output(config, main, &["rev-parse", "--git-path", name])?;
+        if main.join(text(&path)).try_exists().map_err(|_| ())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 /// Merges the worktree's branch into the working folder's branch (the one checked out when the worktree was made).
-fn merge(config: &Record, entry: &Record, title: &str) -> Merge {
-    let (main, branch, base) = (Path::new(s(entry, "main")), s(entry, "branch"), s(entry, "base"));
+fn merge(dir: &Path, config: &Record, entry: &Record, title: &str) -> Merge {
+    match commit(dir, config, entry, title) {
+        Err(()) => return Merge::Conflict("作業用フォルダの変更を記録（コミット）できなかった".into()),
+        Ok(Some(paths)) => return Merge::Held(paths),
+        Ok(None) => {}
+    }
+    let main = Path::new(s(entry, "main"));
+    let base = s(entry, "base");
+    let Ok(branch) = tip(config, entry) else { return Merge::Held(Vec::new()) };
+    if let Some(paths) = check_changes(dir, config, entry, Some(&branch)) {
+        return Merge::Held(paths);
+    }
     let current = git(config, main, &["symbolic-ref", "-q", "--short", "HEAD"]).map(|o| text(&o.out)).unwrap_or_default();
     if current != base {
         return Merge::Conflict(format!("本体の枝が「{base}」から「{current}」に変わっていた"));
     }
-    if half_done(config, main) {
+    let Ok(busy) = half_done(config, main) else { return Merge::Held(Vec::new()) };
+    if busy {
         return Merge::Conflict("本体で、ほかの取り込み（merge・rebase など）が途中だった".into());
     }
-    if is_ancestor(config, main, branch, "HEAD") {
-        return Merge::Nothing;
+    match git(config, main, &["merge-base", "--is-ancestor", &branch, "HEAD"]).map(|o| o.code) {
+        Ok(Some(0)) => return Merge::Nothing,
+        Ok(Some(1)) => {}
+        _ => return Merge::Held(Vec::new()),
     }
-    let changed = git(config, main, &["diff", "--name-only", "-z", "--no-renames", &format!("HEAD...{branch}")])
-        .map(|o| items(&o.out))
-        .unwrap_or_default();
-    let dirty: Vec<String> = git(config, main, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"])
-        .map(|o| items(&o.out).into_iter().filter_map(|i| i.get(3..).map(str::to_owned)).collect())
-        .unwrap_or_default();
+    let Ok(diff) = output(config, main, &["diff", "--name-only", "-z", "--no-renames", &format!("HEAD...{branch}")]) else {
+        return Merge::Held(Vec::new());
+    };
+    let Ok(status) = output(config, main, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]) else {
+        return Merge::Held(Vec::new());
+    };
+    let changed = items(&diff);
+    let dirty: Vec<String> = items(&status).into_iter().filter_map(|i| i.get(3..).map(str::to_owned)).collect();
     let overlap: Vec<String> = changed.iter().filter(|c| dirty.contains(c)).cloned().collect();
     let id = s(entry, "id");
     if !overlap.is_empty() {
@@ -527,7 +656,7 @@ fn merge(config: &Record, entry: &Record, title: &str) -> Merge {
     }
     let message = format!("依頼 {} を取り込む: {}", &id[..8], title);
     for attempt in 0..6 {
-        let result = git(config, main, &["merge", "--no-edit", "-m", &message, branch]);
+        let result = git(config, main, &["merge", "--no-edit", "-m", &message, &branch]);
         if result.as_ref().is_ok_and(|o| o.ok) {
             return Merge::Merged(changed.len());
         }
@@ -553,6 +682,19 @@ fn note_merged(entry: &Record, files: usize) -> String {
         "【取り込み】この依頼の作業用フォルダ（枝 {}）の変更（{files} 個のファイル）を、本体（{}）に取り込みました。",
         s(entry, "branch"),
         s(entry, "main")
+    )
+}
+fn note_held(entry: &Record, paths: &[String]) -> String {
+    let why = if paths.is_empty() {
+        "この依頼の変更を確認できなかった".to_owned()
+    } else {
+        format!("この依頼は、次から自動で動く設定（{}）を変えた", names(paths))
+    };
+    format!(
+        "【取り込まずに残しました】{why}ので、本体（{main}）に自動では取り込みませんでした。変更は枝 {branch}（作業用フォルダ {path}）に残しています。中身を見て、よければ本体で git merge {branch} を行ってください（取り込めば、作業用フォルダは受け取り役が片付けます。このフォルダを自分で消さないでください。中のリンクの先にある本体のデータまで消えます）。いつも自動で取り込むパソコンにするときは、受け取り役を --merge-config on で 1 回動かします。",
+        main = s(entry, "main"),
+        branch = s(entry, "branch"),
+        path = s(entry, "path"),
     )
 }
 fn note_conflict(entry: &Record, why: &str) -> String {
@@ -597,21 +739,15 @@ pub fn finish(dir: &Path, config: &Record, id: &str, payload: &Value, title: &st
     let mut entry = all[i].clone();
     let main = PathBuf::from(s(&entry, "main"));
     let (result, state, log) = match payload["status"].as_str().unwrap_or("") {
-        "done" => match commit(config, &entry, title) {
-            Err(()) => (
-                with_note(payload, &note_conflict(&entry, "作業用フォルダの変更を記録（コミット）できなかった"), true),
-                "keep",
-                Some(LOG_CONFLICT),
-            ),
-            Ok(_) => match merge(config, &entry, title) {
-                Merge::Merged(files) => (with_note(payload, &note_merged(&entry, files), false), "merge", Some(LOG_MERGED)),
-                Merge::Nothing => (payload.clone(), "merge", None),
-                Merge::Conflict(why) => (with_note(payload, &note_conflict(&entry, &why), true), "keep", Some(LOG_CONFLICT)),
-            },
+        "done" => match merge(dir, config, &entry, title) {
+            Merge::Merged(files) => (with_note(payload, &note_merged(&entry, files), false), "merge", Some(LOG_MERGED)),
+            Merge::Nothing => (payload.clone(), "merge", None),
+            Merge::Held(paths) => (with_note(payload, &note_held(&entry, &paths), true), "keep", Some(LOG_HELD)),
+            Merge::Conflict(why) => (with_note(payload, &note_conflict(&entry, &why), true), "keep", Some(LOG_CONFLICT)),
         },
         "waiting" => (payload.clone(), "waiting", None),
         _ => {
-            let _ = commit(config, &entry, title);
+            let _ = commit(dir, config, &entry, title);
             if is_ancestor(config, &main, s(&entry, "branch"), "HEAD") {
                 (payload.clone(), "merge", None)
             } else {
@@ -689,11 +825,10 @@ pub fn sweep(dir: &Path, home: &Path, config: &Record, running: &[String]) -> Ve
             continue;
         }
         if state == "merge" {
-            let merged = commit(config, &entry, "（あとからの変更）").is_ok()
-                && !matches!(merge(config, &entry, "あとからの変更"), Merge::Conflict(_));
-            if !merged {
+            let result = merge(dir, config, &entry, "あとからの変更");
+            if matches!(result, Merge::Conflict(_) | Merge::Held(_)) {
                 put(&mut all[i], "state", "keep");
-                logs.push(LOG_CONFLICT);
+                logs.push(if matches!(result, Merge::Held(_)) { LOG_HELD } else { LOG_CONFLICT });
                 changed = true;
                 i += 1;
                 continue;
@@ -810,6 +945,135 @@ mod tests {
     }
     fn done(text: &str) -> Value {
         payload("done", text, "cccccccc-3333-4333-8333-cccccccccccc", None)
+    }
+
+    #[test]
+    fn staged_and_recorded_blobs_use_the_same_rules() {
+        if !have_git() {
+            return;
+        }
+        let t = Temp::new("blobs");
+        let p = &t.0;
+        let config = Record::new();
+        sh(p, &["init", "-q", "--template="]);
+        sh(p, &["config", "core.hooksPath", "./tools/checks"]);
+        assert_eq!(hooks_path(&config, p).unwrap().as_deref(), Some("tools/checks"));
+        sh(p, &["config", "core.hooksPath", p.join("local").to_str().unwrap()]);
+        assert_eq!(hooks_path(&config, p).unwrap().as_deref(), Some("local"));
+        sh(p, &["config", "core.hooksPath", "../elsewhere"]);
+        assert_eq!(hooks_path(&config, p).unwrap(), None);
+        let file = p.join("package.json");
+        fs::write(&file, r#"{"scripts":{"test":"old"}}"#).unwrap();
+        sh(p, &["add", "package.json"]);
+        let base = sh(p, &["write-tree"]);
+        fs::write(&file, r#"{"scripts":{"test":"new"}}"#).unwrap();
+        sh(p, &["add", "package.json"]);
+        let end = sh(p, &["write-tree"]);
+        fs::write(&file, r#"{"scripts":{"test":"old"}}"#).unwrap();
+        for revision in [None, Some(end.as_str())] {
+            let changes = changes_since(&config, p, &base, revision).unwrap();
+            assert_eq!(guard::held(&changes, None), ["package.json"]);
+        }
+        sh(p, &["add", "package.json"]);
+        assert!(changes_since(&config, p, &base, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn held_names_stay_on_one_line() {
+        let paths = ["a\nb", "\r", "\t", "\u{2028}", "\x1b", "hidden"].map(String::from);
+        assert_eq!(names(&paths), "a�b、�、�、�、� ほか 1 個");
+    }
+
+    #[test]
+    fn settings_stay_on_the_branch_without_running_hooks() {
+        if !have_git() {
+            return;
+        }
+        for (tag, status) in [("hold", "done"), ("failed-hooks", "failed")] {
+            let f = fixture(tag);
+            let a = prepare(&f.dir, &f.home, &f.config, &request(A)).unwrap();
+            let path = Path::new(s(&a.entry, "path"));
+            fs::create_dir_all(path.join(".claude")).unwrap();
+            fs::write(path.join(".claude/settings.json"), "{}").unwrap();
+            sh(&f.main, &["config", "core.hooksPath", ".husky"]);
+            fs::create_dir(path.join(".husky")).unwrap();
+            for hook in ["pre-commit", "post-commit", "post-index-change"] {
+                let file = path.join(".husky").join(hook);
+                fs::write(&file, "#!/bin/sh\necho fired >> fired\n").unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+                }
+            }
+            let result = if status == "done" { done("answer") } else { failed("", "error") };
+            let (r, log) = finish(&f.dir, &f.config, A, &result, "A");
+            assert!(!path.join("fired").exists() && !f.main.join("fired").exists());
+            assert_eq!(s(&read_all(&f.dir)[0], "state"), "keep");
+            assert!(!f.main.join(".claude/settings.json").exists());
+            assert_eq!(sh(&f.main, &["show", "xb/aaaaaaaa:.claude/settings.json"]), "{}");
+            if status == "done" {
+                assert_eq!(log, Some(LOG_HELD));
+                let note = r["result"].as_str().unwrap();
+                assert!(note.starts_with("【取り込まずに残しました】") && note.contains(".claude/settings.json"));
+                assert!(note.ends_with("\n\nanswer"));
+                assert!(sweep(&f.dir, &f.home, &f.config, &[]).is_empty());
+                sh(&f.main, &["-c", "core.hooksPath=/dev/null", "merge", "--ff-only", "xb/aaaaaaaa"]);
+                assert_eq!(sweep(&f.dir, &f.home, &f.config, &[]), [LOG_CLEANED]);
+                assert!(!path.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn sweep_checks_later_changes_and_reads_the_switch_again() {
+        if !have_git() {
+            return;
+        }
+        for (tag, allow) in [("later", false), ("allowed", true)] {
+            let f = fixture(tag);
+            let a = prepare(&f.dir, &f.home, &f.config, &request(A)).unwrap();
+            let path = Path::new(s(&a.entry, "path"));
+            let cfg = f.dir.join("config.json");
+            fs::write(&cfg, "{}").unwrap();
+            fs::write(path.join("package.json"), r#"{"scripts":{"test":"a"}}"#).unwrap();
+            if allow {
+                fs::write(&cfg, r#"{"merge_config_changes":true}"#).unwrap();
+                assert_eq!(finish(&f.dir, &f.config, A, &done("answer"), "A").1, Some(LOG_MERGED));
+                fs::write(&cfg, r#"{"merge_config_changes":false}"#).unwrap();
+            } else {
+                sh(path, &["add", "package.json"]);
+                sh(path, &["commit", "-qm", "scripts"]);
+                assert_eq!(finish(&f.dir, &f.config, A, &done("answer"), "A").1, Some(LOG_HELD));
+                assert!(!f.main.join("package.json").exists());
+                continue;
+            }
+            sh(&f.main, &["config", "core.hooksPath", "./tools/checks"]);
+            fs::create_dir_all(path.join("tools/checks")).unwrap();
+            fs::write(path.join("tools/checks/pre-commit"), "test").unwrap();
+            assert_eq!(sweep(&f.dir, &f.home, &f.config, &[]), [LOG_HELD]);
+            assert!(sweep(&f.dir, &f.home, &f.config, &[]).is_empty());
+            assert_eq!(s(&read_all(&f.dir)[0], "state"), "keep");
+            assert!(!f.main.join("tools/checks/pre-commit").exists());
+            assert_eq!(sh(path, &["show", "HEAD:tools/checks/pre-commit"]), "test");
+        }
+    }
+
+    #[test]
+    fn main_only_settings_do_not_block_the_request() {
+        if !have_git() {
+            return;
+        }
+        let f = fixture("main-only");
+        let a = prepare(&f.dir, &f.home, &f.config, &request(A)).unwrap();
+        let path = Path::new(s(&a.entry, "path"));
+        fs::write(f.main.join(".claude/settings.json"), "{}").unwrap();
+        sh(&f.main, &["add", ".claude/settings.json"]);
+        sh(&f.main, &["commit", "-qm", "local settings"]);
+        fs::write(path.join("package.json"), r#"{"name":"app"}"#).unwrap();
+        assert_eq!(finish(&f.dir, &f.config, A, &done("answer"), "A").1, Some(LOG_MERGED));
+        assert!(f.main.join("package.json").exists());
+        assert!(f.main.join(".claude/settings.json").exists());
     }
 
     #[test]

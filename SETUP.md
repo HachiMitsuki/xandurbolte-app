@@ -40,6 +40,17 @@ Cloudflare で **Workers & Pages**（アプリやページ）→ **Create applic
 
 **Save and Deploy**（保存して公開）を押します。公開が済んだら、続けて 4 でデータベースをつなぎます。
 
+### だれでも登録できるようにするときの機械による登録対策（任意）
+
+`SIGNUP_MODE=open` にする場合は、登録の枠を機械に使い切られないよう、Cloudflare Turnstile で人間かどうかを確かめられます。初めて公開するときは、先に 4 と 5 を済ませてください。
+
+1. Cloudflare の画面で **Turnstile** → **Add widget** を押し、名前（例 `Yuirelay`）を入れます。
+2. **Hostname management** に、使っている住所のホスト名（例 `yuirelay.pages.dev`）を入れます。昔の住所も使っているなら、すべて入れてください。入れ忘れた住所では登録できません。
+3. **Widget mode** で **Managed** を選び、**Create** を押します。表示された **sitekey** と **secret key** を写します。秘密の鍵はチャットやゴールに書かないでください。
+4. **Workers & Pages** → 使っている Pages のプロジェクト → **Settings** → **Variables and Secrets** を開きます。本番用の環境変数に、sitekey を `TURNSTILE_SITE_KEY`（普通の変数）、secret key を `TURNSTILE_SECRET_KEY`（必ず **Secret** を選ぶ）として保存し、もう一度公開します。両方がそろうまでは今までと同じ動きです。
+   - 同じデータ（D1）を使う Pages のプロジェクトがほかにもあり、そこでも `SIGNUP_MODE=open` にしているなら、**全部に同じ 2 つを入れてください**。1 つでも抜けていると、機械はそちらの住所から登録できてしまいます。
+5. ログアウトして「登録する」を押し、同意の欄の下に確認の枠が出ることを確かめます。枠が出ないときや登録できないときは、追加した 2 つの値を消してもう一度公開すると元に戻ります。
+
 ## 4 データベースをつなぐ
 
 作った Pages のプロジェクトを開き、**Settings**（設定）→ **Bindings**（つなぎ先）→ **Add**（追加）→ **D1 database bindings**（D1 データベースとのつなぎ）へ進みます。

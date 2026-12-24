@@ -5,6 +5,8 @@ use IO::Socket::INET;
 use JSON::PP qw(encode_json decode_json);
 
 # First stdout line is the port. All later lines are safe to save.
+# With a file name as the argument, the request is handed out only once that file is there.
+my $gate = shift;
 my $listener = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0,
     Proto => 'tcp', Listen => 8) or die "Cannot listen\n";
 $| = 1;
@@ -35,7 +37,7 @@ sub respond {
         $status = '200 OK';
         $reply = '{"extended":0}';
     } elsif ($path eq '/api/machine/claim') {
-        unless ($sent++) {
+        if ((!defined $gate || -e $gate) && !$sent++) {
             $status = '200 OK';
             $reply = $claim;
         }

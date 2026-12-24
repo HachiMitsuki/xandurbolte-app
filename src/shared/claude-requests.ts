@@ -239,6 +239,11 @@ export interface FinishRequest {
   /** 確かめの結果（段 4）。確かめコマンドのある依頼で、新しい受け取り役だけが送る（無い・null は確かめていない）。 */
   check?: CheckResult | null;
 }
+export const teamFinishMessages: Record<FinishRequest['status'], string> = {
+  done: '依頼が終わりました。結果は、頼んだ人だけに見えます（このゴールの「Claude への依頼」）。',
+  waiting: '依頼が返事を待っています。質問は、頼んだ人だけに見えます（このゴールの「Claude への依頼」）。',
+  failed: '依頼が失敗しました。くわしくは、頼んだ人だけに見えます（このゴールの「Claude への依頼」）。',
+};
 export const requestStatusLabels: Record<RequestStatus, string> = {
   // queued は「待ち」だと何を待っているか分からないため「順番待ち」（2026-12-21・パソコンが受け取るのを待っている）。
   signing: '署名待ち', queued: '順番待ち', running: '動いている', waiting: '返事待ち', done: '終わった', failed: '失敗', canceled: '取り消し',

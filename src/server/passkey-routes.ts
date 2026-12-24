@@ -33,7 +33,7 @@ const site = (c: Context<AppEnv>) => {
 const userHandle = (userId: string) => toBase64url(new TextEncoder().encode(userId));
 const view = ({ id, name, rp_id, created_at, last_used_at }: PasskeyRecord): PasskeyView => ({ id, name, rp_id, created_at, last_used_at });
 
-type AssertionPurpose = 'login' | 'reset';
+type AssertionPurpose = 'login' | 'reset' | 'admin';
 export const assertionFields = ['id', 'client_data', 'auth_data', 'signature', 'user_handle'];
 
 export async function assertionOptions(c: Context<AppEnv>, now: () => Date, purpose: AssertionPurpose) {
@@ -44,7 +44,7 @@ export async function assertionOptions(c: Context<AppEnv>, now: () => Date, purp
   return options;
 }
 
-/** ログインとパスワードの作り直しは、合言葉の用途だけを分ける。 */
+/** ログイン・パスワードの作り直し・管理者の本人確認は、合言葉の用途だけを分ける。 */
 export async function verifyPasskey(c: Context<AppEnv>, now: () => Date, purpose: AssertionPurpose, data: Record<string, unknown>) {
   const id = fromBase64url(data.id, PASSKEY_LIMITS.credentialId);
   const clientData = fromBase64url(data.client_data, PASSKEY_LIMITS.clientData);

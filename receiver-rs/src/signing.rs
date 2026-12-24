@@ -93,6 +93,7 @@ fn fingerprint(id: &str) -> String {
 mod tests;
 
 mod commands;
+pub(crate) use commands::terminal;
 pub use commands::{run, Command, Unsigned};
 
 const STORE_ERROR: &str = "署名の記録を読み書きできません。ファイルを確認してください。";
@@ -141,6 +142,7 @@ fn trusted_key(entry: &Value) -> Result<PublicKey> {
 }
 
 const BAD_FIELDS: &str = "署名した依頼の欄が正しくありません。";
+const NO_TEAM: &str = "グループのゴールの依頼なので、このパソコンは動かしませんでした。グループのゴールの文は、ほかの人も書けるためです。受けるときは、このパソコンで受け取り役を --team-goals on で 1 回動かしてから、もう一度頼んでください。";
 const NO_SIGNATURE: &str = "署名の無い依頼なので、このパソコンは動かしませんでした。";
 const REPLAY: &str = "この署名の依頼はすでに受け取りました。";
 const BINDING: &str = "verified_signature";
@@ -341,6 +343,10 @@ fn prepare(dir: &Path, request: &mut Record) -> Result<()> {
     request.remove(BINDING);
     let config = read_record(&dir.join("config.json")).map_err(|_| CONFIG_ERROR)?;
     let require = required(&config)?;
+    let team_allowed = crate::settings::team_goals(&config);
+    if !team_allowed && util::yes(request, "team") {
+        return Err(NO_TEAM);
+    }
     let original = request.get("signed_request").filter(|v| !v.is_null());
     let reply = request.get("signed_reply").filter(|v| !v.is_null());
     if original.is_none() && reply.is_none() {
@@ -372,6 +378,9 @@ fn prepare(dir: &Path, request: &mut Record) -> Result<()> {
     let now = now_ms();
     let original = original.ok_or("返事に元の依頼の署名がありません。")?;
     let root = verify(&store, original, id, "request", now, reply.is_none())?;
+    if !team_allowed && !root["team"].is_null() {
+        return Err(NO_TEAM);
+    }
     let reply = reply.map(|r| verify(&store, r, id, "reply", now, true)).transpose()?;
     // The reply is bound to the exact signed original (docs §2): a server cannot show one request's
     // text on the signing screen and attach the reply to another signed request.

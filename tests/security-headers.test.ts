@@ -2,7 +2,7 @@ import { it } from 'vitest';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-it('静的ページは埋め込みを禁止し、自サイトのスクリプトだけを許す', () => {
+it('静的ページの埋め込みを禁止し、外部のスクリプトと枠は Turnstile だけを許す', () => {
   const headers = readFileSync(new URL('../public/_headers', import.meta.url), 'utf8');
   const rule = headers.match(/^\/\*[ \t]*\r?\n((?:[ \t]+[^\r\n]+(?:\r?\n|$))+)/m)?.[1];
   assert.ok(rule);
@@ -12,7 +12,8 @@ it('静的ページは埋め込みを禁止し、自サイトのスクリプト�
   assert.ok(csp);
   const directives = csp.split(';').map((part) => part.trim());
   assert.ok(directives.includes("frame-ancestors 'none'"));
-  assert.equal(directives.find((part) => part.startsWith('script-src ')), "script-src 'self'");
+  assert.deepEqual(directives.filter((part) => /^script-src\b/i.test(part)), ["script-src 'self' https://challenges.cloudflare.com"]);
+  assert.deepEqual(directives.filter((part) => /^frame-src\b/i.test(part)), ['frame-src https://challenges.cloudflare.com']);
 });
 
 it('index.html の script はすべて src で読み込む', () => {
