@@ -9,6 +9,8 @@ export interface AccessEnv {
   SIGNUP_IP_HOURLY_LIMIT?: string;
   FREE_GOAL_LIMIT?: string;
   FREE_TEAM_LIMIT?: string;
+  FREE_KEY_LIMIT?: string;
+  FREE_MACHINE_LIMIT?: string;
 }
 
 /**
@@ -23,6 +25,18 @@ export const freeTeamLimit = (env: AccessEnv | undefined): number => readLimit(e
 export const reachedLimit = (count: number, limit: number): boolean => limit > 0 && count >= limit;
 export const goalLimitMessage = (limit: number): string => `無料で作れるゴールは ${limit} 件までです。いらないゴールを消すと、また作れます。`;
 export const teamLimitMessage = (limit: number): string => `無料で作れるグループは ${limit} 個までです。いらないグループを消すと、また作れます。`;
+
+export const DEFAULT_FREE_KEY_LIMIT = 30;
+export const DEFAULT_FREE_MACHINE_LIMIT = 10;
+export const freeKeyLimit = (env: AccessEnv | undefined): number => readLimit(env?.FREE_KEY_LIMIT, DEFAULT_FREE_KEY_LIMIT);
+export const freeMachineLimit = (env: AccessEnv | undefined): number => readLimit(env?.FREE_MACHINE_LIMIT, DEFAULT_FREE_MACHINE_LIMIT);
+export const keyLimitMessage = (limit: number) => `無料で作れる鍵は ${limit} 本までです。使っていない鍵を取り消すと、また作れます。`;
+export const machineLimitMessage = (limit: number) => `無料でつなげるパソコンは ${limit} 台までです。使っていないパソコンを外すと、またつなげます。`;
+
+export function canUpdate(env: AccessEnv | undefined, email: string): boolean {
+  const allowed = parseAllowedEmails(env?.ALLOWED_EMAILS);
+  return allowed.size ? allowed.has(normalizeEmail(email)) : !isSignupOpen(env);
+}
 
 export const DEFAULT_SIGNUP_TOTAL_LIMIT = 200;
 export const DEFAULT_SIGNUP_DAILY_LIMIT = 20;

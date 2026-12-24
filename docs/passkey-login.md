@@ -13,7 +13,7 @@
 ## 決まり
 
 - RP ID は今の住所のホスト名、origin は今の住所。行に `rp_id` を残し、ログインは今の住所と同じ物だけを通す。
-- 合言葉（challenge）: 乱数 16 バイト ＋ 期限（ms・8 バイト）＋ `HMAC-SHA256(secret, 用途|rp_id| ＋ 乱数 ＋ 期限)`。用途はログインが `login`、登録が `register:<user_id>`。期限 5 分。ログイン前の窓口は表に書かない（秘密の 1 行を最初に作るときだけ）。ほかの確かめが全部通ってから使用済みにし、1 回だけ通す。期限切れの記録は、期限の 1 分後から次の利用のときに消す。
+- 合言葉（challenge）: 乱数 16 バイト ＋ 期限（ms・8 バイト）＋ `HMAC-SHA256(secret, 用途|rp_id| ＋ 乱数 ＋ 期限)`。用途はログインが `login`、登録が `register:<user_id>`、パスワードの作り直しが `reset`。期限 5 分。ログイン前の窓口は表に書かない（秘密の 1 行を最初に作るときだけ）。ほかの確かめが全部通ってから使用済みにし、1 回だけ通す。期限切れの記録は、期限の 1 分後から次の利用のときに消す。
 - 確かめること: `type`・`origin`・`crossOrigin`（無いか `false` だけ）・`topOrigin`（欄があれば断る。別サイトへの埋め込みは許さない）・`rp_id` の SHA-256・UP と UV・BE でないのに BS でないこと。登録は AT と credential ID の一致、`alg` は ES256（-7）か RS256（-257・2048 ビット以上）。attestation は見ない。ログインは `user_handle`・署名・署名の回数（保管か届いた値が 0 でないなら、増えていること）。
 - 鍵の突き合わせ: 別送の `public_key`（SPKI）が、`auth_data` の中の COSE 公開鍵と同じ鍵のときだけ登録する。RS256 の公開指数は 65537 だけ。
 - BE（写しを作れる鍵か）は登録時の値を残し、ログインで違えば断る。使った記録は、読んだときと同じ行（持ち主・住所・公開鍵）にだけ書く。
@@ -32,6 +32,8 @@
 | `DELETE /api/passkeys/:id` | 消す |
 | `POST /api/auth/passkey/options` `{}` | ログインの合言葉 |
 | `POST /api/auth/passkey` | ログイン |
+| `POST /api/auth/password/reset-passkey/options` `{}` | パスワードを作り直す合言葉 |
+| `POST /api/auth/password/reset-passkey` | [パスワードを作り直してログイン](password-reset.md) |
 
 ## 表（`migrations/0025_passkeys.sql`）
 

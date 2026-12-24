@@ -1,4 +1,6 @@
 #Requires -Version 7.0
+# Legacy version. Do not install. It bypasses permission prompts and does not verify request signatures.
+# Use the new receiver in receiver-rs/ instead.
 [CmdletBinding()]
 param([switch]$RemoveConfig)
 

@@ -123,24 +123,32 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
             .bind(code.id, code.user_id, code.token_hash, code.goal_id, code.created_at, code.expires_at),
         ]);
       },
-      async redeem(tokenHash, machine, now) {
+      async ownerEmail(tokenHash, now) {
+        const row = await db.prepare(`SELECT u.email FROM machine_connect_codes c JOIN users u ON u.id = c.user_id
+          WHERE c.token_hash = ? AND c.used_at IS NULL AND c.revoked_at IS NULL AND c.expires_at > ?`)
+          .bind(tokenHash, now).first<{ email: string }>();
+        return row?.email ?? null;
+      },
+      async redeem(tokenHash, machine, now, limit = 0) {
         // 使える鍵で、同じ名前のパソコンが無いときだけ、パソコンを足す（1 文目）。足せたときだけ同じ batch の 2 文目で鍵を消費する。
         // 同時に 2 回引き換えても、used_at IS NULL の条件で 1 回だけ通る。同じ名前があるときは何も変えない（鍵は残る）。
         const results = await db.batch([
           db.prepare(`INSERT INTO machines (id, user_id, name, key_hash, created_at, paused)
             SELECT ?, c.user_id, ?, ?, ?, 0 FROM machine_connect_codes c
             WHERE c.token_hash = ? AND c.used_at IS NULL AND c.revoked_at IS NULL AND c.expires_at > ?
+            AND (? = 0 OR (SELECT COUNT(*) FROM machines WHERE user_id = c.user_id AND revoked_at IS NULL) < ?)
             AND NOT EXISTS (SELECT 1 FROM machines m WHERE m.user_id = c.user_id AND m.name = ?)`)
-            .bind(machine.id, machine.name, machine.key_hash, machine.created_at, tokenHash, now, machine.name),
+            .bind(machine.id, machine.name, machine.key_hash, machine.created_at, tokenHash, now, limit, limit, machine.name),
           db.prepare(`UPDATE machine_connect_codes SET used_at = ?, machine_id = ?
             WHERE token_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? AND changes() = 1`)
             .bind(now, machine.id, tokenHash, now),
         ]);
         if (results[0]!.meta.changes === 1) return 'created';
-        const usable = await db.prepare(`SELECT 1 AS ok FROM machine_connect_codes c
-          WHERE c.token_hash = ? AND c.used_at IS NULL AND c.revoked_at IS NULL AND c.expires_at > ?
-          AND EXISTS (SELECT 1 FROM machines m WHERE m.user_id = c.user_id AND m.name = ?)`).bind(tokenHash, now, machine.name).first();
-        return usable ? 'duplicate' : 'invalid';
+        const usable = await db.prepare(`SELECT
+          (? > 0 AND (SELECT COUNT(*) FROM machines WHERE user_id = c.user_id AND revoked_at IS NULL) >= ?) AS limited
+          FROM machine_connect_codes c WHERE c.token_hash = ? AND c.used_at IS NULL AND c.revoked_at IS NULL AND c.expires_at > ?`)
+          .bind(limit, limit, tokenHash, now).first<{ limited: number }>();
+        return !usable ? 'invalid' : usable.limited ? 'limited' : 'duplicate';
       },
       async takeAnnouncement(machineId, now) {
         // 毎回の受け取りで呼ばれるので、まず読むだけで確かめ、お知らせが残っているときだけ書く。
@@ -180,10 +188,12 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
       findActiveByHash: (hash) => db.prepare(`SELECT * FROM machines m WHERE m.key_hash = ? AND m.revoked_at IS NULL
         AND (m.created_by_key_id IS NULL OR EXISTS (SELECT 1 FROM api_keys k
           WHERE k.id = m.created_by_key_id AND k.user_id = m.user_id AND k.revoked_at IS NULL))`).bind(hash).first<MachineRecord>(),
-      async create(machine) {
+      async create(machine, limit = 0) {
         return (await db.prepare(`INSERT INTO machines (id, user_id, name, key_hash, created_at, paused, created_by_key_id)
-          VALUES (?, ?, ?, ?, ?, 0, ?) ON CONFLICT(user_id, name) DO NOTHING`)
-          .bind(machine.id, machine.user_id, machine.name, machine.key_hash, machine.created_at, machine.created_by_key_id ?? null).run()).meta.changes === 1;
+          SELECT ?, ?, ?, ?, ?, 0, ?
+          WHERE ? = 0 OR (SELECT COUNT(*) FROM machines WHERE user_id = ? AND revoked_at IS NULL) < ?
+          ON CONFLICT(user_id, name) DO NOTHING`)
+          .bind(machine.id, machine.user_id, machine.name, machine.key_hash, machine.created_at, machine.created_by_key_id ?? null, limit, machine.user_id, limit).run()).meta.changes === 1;
       },
       async touch(id, now, load = null) {
         await db.prepare(`UPDATE machines SET last_seen_at = ?, running_count = COALESCE(?, running_count), capacity = COALESCE(?, capacity), box = ?

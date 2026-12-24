@@ -1,3 +1,4 @@
+import { machineLimitMessage } from './access';
 import prompt from '../shared/request-prompt.json';
 import type { PublicUser } from '../shared/auth';
 import { anyMachineLabel, checkCommandProblem, checkOutputMax, isLegacyReply, isSessionId, requestEffortGuide, requestEfforts, requestEventSummaryLines, requestEventSummaryMax, requestLeaseMinutes, requestModelGuide, requestModelLabels, requestModels, type CheckResult, type ClaudeRequest, type FinishRequest, type Machine, type RequestAuthor, type RequestEffort, type RequestModel } from '../shared/claude-requests';
@@ -16,11 +17,14 @@ export function newMachineSecret(): string {
   return 'xbm_' + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
-export async function registerMachine(stores: Stores, userId: string, name: string, now: string, createdByKeyId: string | null = null) {
+export async function registerMachine(stores: Stores, userId: string, name: string, now: string, createdByKeyId: string | null = null, limit = 0) {
   const secret = newMachineSecret();
   const machine: Machine = { id: crypto.randomUUID(), name: name.trim(), created_at: now, last_seen_at: null, paused: 0, revoked_at: null,
     running_count: 0, capacity: 1, box: 0 };
-  const created = await stores.machines.create({ ...machine, user_id: userId, key_hash: await hashApiKey(secret), created_by_key_id: createdByKeyId });
+  const created = await stores.machines.create({ ...machine, user_id: userId, key_hash: await hashApiKey(secret), created_by_key_id: createdByKeyId }, limit);
+  if (!created && limit > 0 && (await stores.machines.listActive(userId)).length >= limit) {
+    throw new RequestFailure(machineLimitMessage(limit), 403);
+  }
   if (!created) throw new RequestFailure('この名前は使われています。別の名前を付けてください。', 400);
   return { machine, secret };
 }

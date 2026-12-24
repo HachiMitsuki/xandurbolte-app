@@ -5,6 +5,8 @@ import type { InvitationPeek } from '../shared/teams';
 import { ApiError, authConfigApi, authRequest, connectApi, invitationApi, keyApi, passkeyApi, teamApi, updateApi } from './api';
 import { getPasskey, passkeyErrorMessage, passkeySupported } from './passkey';
 import { PasskeySettings } from './PasskeySettings';
+import { PasswordReset } from './PasswordReset';
+import { RecoveryCodeSettings } from './RecoveryCodeSettings';
 import { PasswordSettings } from './PasswordSettings';
 import { NoticeInbox } from './NoticeInbox';
 import { ThemeSettings } from './ThemeSettings';
@@ -47,7 +49,8 @@ export function App() {
   const [authConfig, setAuthConfig] = useState<AuthConfig>(restrictedConfig);
   const [acceptTerms, setAcceptTerms] = useState(false);
   const [checking, setChecking] = useState(true);
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [recoveryKey, setRecoveryKey] = useState(0);
+  const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -191,7 +194,7 @@ export function App() {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || mode === 'reset') return;
     setError('');
     const form = event.currentTarget;
     if (!form.checkValidity()) {
@@ -267,43 +270,48 @@ export function App() {
       <section className="auth-card" aria-labelledby="auth-title">
         <Logo />
         <p className="eyebrow">理想に向かう、今日の一歩。</p>
-        <h1 id="auth-title">{mode === 'login' ? 'ログイン' : 'アカウントを登録'}</h1>
-        <p className="auth-description">{mode === 'login' ? 'あなたのゴールへ。' : 'メールアドレスとパスワードで始めましょう。'}</p>
-        {inviteToken && invite?.token === inviteToken && <div className="invite-notice" role="status">
-          {invite.peek ? <><p>{invitationPeekText(invite.peek)}</p><p className="muted">{mode === 'login' ? 'ログインすると、参加の画面へ進みます。はじめての方は下の「登録する」から。' : '登録すると、そのままこのグループに入ります。'}</p></>
-            : invite.invalid ? <p>{invalidInvitationText}</p> : <p className="muted">招待を確かめています…</p>}
-        </div>}
-        <form onSubmit={submit} noValidate aria-busy={busy}>
-          <label htmlFor="email">メールアドレス</label>
-          <input id="email" name="email" type="email" inputMode="email" autoComplete="email"
-            placeholder="you@example.com" required maxLength={254} value={email}
-            onChange={(event) => setEmail(event.target.value)} disabled={busy} />
-          <label htmlFor="password">パスワード</label>
-          <input id="password" name="password" type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-            minLength={10} maxLength={200} required value={password} aria-describedby="password-hint"
-            onChange={(event) => setPassword(event.target.value)} disabled={busy} />
-          <p className="field-hint" id="password-hint">10〜200文字で入力してください。</p>
-          {mode === 'register' && usableInvite && <>
-            <label htmlFor="invite-display-name">グループでの表示名</label>
-            <input id="invite-display-name" name="display_name" autoComplete="nickname" required value={displayName}
-              aria-describedby="invite-display-name-hint" onChange={(event) => setDisplayName(event.target.value)} disabled={busy} />
-            <p className="field-hint" id="invite-display-name-hint">1〜64文字。グループのメンバーに見えます。</p>
-          </>}
-          {needsTermsConsent(authConfig, mode) && <div className="terms-consent">
-            <input id="accept-terms" name="accept_terms" type="checkbox" required checked={acceptTerms}
-              onChange={(event) => setAcceptTerms(event.target.checked)} disabled={busy} />
-            <label htmlFor="accept-terms"><a href={authConfig.terms_url} target="_blank" rel="noopener noreferrer">利用規約とプライバシーの案内</a>に同意する</label>
+        {mode === 'reset' ? <PasswordReset termsUrl={authConfig.terms_url} onBack={() => setMode('login')}
+          onSignedIn={(data) => signedIn(data, null)} /> : <>
+          <h1 id="auth-title">{mode === 'login' ? 'ログイン' : 'アカウントを登録'}</h1>
+          <p className="auth-description">{mode === 'login' ? 'あなたのゴールへ。' : 'メールアドレスとパスワードで始めましょう。'}</p>
+          {inviteToken && invite?.token === inviteToken && <div className="invite-notice" role="status">
+            {invite.peek ? <><p>{invitationPeekText(invite.peek)}</p><p className="muted">{mode === 'login' ? 'ログインすると、参加の画面へ進みます。はじめての方は下の「登録する」から。' : '登録すると、そのままこのグループに入ります。'}</p></>
+              : invite.invalid ? <p>{invalidInvitationText}</p> : <p className="muted">招待を確かめています…</p>}
           </div>}
-          {error && <p className="error-message" role="alert">{error}</p>}
-          <button className="primary-button" type="submit" disabled={busy}>
-            {busy ? '処理しています…' : mode === 'login' ? 'ログイン' : '登録してはじめる'}
-          </button>
-        </form>
-        {mode === 'login' && !inviteToken && passkeySupported() && <button className="goal-button passkey-login" type="button"
-          disabled={busy} onClick={() => void passkeyLogin()}>パスキーでログイン</button>}
-        <button className="switch-button" type="button" disabled={busy} onClick={() => {
-          setMode(mode === 'login' ? 'register' : 'login'); setError(''); setPassword('');
-        }}>{mode === 'login' ? 'はじめての方は登録する' : '登録済みの方はログイン'}</button>
+          <form onSubmit={submit} noValidate aria-busy={busy}>
+            <label htmlFor="email">メールアドレス</label>
+            <input id="email" name="email" type="email" inputMode="email" autoComplete="email"
+              placeholder="you@example.com" required maxLength={254} value={email}
+              onChange={(event) => setEmail(event.target.value)} disabled={busy} />
+            <label htmlFor="password">パスワード</label>
+            <input id="password" name="password" type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+              minLength={10} maxLength={200} required value={password} aria-describedby="password-hint"
+              onChange={(event) => setPassword(event.target.value)} disabled={busy} />
+            <p className="field-hint" id="password-hint">10〜200文字で入力してください。</p>
+            {mode === 'register' && usableInvite && <>
+              <label htmlFor="invite-display-name">グループでの表示名</label>
+              <input id="invite-display-name" name="display_name" autoComplete="nickname" required value={displayName}
+                aria-describedby="invite-display-name-hint" onChange={(event) => setDisplayName(event.target.value)} disabled={busy} />
+              <p className="field-hint" id="invite-display-name-hint">1〜64文字。グループのメンバーに見えます。</p>
+            </>}
+            {needsTermsConsent(authConfig, mode) && <div className="terms-consent">
+              <input id="accept-terms" name="accept_terms" type="checkbox" required checked={acceptTerms}
+                onChange={(event) => setAcceptTerms(event.target.checked)} disabled={busy} />
+              <label htmlFor="accept-terms"><a href={authConfig.terms_url} target="_blank" rel="noopener noreferrer">利用規約とプライバシーの案内</a>に同意する</label>
+            </div>}
+            {error && <p className="error-message" role="alert">{error}</p>}
+            <button className="primary-button" type="submit" disabled={busy}>
+              {busy ? '処理しています…' : mode === 'login' ? 'ログイン' : '登録してはじめる'}
+            </button>
+          </form>
+          {mode === 'login' && !inviteToken && passkeySupported() && <button className="goal-button passkey-login" type="button"
+            disabled={busy} onClick={() => void passkeyLogin()}>パスキーでログイン</button>}
+          {mode === 'login' && <button className="switch-button" type="button" disabled={busy}
+            onClick={() => { setMode('reset'); setError(''); setPassword(''); }}>パスワードを忘れた方</button>}
+          <button className="switch-button" type="button" disabled={busy} onClick={() => {
+            setMode(mode === 'login' ? 'register' : 'login'); setError(''); setPassword('');
+          }}>{mode === 'login' ? 'はじめての方は登録する' : '登録済みの方はログイン'}</button>
+        </>}
         {/* 別のタブ（パソコン版ではいつものブラウザ）で開き、手を動かしながら読めるようにする。 */}
         <a className="guide-link" href={guideHash} target="_blank" rel="noopener noreferrer">はじめての方へ：使い方の案内</a>
       </section>
@@ -367,7 +375,12 @@ export function App() {
               : route?.kind === 'join' ? <JoinScreen key={route.token} token={route.token} teams={teams} />
                 : <TeamListScreen teams={teams} />)
           : section === 'AI の口' ? <AiScreen onConnectGoal={(id) => setUser((current) => current ? { ...current, connect_goal_id: id, connect_goal_offered: true } : current)} />
-          : section === '設定' ? <><ThemeSettings /><PasskeySettings /><PasswordSettings email={user.email} /><SigningSettings /><NotificationSettings /></> : <section className="empty-state" aria-labelledby="preparing-title">
+          : section === '設定' ? <>
+            <ThemeSettings /><PasskeySettings />
+            <PasswordSettings email={user.email} onChanged={() => setRecoveryKey((key) => key + 1)} />
+            <RecoveryCodeSettings key={recoveryKey} />
+            <SigningSettings /><NotificationSettings />
+          </> : <section className="empty-state" aria-labelledby="preparing-title">
           <span className="empty-mark" aria-hidden="true">X</span>
           <p className="status-label">準備中</p>
           <h2 id="preparing-title">{section}を、ここから。</h2>

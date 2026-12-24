@@ -380,12 +380,12 @@ describe.each(['memory', 'D1 SQL'] as const)('だれでも登録できる設定 
       expect(fetcher).toHaveBeenCalledTimes(1);
     });
 
-    it('更新: 開いていないサーバーでは、だれでも今までどおり', async () => {
+    it('更新: 開いていないサーバーでは、許可リストがあれば一覧外の人は更新できない', async () => {
       const guest = await login('guest');
       const bindings = { ...updateEnv(), SIGNUP_MODE: undefined };
-      expect((await (await api('update/status', guest, 'GET', undefined, bindings)).json()).can_update).toBe(true);
-      expect((await api('update/apply', guest, 'POST', {}, bindings)).status).toBe(200);
-      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect((await (await api('update/status', guest, 'GET', undefined, bindings)).json()).can_update).toBe(false);
+      expect((await api('update/apply', guest, 'POST', {}, bindings)).status).toBe(403);
+      expect(fetcher).toHaveBeenCalledTimes(0);
     });
 
     it('Grok の API: 許可していない人は設定の確認より先に断られ、API を呼ばない。許可した人は通る', async () => {

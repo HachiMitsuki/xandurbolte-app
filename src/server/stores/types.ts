@@ -45,7 +45,15 @@ export interface SignupLimits {
   ipHash: string | null;
 }
 
+export type RecoveryCodeRecord = { user_id: string; code_hash: string; created_at: string } & (
+  { kind: 'self'; expires_at: null } | { kind: 'owner'; expires_at: string }
+);
+
 export interface UserStore {
+  recoveryCreatedAt(userId: string): Promise<string | null>;
+  /** 読んだあとでパスワードが変わっていたら、コードを作らず false。 */
+  saveRecoveryCode(readHash: string, code: RecoveryCodeRecord): Promise<boolean>;
+  findByRecoveryCode(codeHash: string, now: string): Promise<UserRecord | null>;
   findByEmail(email: string): Promise<UserRecord | null>;
   findById(id: string): Promise<UserRecord | null>;
   /**
@@ -53,8 +61,9 @@ export interface UserStore {
    * limits を渡すと、上限の確かめと追加を 1 つの書き込みで行い、上限に達していれば作らず false（理由は呼び出し側が数えて決める）。
    */
   create(user: UserRecord, limits?: SignupLimits | null): Promise<boolean>;
-  /** 今のハッシュが読んだときと同じなら、パスワードを替え、その人のログインを全部切り、session だけを足して true（1 回の書き込み）。 */
-  changePassword(readHash: string, next: PasswordHash, session: SessionRecord): Promise<boolean>;
+  /** 読んだときのハッシュが一致し、指定したコードがあればそれも有効なときだけ、
+   * パスワードと全ログインの入れ替え、本人用と持ち主用の復旧コードの削除を一度に行う。 */
+  changePassword(readHash: string, next: PasswordHash, session: SessionRecord, code?: { codeHash: string; now: string }): Promise<boolean>;
   /** 登録済みの全員の数。 */
   countAll(): Promise<number>;
   /** iso 以降（iso を含む）に作られた人の数。 */
@@ -186,7 +195,7 @@ export interface MachineStore {
   listActive(userId: string): Promise<Machine[]>;
   find(userId: string, id: string): Promise<MachineRecord | null>;
   findActiveByHash(hash: string): Promise<MachineRecord | null>;
-  create(machine: MachineRecord): Promise<boolean>;
+  create(machine: MachineRecord, limit?: number): Promise<boolean>;
   /** 最後に見に来た時刻と、箱の依頼を受け付けているかを書く（送ってこなければ 0）。load があれば今動かしている件数と上限も書く。 */
   touch(id: string, now: string, load?: MachineLoad): Promise<void>;
   pause(userId: string, id: string, paused: 0 | 1): Promise<boolean>;
@@ -199,11 +208,12 @@ export interface MachineConnectCodeRecord {
 export interface MachineConnectCodeStore {
   /** その人のまだ使える鍵を全部取り消してから、新しい 1 本を入れる（1 回の batch。生きている鍵は 1 人 1 本）。 */
   issue(code: MachineConnectCodeRecord, now: string): Promise<void>;
+  ownerEmail(tokenHash: string, now: string): Promise<string | null>;
   /**
-   * 使える鍵なら、パソコンの追加と鍵の消費を 1 回で行う。使えなければ invalid、同じ名前があれば duplicate（鍵は消費しない）。
+   * 使える鍵なら、パソコンの追加と鍵の消費を 1 回で行う。使えなければ invalid、同じ名前があれば duplicate、台数の上限なら limited（鍵は消費しない）。
    * machine.user_id は鍵の持ち主で決まるので、渡した値は使わない。
    */
-  redeem(tokenHash: string, machine: Omit<MachineRecord, 'user_id'>, now: string): Promise<'created' | 'invalid' | 'duplicate'>;
+  redeem(tokenHash: string, machine: Omit<MachineRecord, 'user_id'>, now: string, limit?: number): Promise<'created' | 'invalid' | 'duplicate' | 'limited'>;
   /** このパソコンの鍵にゴールがあり、まだお知らせしていなければ、印を付けてゴール ID と鍵の行の ID を 1 回だけ返す。 */
   takeAnnouncement(machineId: string, now: string): Promise<{ goal_id: string; code_id: string } | null>;
   /** 鍵の行に、テストの依頼の ID を書く（付け替えもこれ）。 */
@@ -321,7 +331,7 @@ export interface ApiKeyRecord extends ApiKey {
 export interface ApiKeyStore {
   listActive(userId: string): Promise<ApiKey[]>;
   findActiveByHash(hash: string): Promise<ApiKeyRecord | null>;
-  create(key: ApiKeyRecord): Promise<void>;
+  create(key: ApiKeyRecord, limit?: number): Promise<boolean>;
   touch(id: string, now: string): Promise<void>;
   revoke(userId: string, id: string, now: string): Promise<boolean>;
 }
@@ -356,7 +366,7 @@ export interface OAuthStore {
   /** コードの再使用を記録し、発行済みならその許可と API 鍵を止める。 */
   revokeReusedCode(codeHash: string, now: string): Promise<void>;
   /** API 鍵とトークンを一度に作る。コードの再使用が記録済みならどちらも作らず false。 */
-  createGrant(key: ApiKeyRecord, token: OAuthTokenRecord, codeHash: string): Promise<boolean>;
+  createGrant(key: ApiKeyRecord, token: OAuthTokenRecord, codeHash: string, limit?: number): Promise<boolean>;
   /** token が未取り消し・access が期限内・鍵が取り消されていないときだけ鍵を返す。 */
   findByAccessHash(hash: string, now: string): Promise<ApiKeyRecord | null>;
   /** refresh 側の同じ確かめ。 */

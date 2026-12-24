@@ -99,5 +99,9 @@ export const bundledMigrations: readonly { name: string; sql: string }[] = [
   {
     "name": "0026_password_attempts.sql",
     "sql": "-- パスワードの確かめの回数制限。足すだけで、既存の表と行は変えない。\n-- 確かめる前に 1 行足し、合っていたら消す（残るのは失敗だけ）。1 時間たった行は、次の確かめのときに消す。\n-- メール・回線（IP）はそのまま残さず、サーバーの乱数を混ぜた印（HMAC-SHA-256）だけを入れる。\n-- id は受け付けた順の番号。合っていたときに、あとから来た分まで消さないために使う（番号は使い回さない）。\nCREATE TABLE password_attempts (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  who_hash TEXT NOT NULL,\n  ip_hash TEXT NOT NULL,\n  created_at TEXT NOT NULL\n);\nCREATE INDEX idx_password_attempts_who ON password_attempts(who_hash, created_at);\nCREATE INDEX idx_password_attempts_ip ON password_attempts(ip_hash, created_at);\nCREATE INDEX idx_password_attempts_time ON password_attempts(created_at);\n"
+  },
+  {
+    "name": "0028_password_recovery.sql",
+    "sql": "-- パスワードを作り直すための印。本人と持ち主が 1 つずつ持てる。既存の表と行は変えない。\nCREATE TABLE password_recovery_codes (\n  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n  kind TEXT NOT NULL CHECK (kind IN ('self', 'owner')),\n  code_hash TEXT NOT NULL UNIQUE,\n  created_at TEXT NOT NULL,\n  expires_at TEXT,\n  PRIMARY KEY (user_id, kind),\n  CHECK ((kind = 'self' AND expires_at IS NULL) OR (kind = 'owner' AND expires_at IS NOT NULL))\n);\n"
   }
 ];

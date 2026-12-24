@@ -30,6 +30,7 @@ export interface McpContext {
   };
   /** 作れるゴールの数の上限（登録を開いたサーバーで、持ち主が許可していない人だけ。0 か無指定なら掛けない）。 */
   goalLimit?: number;
+  machineLimit?: number;
 }
 
 function toGoalWriteResult(goal: Goal): GoalWriteResult {
@@ -441,7 +442,7 @@ export async function callTool(stores: Stores, user: PublicUser, keyName: string
   }
   if (name === 'register_machine') {
     if (context.viaOAuth) throw new ToolFailure('ChatGPT などの接続（OAuth）からはパソコンを足せません。Yuirelay の画面の「パソコンを足す」から足してください。');
-    try { return await registerMachine(stores, userId, args.name as string, now, context.keyId ?? null); }
+    try { return await registerMachine(stores, userId, args.name as string, now, context.keyId ?? null, context.machineLimit); }
     catch (cause) { if (cause instanceof RequestFailure) throw new ToolFailure(cause.message); throw cause; }
   }
   if (name === 'list_claude_requests') {

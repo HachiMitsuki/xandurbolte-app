@@ -99,10 +99,15 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         if ([...codes.values()].some((c) => c.token_hash === code.token_hash)) throw new Error('Duplicate code');
         codes.set(code.id, { ...code, used_at: null, machine_id: null, announced_at: null, revoked_at: null, test_request_id: null });
       },
+      async ownerEmail(tokenHash, now) {
+        const code = [...codes.values()].find((c) => c.token_hash === tokenHash && !c.used_at && !c.revoked_at && c.expires_at > now);
+        return code ? users.get(code.user_id)?.email ?? null : null;
+      },
       // 確かめから追加まで await をはさまない（同時の引き換えでも 1 回だけ。D1 版の 1 回の batch と同じ）。
-      async redeem(tokenHash, machine, now) {
+      async redeem(tokenHash, machine, now, limit = 0) {
         const code = [...codes.values()].find((c) => c.token_hash === tokenHash);
         if (!code || code.used_at !== null || code.revoked_at !== null || !(code.expires_at > now)) return 'invalid';
+        if (limit > 0 && [...machines.values()].filter((m) => m.user_id === code.user_id && m.revoked_at === null).length >= limit) return 'limited';
         if ([...machines.values()].some((m) => m.user_id === code.user_id && m.name === machine.name)) return 'duplicate';
         if (machines.has(machine.id) || [...machines.values()].some((m) => m.key_hash === machine.key_hash)) throw new Error('Duplicate machine');
         machines.set(machine.id, { ...machine, user_id: code.user_id });
@@ -144,7 +149,8 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         }
         return copy(machine);
       },
-      async create(machine) {
+      async create(machine, limit = 0) {
+        if (limit > 0 && [...machines.values()].filter((m) => m.user_id === machine.user_id && m.revoked_at === null).length >= limit) return false;
         if ([...machines.values()].some((m) => m.user_id === machine.user_id && m.name === machine.name)) return false;
         if (machines.has(machine.id) || [...machines.values()].some((m) => m.key_hash === machine.key_hash)) throw new Error('Duplicate machine');
         machines.set(machine.id, { ...machine }); return true;

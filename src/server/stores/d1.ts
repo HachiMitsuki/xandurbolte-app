@@ -13,6 +13,8 @@ import { createD1PasskeyStore } from './passkeys-d1';
 import { createD1PasswordAttemptStore } from './password-attempts';
 import { signupLimitCondition, signupLimitValues } from './signup-limits';
 
+const usableCode = 'code_hash = ? AND (expires_at IS NULL OR expires_at > ?)';
+
 export function createD1Stores(db: D1Database): Stores {
   return {
     pushes: createD1PushStore(db),
@@ -32,9 +34,11 @@ export function createD1Stores(db: D1Database): Stores {
           .bind(userId).all<ApiKey>()).results;
       },
       findActiveByHash: (hash) => db.prepare('SELECT * FROM api_keys WHERE key_hash = ? AND revoked_at IS NULL').bind(hash).first<ApiKeyRecord>(),
-      async create(key) {
-        await db.prepare('INSERT INTO api_keys (id, user_id, name, key_hash, created_at, last_used_at, revoked_at) VALUES (?, ?, ?, ?, ?, NULL, NULL)')
-          .bind(key.id, key.user_id, key.name, key.key_hash, key.created_at).run();
+      async create(key, limit = 0) {
+        return (await db.prepare(`INSERT INTO api_keys (id, user_id, name, key_hash, created_at, last_used_at, revoked_at)
+          SELECT ?, ?, ?, ?, ?, NULL, NULL
+          WHERE ? = 0 OR (SELECT COUNT(*) FROM api_keys WHERE user_id = ? AND revoked_at IS NULL) < ?`)
+          .bind(key.id, key.user_id, key.name, key.key_hash, key.created_at, limit, key.user_id, limit).run()).meta.changes === 1;
       },
       async touch(id, now) {
         await db.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ? AND revoked_at IS NULL').bind(now, id).run();
@@ -65,13 +69,31 @@ export function createD1Stores(db: D1Database): Stores {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO NOTHING`).bind(...values)).run();
         return result.meta.changes === 1;
       },
-      async changePassword(readHash, next, session) {
-        // 新しいハッシュは毎回違う（塩が乱数）ので、この書き込みで替わったときだけ、後ろの 2 つが働く。
+      async recoveryCreatedAt(userId) {
+        return (await db.prepare("SELECT created_at FROM password_recovery_codes WHERE user_id = ? AND kind = 'self'")
+          .bind(userId).first<{ created_at: string }>())?.created_at ?? null;
+      },
+      async saveRecoveryCode(readHash, code) {
+        const result = await db.prepare(`INSERT INTO password_recovery_codes (user_id, kind, code_hash, created_at, expires_at)
+          SELECT id, ?, ?, ?, ? FROM users WHERE id = ? AND password_hash = ?
+          ON CONFLICT(user_id, kind) DO UPDATE SET code_hash = excluded.code_hash, created_at = excluded.created_at, expires_at = excluded.expires_at`)
+          .bind(code.kind, code.code_hash, code.created_at, code.expires_at, code.user_id, readHash).run();
+        return result.meta.changes === 1;
+      },
+      findByRecoveryCode: (hash, now) => db.prepare(`SELECT * FROM users WHERE id =
+        (SELECT user_id FROM password_recovery_codes WHERE ${usableCode})`).bind(hash, now).first<UserRecord>(),
+      async changePassword(readHash, next, session, code) {
+        // 読んでから使われたり、期限が来たりしたコードは通さない。
+        const condition = code ? ` AND EXISTS (SELECT 1 FROM password_recovery_codes WHERE user_id = users.id AND ${usableCode})` : '';
+        // 新しいハッシュは毎回違う（塩が乱数）ので、この書き込みで替わったときだけ後ろが働く。
         const changed = 'EXISTS (SELECT 1 FROM users WHERE id = ? AND password_hash = ?)';
         const results = await db.batch([
-          db.prepare('UPDATE users SET password_hash = ?, password_salt = ?, password_iterations = ? WHERE id = ? AND password_hash = ?')
-            .bind(next.hash, next.salt, next.iterations, session.user_id, readHash),
+          db.prepare('UPDATE users SET password_hash = ?, password_salt = ?, password_iterations = ? WHERE id = ? AND password_hash = ?' + condition)
+            .bind(next.hash, next.salt, next.iterations, session.user_id, readHash, ...(code ? [code.codeHash, code.now] : [])),
           db.prepare(`DELETE FROM sessions WHERE user_id = ? AND ${changed}`).bind(session.user_id, session.user_id, next.hash),
+          // パスワードを盗んだ人が先に作ったコードでも入り直せないように、両方消す。
+          db.prepare(`DELETE FROM password_recovery_codes WHERE user_id = ? AND ${changed}`)
+            .bind(session.user_id, session.user_id, next.hash),
           db.prepare(`INSERT INTO sessions (id, user_id, created_at, expires_at) SELECT ?, ?, ?, ? WHERE ${changed}`)
             .bind(session.id, session.user_id, session.created_at, session.expires_at, session.user_id, next.hash),
         ]);

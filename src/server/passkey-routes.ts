@@ -33,6 +33,45 @@ const site = (c: Context<AppEnv>) => {
 const userHandle = (userId: string) => toBase64url(new TextEncoder().encode(userId));
 const view = ({ id, name, rp_id, created_at, last_used_at }: PasskeyRecord): PasskeyView => ({ id, name, rp_id, created_at, last_used_at });
 
+type AssertionPurpose = 'login' | 'reset';
+export const assertionFields = ['id', 'client_data', 'auth_data', 'signature', 'user_handle'];
+
+export async function assertionOptions(c: Context<AppEnv>, now: () => Date, purpose: AssertionPurpose) {
+  const { rpId } = site(c);
+  const options: PasskeyLoginOptions = {
+    challenge: await createChallenge(await c.get('stores').passkeys.secret(), purpose, rpId, now()), rp_id: rpId,
+  };
+  return options;
+}
+
+/** ログインとパスワードの作り直しは、合言葉の用途だけを分ける。 */
+export async function verifyPasskey(c: Context<AppEnv>, now: () => Date, purpose: AssertionPurpose, data: Record<string, unknown>) {
+  const id = fromBase64url(data.id, PASSKEY_LIMITS.credentialId);
+  const clientData = fromBase64url(data.client_data, PASSKEY_LIMITS.clientData);
+  const authData = fromBase64url(data.auth_data, PASSKEY_LIMITS.authData);
+  const signature = fromBase64url(data.signature, PASSKEY_LIMITS.signature);
+  if (!id || !clientData || !authData || !signature) return null;
+  const stores = c.get('stores'), { rpId, origin } = site(c), time = now();
+  const passkey = await stores.passkeys.find(toBase64url(id));
+  if (!passkey || passkey.rp_id !== rpId || data.user_handle !== userHandle(passkey.user_id)) return null;
+  const challenge = readClientData(clientData, 'webauthn.get', origin);
+  if (challenge === null) return null;
+  const checked = await checkChallenge(await stores.passkeys.secret(), purpose, rpId, challenge, time);
+  if (!checked) return null;
+  const auth = await readAuthData(authData, rpId);
+  const publicKey = fromBase64url(passkey.public_key, PASSKEY_LIMITS.publicKey);
+  // 写しを作れる鍵かどうか（BE）は、登録のときから変わらない。
+  if (!auth || auth.backupEligible !== passkey.backup_eligible) return null;
+  if (!publicKey || !await verifyAssertion(publicKey, passkey.alg, signature, authData, clientData)) return null;
+  // 署名の回数: どちらかが 0 でなければ、前より大きいこと（鍵の写しが使われた疑いを断る）。
+  if ((passkey.sign_count !== 0 || auth.signCount !== 0) && !(auth.signCount > passkey.sign_count)) return null;
+  if (!await stores.passkeys.consumeChallenge(checked.hash, checked.expires_at, time.toISOString())) return null;
+  // 同時に来た 2 つや、読んだあとの登録し直しは、条件つきの 1 文でも確かめる。
+  if (!await stores.passkeys.use(passkey, auth.signCount, time.toISOString())) return null;
+  const user = await stores.users.findById(passkey.user_id);
+  return user ? { user, time } : null;
+}
+
 export function createPasskeyRoutes(now: () => Date, sessionUser: (env: Bindings | undefined, user: UserRecord) => SessionUser) {
   const app = new Hono<AppEnv>();
   const authenticate = sessionAuthentication(now);
@@ -110,43 +149,17 @@ export function createPasskeyRoutes(now: () => Date, sessionUser: (env: Bindings
   app.post('/auth/passkey/options', async (c) => {
     const data = await readBody(c, []);
     if (!data) return c.json({ error: invalidBody }, 400);
-    const { rpId } = site(c);
-    const options: PasskeyLoginOptions = {
-      challenge: await createChallenge(await c.get('stores').passkeys.secret(), 'login', rpId, now()), rp_id: rpId,
-    };
-    return c.json(options);
+    return c.json(await assertionOptions(c, now, 'login'));
   });
 
   app.post('/auth/passkey', async (c) => {
-    const data = await readBody(c, ['id', 'client_data', 'auth_data', 'signature', 'user_handle']);
+    const data = await readBody(c, assertionFields);
     if (!data) return c.json({ error: invalidBody }, 400);
     // 失敗は理由を分けない（どの鍵が登録してあるかを外から調べられないように）。
-    const failed = () => c.json({ error: loginFailed }, 401);
-    const id = fromBase64url(data.id, PASSKEY_LIMITS.credentialId);
-    const clientData = fromBase64url(data.client_data, PASSKEY_LIMITS.clientData);
-    const authData = fromBase64url(data.auth_data, PASSKEY_LIMITS.authData);
-    const signature = fromBase64url(data.signature, PASSKEY_LIMITS.signature);
-    if (!id || !clientData || !authData || !signature) return failed();
-    const stores = c.get('stores'), { rpId, origin } = site(c), time = now();
-    const passkey = await stores.passkeys.find(toBase64url(id));
-    if (!passkey || passkey.rp_id !== rpId || data.user_handle !== userHandle(passkey.user_id)) return failed();
-    const challenge = readClientData(clientData, 'webauthn.get', origin);
-    if (challenge === null) return failed();
-    const checked = await checkChallenge(await stores.passkeys.secret(), 'login', rpId, challenge, time);
-    if (!checked) return failed();
-    const auth = await readAuthData(authData, rpId);
-    const publicKey = fromBase64url(passkey.public_key, PASSKEY_LIMITS.publicKey);
-    // 写しを作れる鍵かどうか（BE）は、登録のときから変わらない。
-    if (!auth || auth.backupEligible !== passkey.backup_eligible) return failed();
-    if (!publicKey || !await verifyAssertion(publicKey, passkey.alg, signature, authData, clientData)) return failed();
-    // 署名の回数: どちらかが 0 でなければ、前より大きいこと（鍵の写しが使われた疑いを断る）。
-    if ((passkey.sign_count !== 0 || auth.signCount !== 0) && !(auth.signCount > passkey.sign_count)) return failed();
-    if (!await stores.passkeys.consumeChallenge(checked.hash, checked.expires_at, time.toISOString())) return failed();
-    // 同時に来た 2 つや、読んだあとの登録し直しは、条件つきの 1 文でも確かめる。
-    if (!await stores.passkeys.use(passkey, auth.signCount, time.toISOString())) return failed();
-    const user = await stores.users.findById(passkey.user_id);
-    if (!user) return failed();
-    const token = await createSession(stores.sessions, user.id, time);
+    const verified = await verifyPasskey(c, now, 'login', data);
+    if (!verified) return c.json({ error: loginFailed }, 401);
+    const { user, time } = verified;
+    const token = await createSession(c.get('stores').sessions, user.id, time);
     setCookie(c, SESSION_COOKIE, token, { ...SESSION_COOKIE_OPTIONS, maxAge: SESSION_MAX_AGE });
     return c.json({ user: sessionUser(c.env, user) });
   });

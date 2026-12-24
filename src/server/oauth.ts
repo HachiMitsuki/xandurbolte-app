@@ -1,8 +1,9 @@
+import { checkBody } from './body-limit';
 import { describeClient, describeGrant } from './auth-diagnostics';
 import { Hono, type Context } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import type { AppEnv, Bindings } from './app';
-import { ipBucket, readLimit, signupIpHash } from './access';
+import { freeKeyLimit, ipBucket, isSignupOpen, isTrusted, keyLimitMessage, reachedLimit, readLimit, signupIpHash } from './access';
 import { hashApiKey } from './keys';
 import { checkPassword, loginWaitMessage } from './password-check';
 import { createPasswordSession, hashSessionToken, SESSION_COOKIE, SESSION_COOKIE_OPTIONS, SESSION_MAX_AGE, validSessionToken } from './session';
@@ -353,6 +354,8 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
   app.post('/oauth/authorize', async (c) => {
     const origin = originOf(c);
     if (!fromOwnPage(c)) return errorPage(c, 403, 'この送信元からの操作は許可されていません', 'Yuirelay の画面から、もう一度やり直してください。');
+    const rejected = await checkBody(c);
+    if (rejected) return rejected;
     const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
     const text = (name: string) => { const value = form[name]; return typeof value === 'string' ? value : undefined; };
     const request = readAuthRequest(text);
@@ -382,6 +385,10 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
       if (!user) return consentPage(c, client, request, null, 401, 'ログインしてください。');
     }
 
+    const limit = isTrusted(c.env, user.email) ? 0 : freeKeyLimit(c.env);
+    if (limit && reachedLimit((await stores.apiKeys.listActive(user.id)).length, limit)) {
+      return errorPage(c, 403, '鍵を作れません', keyLimitMessage(limit));
+    }
     const code = randomToken(32);
     const created = now();
     await stores.oauth.createCode({
@@ -407,6 +414,8 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
     if (c.req.header('Content-Type')?.split(';')[0]?.trim().toLowerCase() !== 'application/x-www-form-urlencoded') {
       return fail('content_type', 'invalid_request', 'Content-Type は application/x-www-form-urlencoded にしてください。');
     }
+    const rejected = await checkBody(c);
+    if (rejected) return rejected;
     const form = new URLSearchParams(await c.req.text().catch(() => ''));
 
     clientId = form.get('client_id') ?? '';
@@ -483,6 +492,8 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
       if (record.used_at !== null) return rejectReuse('code_reused');
       if (!(record.expires_at > timestamp)) return invalidGrant('code_expired');
       if (resource !== undefined && !resourceAllowed(resource, origin)) return invalidGrant('resource_mismatch');
+      const owner = isSignupOpen(c.env) ? await stores.users.findById(record.user_id) : null;
+      const limit = isTrusted(c.env, owner?.email ?? '') ? 0 : freeKeyLimit(c.env);
       const tokenId = crypto.randomUUID();
       if (!await stores.oauth.consumeCode(codeHash, timestamp, tokenId)) return rejectReuse('consume_failed');
       const { access, refresh, record: hashes } = await issue();
@@ -490,7 +501,10 @@ export function createOAuthRoutes(now: () => Date, fetcher: typeof fetch) {
       const granted = await stores.oauth.createGrant({
         id: keyId, user_id: record.user_id, name: tidyClientName(record.client_name), key_hash: await hashApiKey(`unused_${randomToken(32)}`),
         created_at: timestamp, last_used_at: null, revoked_at: null,
-      }, { id: tokenId, api_key_id: keyId, client_id: clientId, ...hashes, created_at: timestamp, revoked_at: null } satisfies OAuthTokenRecord, codeHash);
+      }, { id: tokenId, api_key_id: keyId, client_id: clientId, ...hashes, created_at: timestamp, revoked_at: null } satisfies OAuthTokenRecord, codeHash, limit);
+      if (!granted && limit && reachedLimit((await stores.apiKeys.listActive(record.user_id)).length, limit)) {
+        return fail('key_limit', 'invalid_grant', keyLimitMessage(limit));
+      }
       if (!granted) return invalidGrant('grant_failed');
       return reply(200, tokenBody(access, refresh));
     }

@@ -1,3 +1,4 @@
+import { checkBody, jsonRequired } from './body-limit';
 import { Hono, type MiddlewareHandler } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { D1Database } from '@cloudflare/workers-types';
@@ -58,6 +59,8 @@ export interface Bindings {
   FREE_GOAL_LIMIT?: string;
   /** 無料の人（許可リスト外）が作れるグループの数（既定 3・0 は上限なし。登録を開いたときだけ効く）。 */
   FREE_TEAM_LIMIT?: string;
+  FREE_KEY_LIMIT?: string;
+  FREE_MACHINE_LIMIT?: string;
   UPDATE_GITHUB_TOKEN?: string;
   UPDATE_REPO_URL?: string;
   /** 合わせる枝の名前（既定 release。先行の枝 next を受け取る本番だけ next にする）。 */
@@ -131,6 +134,11 @@ export function createApp(options: PushRuntime & { stores?: Stores; now?: () => 
   app.use('/oauth/*', async (c, next) => {
     c.header('Cache-Control', 'no-store');
     c.header('X-Content-Type-Options', 'nosniff');
+    // この2つは各窓口の送信元・形式の確認直後に大きさを測る。
+    if (c.req.method !== 'POST' || !['/oauth/authorize', '/oauth/token'].includes(c.req.path)) {
+      const rejected = await checkBody(c);
+      if (rejected) return rejected;
+    }
     c.set('stores', options.stores ?? createD1Stores(c.env.DB));
     await next();
   });
@@ -138,18 +146,22 @@ export function createApp(options: PushRuntime & { stores?: Stores; now?: () => 
   app.use('/api/*', async (c, next) => {
     c.header('Cache-Control', 'no-store');
     c.header('X-Content-Type-Options', 'nosniff');
-    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(c.req.method)) {
+    const method = c.req.method;
+    let requireEmpty = false;
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
       const origin = c.req.header('Origin');
       if (origin !== undefined && origin !== new URL(c.req.url).origin) {
         return c.json({ error: 'この送信元からの操作は許可されていません。' }, 403);
       }
       const contentType = c.req.header('Content-Type')?.split(';')[0]?.trim().toLowerCase();
-      const emptyTick = c.req.method === 'POST' && c.req.path === '/api/push/tick' && !c.req.raw.body;
-      const needsJson = !emptyTick && (c.req.method !== 'DELETE' || (await c.req.text()).length > 0);
-      if (needsJson && contentType !== 'application/json') {
-        return c.json({ error: 'Content-Type に application/json を指定してください。' }, 415);
+      const emptyTick = method === 'POST' && c.req.path === '/api/push/tick' && !c.req.raw.body;
+      if (!emptyTick && contentType !== 'application/json') {
+        if (method !== 'DELETE') return jsonRequired(c);
+        requireEmpty = true;
       }
     }
+    const rejected = await checkBody(c, requireEmpty);
+    if (rejected) return rejected;
     c.set('stores', options.stores ?? createD1Stores(c.env.DB));
     await next();
   });
@@ -267,7 +279,7 @@ export function createApp(options: PushRuntime & { stores?: Stores; now?: () => 
   app.route('/api/update', createUpdateRoutes(now, options.fetch ?? fetch));
   app.route('/api', createSigningRoutes(now));
   app.route('/api', createPasskeyRoutes(now, sessionUser));
-  app.route('/api', createPasswordRoutes(now));
+  app.route('/api', createPasswordRoutes(now, sessionUser));
   app.route('/api', createGoalRoutes(now, options));
   app.route('/api/machine', createMachineRoutes(now, options));
   // ログインも鍵も要らない（つなぐ鍵がその代わり）。/api/machine/* の鍵の確かめの外に置く。

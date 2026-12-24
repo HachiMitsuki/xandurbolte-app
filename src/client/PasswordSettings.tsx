@@ -9,7 +9,7 @@ export function passwordProblem(current: string, next: string, again: string): s
   return next === again ? null : '新しいパスワードが 2 つで違っています。もう一度入力してください。';
 }
 
-export function PasswordSettings({ email }: { email: string }) {
+export function PasswordSettings({ email, onChanged }: { email: string; onChanged?: () => void }) {
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [again, setAgain] = useState('');
@@ -31,6 +31,7 @@ export function PasswordSettings({ email }: { email: string }) {
       setNext('');
       setAgain('');
       setDone(true);
+      onChanged?.();
     } catch (cause) {
       setError(!(cause instanceof ApiError) ? 'パスワードを変えられませんでした。もう一度お試しください。'
         : cause.status === 401 ? 'ログインが切れています。画面を開き直して、もう一度ログインしてください。' : cause.message);
@@ -43,10 +44,10 @@ export function PasswordSettings({ email }: { email: string }) {
   </>;
   return <section className="notification-settings" aria-busy={busy}>
     <div className="section-heading"><h2>パスワード</h2></div>
-    <p>変えると、この画面のほかは、すべての端末でログインが切れます。新しいパスワードでログインし直してください。</p>
+    <p>変えると、この画面のほかは、すべての端末でログインが切れます。復旧コードも使えなくなります。新しいパスワードでログインし直してください。</p>
     {error && <p role="alert" className="error-message">{error}</p>}
     {done && <div role="status">
-      <p><strong>パスワードを変えました。</strong>ほかの端末のログインは切りました。</p>
+      <p><strong>パスワードを変えました。</strong>ほかの端末のログインは切りました。復旧コードも使えなくなりました。下の「復旧コード」で作り直して控えてください。</p>
       <p className="field-hint">パスキー・AI アプリとの接続・パソコンは、そのままつながっています。だれかに使われた心配があるときは、上の「パスキー」と <a href="#/ai">「AI の口」</a>で、覚えのない物を消してください。</p>
     </div>}
     <form className="passkey-form" onSubmit={(event) => void submit(event)} noValidate>

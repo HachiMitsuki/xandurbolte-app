@@ -16,7 +16,7 @@ Cloudflare の環境変数（組み立てるときに渡す設定）の `UPDATE_
 
 ## 1 押しで更新する（任意）
 
-サーバーに GitHub の鍵を設定すると、帯の「今すぐ更新する」1 押しで写しの `release` を元に合わせられます。押せるのは、このサーバーにログインしている人ならだれでもです（グループの招待で入った人も押せます）。ただし、だれでも登録できる設定（`SIGNUP_MODE=open`）のサーバーでは、`ALLOWED_EMAILS` に入れた人だけです。設定しなくても、下の「更新のしかた」で更新できます。
+サーバーに GitHub の鍵を設定すると、帯の「今すぐ更新する」1 押しで写しの `release` を元に合わせられます。押せるのは `ALLOWED_EMAILS` に入れた人だけです。一覧が空で、登録を開いていない（`SIGNUP_MODE` が `open` 以外の）場合に限り、ログインした人はだれでも押せます。設定しなくても、下の「更新のしかた」で更新できます。
 
 1. GitHub の **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token** を開きます。
 2. Repository access は **Only select repositories** を選び、対象を**自分の写し1つだけ**にします。Permissions の **Contents** を **Read and write** にします。期限は短めに選び、切れたら鍵を作り直してください。
@@ -27,10 +27,8 @@ Cloudflare の環境変数（組み立てるときに渡す設定）の `UPDATE_
 
 10分待っても変わらなければ、Cloudflare の組み立ての様子を確かめてください。ボタンはもう一度押せます。失敗時は帯の案内と「GitHub で確かめる」から確認できます。「あとで」で帯を閉じるかアプリを離れると版の確認を止めますが、開始済みの GitHub の更新や Cloudflare の組み立ては取り消しません。
 
-**鍵が漏れると、写しを書き換えられ、変更がサーバーと（受付役を使っていれば）パソコンにまで届きます。** 対象は写し1つ・権限は Contents だけ・期限つきにしてください。漏れたと思ったら、GitHub の Fine-grained tokens でその鍵を取り消し、新しい鍵を設定し直してください。
-押せる人を絞りたいときは、鍵を設定しないでください（GitHub を開く形のままになります）。
-
-今は `.github` がありません。将来 `.github/workflows` を変える版では、**Workflows の書き込み権限**も必要です。その版の案内を確認してください。
+**鍵が漏れると、写しを書き換えられ、変更がサーバーと（受付役を使っていれば）パソコンにまで届きます。** 対象は写し1つ・権限は必要なものだけ・期限つきにしてください。漏れたと思ったら、GitHub の Fine-grained tokens でその鍵を取り消し、新しい鍵を設定し直してください。
+今の配布版には `.github/workflows/receiver-macos.yml` が入っています。写しの `.github/workflows` を変える更新では、GitHub の決まりで fine-grained の鍵に **Workflows の書き込み権限**も要るときがあります。必要のない版では足さなくてかまいません。1 押しが「GitHub の鍵が使えません」で止まったら、権限を足すよりも、GitHub で **Sync fork** を手で押すのがいちばん簡単です。（まだ実機で確かめていません）
 
 ## 更新のしかた
 

@@ -1,3 +1,4 @@
+import { freeKeyLimit, isTrusted, keyLimitMessage } from './access';
 import { Hono } from 'hono';
 import type { AppEnv } from './app';
 import type { Stores } from './stores/types';
@@ -10,12 +11,12 @@ export async function hashApiKey(secret: string): Promise<string> {
 }
 
 /** AI の鍵（xbk_＋乱数32バイトのbase64url＝43字）を作って保存する。返す secret は作ったときだけ見える。 */
-export async function createApiKey(stores: Stores, userId: string, name: string, timestamp: string): Promise<{ key: ApiKey; secret: string }> {
+export async function createApiKey(stores: Stores, userId: string, name: string, timestamp: string, limit = 0): Promise<{ key: ApiKey; secret: string } | null> {
   const secret = 'xbk_' + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const key: ApiKey = { id: crypto.randomUUID(), name, created_at: timestamp, last_used_at: null };
-  await stores.apiKeys.create({ ...key, user_id: userId, key_hash: await hashApiKey(secret), revoked_at: null });
-  return { key, secret };
+  const created = await stores.apiKeys.create({ ...key, user_id: userId, key_hash: await hashApiKey(secret), revoked_at: null }, limit);
+  return created ? { key, secret } : null;
 }
 
 export function createKeyRoutes(now: () => Date) {
@@ -26,8 +27,10 @@ export function createKeyRoutes(now: () => Date) {
     if (!isObject(data) || typeof data.name !== 'string' || !validText(data.name.trim(), 1, 64)) {
       return c.json({ error: '鍵の名前は前後の空白を除いて1〜64文字で入力してください。' }, 400);
     }
-    const { key, secret } = await createApiKey(c.get('stores'), c.get('goalUser')!.id, data.name.trim(), now().toISOString());
-    return c.json({ key, secret }, 201);
+    const user = c.get('goalUser')!;
+    const limit = isTrusted(c.env, user.email) ? 0 : freeKeyLimit(c.env);
+    const created = await createApiKey(c.get('stores'), user.id, data.name.trim(), now().toISOString(), limit);
+    return created ? c.json(created, 201) : c.json({ error: keyLimitMessage(limit) }, 403);
   });
   app.delete('/keys/:id', async (c) => {
     const revoked = await c.get('stores').apiKeys.revoke(c.get('goalUser')!.id, c.req.param('id'), now().toISOString());

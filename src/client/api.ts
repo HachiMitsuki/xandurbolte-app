@@ -76,6 +76,11 @@ export const passkeyApi = {
   loginOptions: () => goalRequest<PasskeyLoginOptions>('auth/passkey/options', 'POST', {}),
 };
 export const passwordApi = {
+  recoveryStatus: () => goalRequest<{ created_at: string | null }>('auth/password/recovery-code'),
+  createRecoveryCode: (password: string) => goalRequest<{ code: string; created_at: string }>('auth/password/recovery-code', 'POST', { password }),
+  reset: (code: string, password: string) => goalRequest<AuthResponse>('auth/password/reset', 'POST', { code, password }),
+  resetOptions: () => goalRequest<PasskeyLoginOptions>('auth/password/reset-passkey/options', 'POST', {}),
+  resetPasskey: (assertion: PasskeyAssertion, password: string) => goalRequest<AuthResponse>('auth/password/reset-passkey', 'POST', { ...assertion, password }),
   change: (current: string, password: string) => goalRequest<{ changed: true }>('auth/password', 'POST', { current, password }),
 };
 export const claudeApi = {

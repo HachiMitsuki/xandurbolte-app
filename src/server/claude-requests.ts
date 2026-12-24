@@ -1,3 +1,4 @@
+import { freeMachineLimit, isTrusted } from './access';
 import { backgroundPush, type PushRuntime } from './push-routes';
 import { Hono } from 'hono';
 import type { AppEnv } from './app';
@@ -22,7 +23,9 @@ export function createClaudeRoutes(now: () => Date, runtime: PushRuntime = {}) {
     if (!isObject(data) || Object.keys(data).some((k) => k !== 'name') || typeof data.name !== 'string' || !validText(data.name.trim(), 1, 64)) {
       return c.json({ error: 'パソコンの名前を1〜64文字で入力してください。' }, 400);
     }
-    return c.json(await registerMachine(c.get('stores'), c.get('goalUser')!.id, data.name, now().toISOString()), 201);
+    const user = c.get('goalUser')!;
+    const limit = isTrusted(c.env, user.email) ? 0 : freeMachineLimit(c.env);
+    return c.json(await registerMachine(c.get('stores'), user.id, data.name, now().toISOString(), null, limit), 201);
   });
   // パソコンをつなぐ鍵（xbc_）を作る。短い時間だけ・1 回だけ使える。作ったときだけ返す。生きている鍵は 1 人 1 本。
   app.post('/machine-connect-codes', async (c) => {

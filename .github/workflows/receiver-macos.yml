@@ -20,7 +20,8 @@ jobs:
       run:
         working-directory: receiver-rs
     steps:
-      - uses: actions/checkout@v4
+      # Actions are pinned to a commit: a tag can be moved to other code. Raise the commit and the version note together.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Rust targets
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
@@ -46,7 +47,7 @@ jobs:
           cd out
           shasum -a 256 xandurbolte-receiver-macos > xandurbolte-receiver-macos.sha256
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           # The name `gh run download -n receiver-macos` uses in RELEASING.md.
           name: receiver-macos
@@ -54,3 +55,8 @@ jobs:
             receiver-rs/out/xandurbolte-receiver-macos
             receiver-rs/out/xandurbolte-receiver-macos.sha256
           if-no-files-found: error
+
+      # After the upload, so the file can still be taken when only this check fails.
+      - name: Clean Mac receiver check
+        working-directory: .
+        run: bash scripts/mac/clean-check.sh receiver-rs/out/xandurbolte-receiver-macos

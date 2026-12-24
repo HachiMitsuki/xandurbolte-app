@@ -58,20 +58,21 @@ export function createD1OAuthStore(db: D1Database): OAuthStore {
         `).bind(now, codeHash),
       ]);
     },
-    async createGrant(key: ApiKeyRecord, token: OAuthTokenRecord, codeHash) {
+    async createGrant(key: ApiKeyRecord, token: OAuthTokenRecord, codeHash, limit = 0) {
       // 使用済みにしてから鍵を作るまでに再使用が判明した場合、両方の INSERT を止める。
       const [, inserted] = await db.batch([
         db.prepare(`
           INSERT INTO api_keys (id, user_id, name, key_hash, created_at, last_used_at, revoked_at)
           SELECT ?, ?, ?, ?, ?, NULL, NULL
           WHERE NOT EXISTS (SELECT 1 FROM oauth_codes WHERE code_hash = ? AND reused_at IS NOT NULL)
-        `).bind(key.id, key.user_id, key.name, key.key_hash, key.created_at, codeHash),
+            AND (? = 0 OR (SELECT COUNT(*) FROM api_keys WHERE user_id = ? AND revoked_at IS NULL) < ?)
+        `).bind(key.id, key.user_id, key.name, key.key_hash, key.created_at, codeHash, limit, key.user_id, limit),
         db.prepare(`
           INSERT INTO oauth_tokens (id, api_key_id, client_id, access_hash, access_expires_at, refresh_hash, refresh_expires_at, created_at, revoked_at)
           SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULL
-          WHERE NOT EXISTS (SELECT 1 FROM oauth_codes WHERE code_hash = ? AND reused_at IS NOT NULL)
+          WHERE changes() = 1
         `).bind(token.id, token.api_key_id, token.client_id, token.access_hash, token.access_expires_at,
-          token.refresh_hash, token.refresh_expires_at, token.created_at, codeHash),
+          token.refresh_hash, token.refresh_expires_at, token.created_at),
       ]);
       return inserted!.meta.changes === 1;
     },

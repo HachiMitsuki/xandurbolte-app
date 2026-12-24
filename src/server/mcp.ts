@@ -1,3 +1,4 @@
+import { checkBody } from './body-limit';
 import { describeCredential, originHost, safeUserAgent } from './auth-diagnostics';
 import { backgroundPush, type PushRuntime } from './push-routes';
 import { Hono } from 'hono';
@@ -9,7 +10,7 @@ import { isObject } from './goal-validation';
 import { callTool, InvalidToolArguments, mcpTools, readToolCall, ToolFailure } from './mcp-tools';
 import { dailyLimitMessage, logUnexpectedError } from './database-errors';
 import { RecordFailure } from './team-records';
-import { freeGoalLimit, isSignupOpen, isTrusted } from './access';
+import { freeMachineLimit, freeGoalLimit, isSignupOpen, isTrusted } from './access';
 import { GROK_BOT_POLL_MS, GROK_DEFAULT_DAILY_LIMIT, GROK_DEFAULT_MODEL, GROK_WAIT_MS } from './grok';
 
 const protocols = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -39,6 +40,8 @@ export function createMcpRoutes(now: () => Date, injectedStores?: Stores, option
       warn(403, 'origin_not_allowed');
       return c.json({ error: 'この送信元からの操作は許可されていません。' }, 403);
     }
+    const rejected = await checkBody(c);
+    if (rejected) return rejected;
     // 既存の鍵（xbk_）の失敗は今までどおり素の `Bearer`。鍵を付けていない呼び出しと、OAuth のトークン（xbo_）の失敗には、
     // OAuth の入口（resource_metadata）を添える。ChatGPT はこれを見てログイン画面を出す。
     const oauthChallenge = authorization === undefined || /^Bearer xbo_/i.test(authorization);
@@ -107,6 +110,7 @@ export function createMcpRoutes(now: () => Date, injectedStores?: Stores, option
       const result = await callTool(stores, user, key.name, timestamp, name, args, {
         keyId: key.id, viaOAuth,
         onSigning: () => backgroundPush(c, timestamp, options, true),
+        machineLimit: trusted ? 0 : freeMachineLimit(c.env),
         goalLimit: isSignupOpen(c.env) && !trusted ? freeGoalLimit(c.env) : 0,
         grok: {
           apiAllowed: trusted,

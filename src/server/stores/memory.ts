@@ -1,4 +1,4 @@
-import type { ApiKeyRecord, MachineRecord, OAuthClientRecord, OAuthCodeRecord, OAuthTokenRecord, SessionRecord, Stores, UserRecord } from './types';
+import type { ApiKeyRecord, MachineRecord, OAuthClientRecord, OAuthCodeRecord, OAuthTokenRecord, RecoveryCodeRecord, SessionRecord, Stores, UserRecord } from './types';
 import { createMemoryGrokQuestionStore } from './grok-memory';
 import { createMemoryGoalState, createMemoryGoalStores } from './goals-memory';
 import { createMemoryClaudeStores } from './claude-memory';
@@ -11,8 +11,13 @@ import { createMemoryPasswordAttemptStore } from './password-attempts';
 /** テストごとに独立した保管庫を作る。実際の DB や外部サービスは不要。 */
 export function createMemoryStores(): Stores {
   const users = new Map<string, UserRecord>();
+  const codes = new Map<string, RecoveryCodeRecord>();
+  const usableCode = (hash: string, now: string) => [...codes.values()].find((row) =>
+    row.code_hash === hash && (row.expires_at === null || row.expires_at > now));
   const sessions = new Map<string, SessionRecord>();
   const keys = new Map<string, ApiKeyRecord>();
+  const keyLimitHit = (userId: string, limit: number) => limit > 0 &&
+    [...keys.values()].filter((k) => k.user_id === userId && k.revoked_at === null).length >= limit;
   const machines = new Map<string, MachineRecord>();
   const oauthClients = new Map<string, OAuthClientRecord>();
   const oauthCodes = new Map<string, OAuthCodeRecord>();
@@ -82,7 +87,8 @@ export function createMemoryStores(): Stores {
         const token = code.grant_token_id && oauthTokens.get(code.grant_token_id);
         if (token) revokeGrant(token, now);
       },
-      async createGrant(key, token, codeHash) {
+      async createGrant(key, token, codeHash, limit = 0) {
+        if (keyLimitHit(key.user_id, limit)) return false;
         const code = oauthCodes.get(codeHash);
         if (code && code.reused_at !== null) return false;
         if (!users.has(key.user_id)) throw new Error('Unknown user ID');
@@ -132,10 +138,12 @@ export function createMemoryStores(): Stores {
           .map(({ id, name, created_at, last_used_at }) => ({ id, name, created_at, last_used_at }));
       },
       async findActiveByHash(hash) { return copy([...keys.values()].find((key) => key.key_hash === hash && key.revoked_at === null)); },
-      async create(key) {
+      async create(key, limit = 0) {
+        if (keyLimitHit(key.user_id, limit)) return false;
         if (!users.has(key.user_id)) throw new Error('Unknown user ID');
         if (keys.has(key.id) || [...keys.values()].some((item) => item.key_hash === key.key_hash)) throw new Error('Duplicate key');
         keys.set(key.id, { ...key });
+        return true;
       },
       async touch(id, now) { const key = keys.get(id); if (key && key.revoked_at === null) key.last_used_at = now; },
       async revoke(userId, id, now) {
@@ -161,12 +169,27 @@ export function createMemoryStores(): Stores {
         users.set(user.id, { ...user, signing_required: 0 });
         return true;
       },
-      async changePassword(readHash, next, session) {
+      async recoveryCreatedAt(userId) { return codes.get('self:' + userId)?.created_at ?? null; },
+      async saveRecoveryCode(readHash, code) {
+        if (users.get(code.user_id)?.password_hash !== readHash) return false;
+        const key = code.kind + ':' + code.user_id;
+        for (const [id, row] of codes) if (id !== key && row.code_hash === code.code_hash) throw new Error('Duplicate recovery code');
+        codes.set(key, { ...code });
+        return true;
+      },
+      async findByRecoveryCode(hash, now) {
+        const code = usableCode(hash, now);
+        return code ? copy(users.get(code.user_id)) : null;
+      },
+      async changePassword(readHash, next, session, code) {
         const user = users.get(session.user_id);
         if (!user || user.password_hash !== readHash) return false;
+        if (code && usableCode(code.codeHash, code.now)?.user_id !== user.id) return false;
         if (sessions.has(session.id)) throw new Error('Duplicate session ID');
         Object.assign(user, { password_hash: next.hash, password_salt: next.salt, password_iterations: next.iterations });
         for (const [id, old] of sessions) if (old.user_id === user.id) sessions.delete(id);
+        codes.delete('owner:' + user.id);
+        codes.delete('self:' + user.id);
         sessions.set(session.id, { ...session });
         return true;
       },

@@ -88,7 +88,7 @@ describe('1押しの更新 API', () => {
     expect(await safeBody(response)).toEqual({ error: '1 押しの更新は設定されていません。' });
     expect(fetcher).not.toHaveBeenCalled();
   });
-  it.each([undefined, '', 'guest@example.com', 'not-owner@example.com'])('ALLOWED_EMAILS が %j でも、ログインしていれば can_update は true で apply は GitHub に送る', async (allowed) => {
+  it.each([undefined, '', 'owner@example.com'])('ALLOWED_EMAILS が %j で本人を含むか空なら can_update は true で apply は GitHub に送る', async (allowed) => {
     env.ALLOWED_EMAILS = allowed;
     expect((await safeBody(await request('status'))).can_update).toBe(true);
     expect(fetcher).not.toHaveBeenCalled();
@@ -108,15 +108,13 @@ describe('1押しの更新 API', () => {
       expect(fetcher).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.objectContaining({ body: JSON.stringify({ branch: sent }) }));
     }
   });
-  it('招待で入った人（guest）も、許可リストになくても更新できる', async () => {
-    expect((await safeBody(await request('status', guestCookie))).can_update).toBe(true);
+  it('招待で入った人は一覧外なら更新できず、一覧が空なら更新できる', async () => {
+    expect((await safeBody(await request('status', guestCookie))).can_update).toBe(false);
+    expect((await request('apply', guestCookie)).status).toBe(403);
     expect(fetcher).not.toHaveBeenCalled();
-    const response = await request('apply', guestCookie);
-    expect(response.status).toBe(200);
-    expect(await safeBody(response)).toEqual({ result: 'started' });
-    expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://api.github.com/repos/my-name/my.repo_1/merge-upstream', expect.objectContaining({
-      method: 'POST', body: JSON.stringify({ branch: 'release' }),
-    }));
+    env.ALLOWED_EMAILS = '';
+    expect((await safeBody(await request('status', guestCookie))).can_update).toBe(true);
+    expect((await request('apply', guestCookie)).status).toBe(200);
     fetcher.mockClear();
     env.UPDATE_GITHUB_TOKEN = undefined;
     expect((await safeBody(await request('status', guestCookie))).can_update).toBe(false);

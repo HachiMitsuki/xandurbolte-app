@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import packageInfo from '../../package.json';
 import type { AppEnv, Bindings } from './app';
 import { sessionAuthentication } from './session-auth';
-import { isTrusted } from './access';
+import { canUpdate } from './access';
 
 const unavailable = 'GitHub につながりませんでした。しばらくしてからもう一度お試しください。';
 
@@ -25,12 +25,12 @@ export function createUpdateRoutes(now: () => Date, fetcher: typeof fetch) {
 
   app.get('/status', (c) => c.json({
     version: packageInfo.version,
-    can_update: isTrusted(c.env, c.get('goalUser')!.email) && updateRepository(c.env) !== null,
+    can_update: canUpdate(c.env, c.get('goalUser')!.email) && updateRepository(c.env) !== null,
   }));
 
   app.post('/apply', async (c) => {
-    // 登録を開いたサーバーでは、持ち主が許可した人だけが新しい版にできる（GitHub の鍵は持ち主の物）。
-    if (!isTrusted(c.env, c.get('goalUser')!.email)) return c.json({ error: '新しい版にできるのは、持ち主が許可した人だけです。' }, 403);
+    // 許可リストがあるときと登録を開いたときは、一覧の人だけが新しい版にできる（GitHub の鍵は持ち主の物）。
+    if (!canUpdate(c.env, c.get('goalUser')!.email)) return c.json({ error: '新しい版にできるのは、持ち主が許可した人だけです。' }, 403);
     const repository = updateRepository(c.env);
     const branch = updateBranch(c.env);
     if (!repository) return c.json({ error: '1 押しの更新は設定されていません。' }, 409);
