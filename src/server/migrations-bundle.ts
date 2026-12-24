@@ -103,5 +103,9 @@ export const bundledMigrations: readonly { name: string; sql: string }[] = [
   {
     "name": "0028_password_recovery.sql",
     "sql": "-- パスワードを作り直すための印。本人と持ち主が 1 つずつ持てる。既存の表と行は変えない。\nCREATE TABLE password_recovery_codes (\n  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n  kind TEXT NOT NULL CHECK (kind IN ('self', 'owner')),\n  code_hash TEXT NOT NULL UNIQUE,\n  created_at TEXT NOT NULL,\n  expires_at TEXT,\n  PRIMARY KEY (user_id, kind),\n  CHECK ((kind = 'self' AND expires_at IS NULL) OR (kind = 'owner' AND expires_at IS NOT NULL))\n);\n"
+  },
+  {
+    "name": "0029_gate_trial.sql",
+    "sql": "-- 出す係の試し用。見るだけの窓（VIEW）を 1 つ足すだけで、既存の表と行には触らない。\n-- 出す係は「足すだけ」と確かめられない文なので、持ち主の「出して」を待つ。本番には出さず、札を閉じて終わる。\nCREATE VIEW IF NOT EXISTS gate_trial_view AS SELECT 1 AS ok;\n"
   }
 ];
