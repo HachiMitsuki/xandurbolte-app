@@ -1,4 +1,11 @@
+import type { ApiKey } from '../shared/keys';
 import { localDate } from './today-view';
+
+/** 前の版でパソコンをつないだときの鍵らしい物への一言。名前だけでは決められないので、消すのは本人。 */
+export function oldReceiverKeyNote({ name, machine_id }: Pick<ApiKey, 'name' | 'machine_id'>): string | null {
+  return machine_id === null && name.startsWith('受け取り役（')
+    ? '前の版でパソコンをつないだときの鍵のようです。そのパソコンをもう外していれば、取り消してください。' : null;
+}
 
 export function keyScopeLabel(canRequest: 0 | 1): string {
   return canRequest ? '依頼も出せる' : '読み書きだけ';

@@ -3,7 +3,7 @@ import type { ApiKey, CreatedApiKey } from '../shared/keys';
 import { ApiError, connectApi, keyApi } from './api';
 import { GoalDialog } from './GoalDialog';
 import { KeyOptions, readKeyOptions } from './KeyOptions';
-import { keyExpiryLabel, keyNotice, keyScopeLabel, lastUsedLabel, mcpAddCommand } from './ai-view';
+import { keyExpiryLabel, keyNotice, keyScopeLabel, lastUsedLabel, mcpAddCommand, oldReceiverKeyNote } from './ai-view';
 import { MachinePanel } from './MachinePanel';
 
 /** 「PCとつなぐ」ゴールが無いとき（消した・上限で作れなかった）だけ出す、作り直しのボタン。 */
@@ -100,7 +100,7 @@ export function AiScreen({ onConnectGoal }: { onConnectGoal?: (id: string) => vo
       {!loading && !error && keys.length === 0 && <p className="muted">鍵はまだありません。「新しい鍵を作る」からはじめましょう。</p>}
       {keys.length > 0 && <table className="key-table"><thead><tr><th scope="col">鍵の名前</th><th scope="col">できること</th><th scope="col">期限</th><th scope="col">作った日</th><th scope="col">最後に使った</th><th scope="col"><span className="visually-hidden">操作</span></th></tr></thead>
         <tbody>{keys.map((key) => <tr key={key.id}>
-          <th scope="row">{key.name}</th>
+          <th scope="row">{key.name}{oldReceiverKeyNote(key) && <small className="muted key-note">{oldReceiverKeyNote(key)}</small>}</th>
           <td data-label="できること">{keyScopeLabel(key.can_request)}</td>
           <td data-label="期限">{keyExpiryLabel(key.expires_at, date)}</td>
           <td data-label="作った日"><time dateTime={key.created_at}>{new Date(key.created_at).toLocaleDateString('ja-JP')}</time></td>
@@ -109,7 +109,7 @@ export function AiScreen({ onConnectGoal }: { onConnectGoal?: (id: string) => vo
         </tr>)}</tbody></table>}
     </section>
     <ConnectGoalRestore onCreated={(id) => onConnectGoal?.(id)} />
-    <MachinePanel />
+    <MachinePanel onRevoked={() => { void refresh(); }} />
     <div className="ai-capabilities">
       <section><h2>AI が読める物（v1）</h2><ul><li>今日のToDo</li><li>ゴール 1 件（理想・本文・子・コメント）</li><li>ゴールの木</li><li>ゴールを言葉で探す</li><li>コメント一覧</li><li>パソコンの一覧・Claude への依頼</li></ul></section>
       <section><h2>AI が書ける物（v1）</h2><ul><li>ゴールを作る・名前と理想・状態・期限を直す</li><li>本文に書き足す・書き換える</li><li>完了にする・完了を取り消す</li><li>コメントを書く</li><li>今日のToDoに入れる・外す</li><li>パソコンを足す（依頼も出せる通常の鍵だけ）</li><li>パソコンを選んで Claude に頼む・依頼に返事する（依頼も出せる鍵だけ）</li></ul></section>

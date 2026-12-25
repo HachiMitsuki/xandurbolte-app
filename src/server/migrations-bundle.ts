@@ -115,5 +115,9 @@ export const bundledMigrations: readonly { name: string; sql: string }[] = [
   {
     "name": "0041_tutorial.sql",
     "sql": "-- 使い方のチュートリアルを、どこまで見たか。足すだけで、既存の表と行は変えない。\n-- NULL＝前から登録している人（自動では出さない）。1〜5＝次に出す画面。0＝見終わったか飛ばした。\n-- 前の版のサーバーに戻しても、この列を知らないまま動く（その間に登録した人は NULL になる）。\nALTER TABLE users ADD COLUMN tutorial_step INTEGER;\n"
+  },
+  {
+    "name": "0042_api_key_machine.sql",
+    "sql": "-- パソコンをつなぐときに自動で作った AI の鍵に、どのパソコンの物かを記録する。足すだけで、既存の行は変えない。\n-- パソコンを外すときに、この記録がある鍵だけを使えなくする（名前や作った時刻では推し量らない）。\n-- NULL＝人が作った鍵・OAuth の鍵・前の版でできた鍵。パソコンを外しても変えない。\nALTER TABLE api_keys ADD COLUMN machine_id TEXT;\nCREATE INDEX idx_api_keys_machine ON api_keys(machine_id) WHERE machine_id IS NOT NULL;\n"
   }
 ];

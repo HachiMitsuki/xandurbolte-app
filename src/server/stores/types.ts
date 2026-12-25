@@ -223,6 +223,7 @@ export interface MachineStore {
   /** 最後に見に来た時刻と、箱の依頼を受け付けているかを書く（送ってこなければ 0）。load があれば今動かしている件数と上限も書く。 */
   touch(id: string, now: string, load?: MachineLoad): Promise<void>;
   pause(userId: string, id: string, paused: 0 | 1): Promise<boolean>;
+  /** 外すと、そのパソコンの id を持つ同じ人の AI の鍵も使えなくする。返すのはパソコンを外せたか。 */
   revoke(userId: string, id: string, now: string): Promise<boolean>;
 }
 /** パソコンをつなぐ鍵（xbc_）。短い時間だけ・1 回だけ使える。元の文字列は持たない。 */
@@ -347,7 +348,9 @@ export interface RequestEventStore {
   notifyStale(userId: string, now: string, text: { before: string; after: string }): Promise<number>;
 }
 
-export interface ApiKeyRecord extends ApiKey {
+export interface ApiKeyRecord extends Omit<ApiKey, 'machine_id'> {
+  /** つなぐときに自動で作った鍵だけ、そのパソコンの id。ほかは省くか null。 */
+  machine_id?: string | null;
   user_id: string;
   key_hash: string;
   revoked_at: string | null;
@@ -356,6 +359,7 @@ export interface ApiKeyRecord extends ApiKey {
 export interface ApiKeyStore {
   listActive(userId: string): Promise<ApiKey[]>;
   findActiveByHash(hash: string): Promise<ApiKeyRecord | null>;
+  /** machine_id 付きの鍵は、そのパソコンが同じ人の物で外されていないときだけ入る。 */
   create(key: ApiKeyRecord, limit?: number): Promise<boolean>;
   touch(id: string, now: string): Promise<void>;
   revoke(userId: string, id: string, now: string): Promise<boolean>;

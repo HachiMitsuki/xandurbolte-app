@@ -1,7 +1,7 @@
 import { tutorialSteps } from '../shared/tutorial';
 import type { GoalSummary } from '../shared/goals';
 import type { ConnectView } from './connect-view';
-import { setupStorage } from './setup-view';
+import type { setupStorage } from './setup-view';
 
 // 使い方のチュートリアルの、画面の部品から切り離した決まり（出す人・進み方・文・カードの置き場所）。
 
@@ -13,6 +13,25 @@ export function readTutorialDone(storage: Store, userId: string): boolean {
 }
 export function saveTutorialDone(storage: Store, userId: string): void {
   try { storage?.setItem(doneKey(userId), 'done'); } catch { /* 記憶できなくても画面は止めない */ }
+}
+
+const stepKey = (userId: string) => `xandurbolte.tutorial-step.v1:${userId}`;
+/** まだサーバーへ届いたと確かめていない番号（1〜5）。無ければ・おかしければ null。 */
+export function readPendingStep(storage: Store, userId: string): number | null {
+  try {
+    const value = storage?.getItem(stepKey(userId)) ?? '';
+    return /^[1-9][0-9]*$/.test(value) && Number(value) <= tutorialSteps ? Number(value) : null;
+  } catch { return null; }
+}
+/** null で消す（空文字を入れる）。 */
+export function savePendingStep(storage: Store, userId: string, step: number | null): void {
+  try { storage?.setItem(stepKey(userId), step === null ? '' : String(step)); } catch { /* 記憶できなくても画面は止めない */ }
+}
+/** 始めるときに使う控え。サーバーの番号が 0 か null（別の端末で見終わった・前からの人）なら、控えは消して使わない。 */
+export function resumeStep(storage: Store, userId: string, saved: number | null): number | null {
+  if (saved) return readPendingStep(storage, userId);
+  savePendingStep(storage, userId, null);
+  return null;
 }
 
 export interface Tour {

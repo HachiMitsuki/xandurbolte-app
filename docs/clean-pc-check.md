@@ -20,7 +20,7 @@ Windows では `pwsh -File scripts/sandbox/auto-check.ps1`、Mac では `bash sc
 
 1. 未設定なら本人が `scripts/sandbox/enable-windows-sandbox.cmd` を開き、依頼が動いていない時に自分で再起動します。機能の有効化には管理者の許可が必要で、再起動すると実行中の依頼が止まります。
 2. `pwsh -File scripts/sandbox/new-sandbox-kit.ps1 -Installer public/downloads/Xandurbolte_x64-setup.exe` を実行し、表示された `xandurbolte-test.wsb` を開きます。
-3. 開いた `guide.txt` に沿い、確認専用のアカウントで「PCとつなぐ」から Claude Code にログインし、緑になるまで確認します。Codex は別の新しい環境でログインし、パソコン版から接続します。終了後は確認用の PC を一覧から外します。
+3. サンドボックスの中で開く手順のページ（いつもの Windows では、同じフォルダの `guide.txt`）に沿い、確認専用のアカウントで「PCとつなぐ」から Claude Code にログインし、緑になるまで確認します。Codex は別の新しい環境でログインし、パソコン版から接続します。終了後は確認専用のアカウントを消します（パソコンの登録も一緒に消えます）。
 4. SmartScreen は別途、まっさらな Windows のブラウザから配布物を保存して開き、警告を記録します。共有からの自動導入では表示が異なります。
 
 ## Mac

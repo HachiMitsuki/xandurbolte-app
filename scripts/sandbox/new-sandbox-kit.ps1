@@ -3,6 +3,7 @@
 Makes the folder used to walk through the first-time setup on a clean Windows (Windows Sandbox).
   <KitDir>\xb-in\        read-only inside the sandbox: the desktop installer, inside.ps1, guide.txt
   <KitDir>\xb-out\       writable inside the sandbox: inside.log, state.txt, receiver-*.log (read them on the host)
+  <KitDir>\guide.txt    the same steps, to keep open on the host beside the sandbox
   <KitDir>\xandurbolte-test.wsb            double-click (or Start-Process) to open the sandbox
   <KitDir>\enable-windows-sandbox.cmd      turns Windows Sandbox on (admin prompt once, restart by hand)
 
@@ -37,7 +38,7 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 Get-ChildItem -LiteralPath $inDir -Filter '*setup.exe' -File | ForEach-Object { Move-Item -LiteralPath $_.FullName -Destination ($_.FullName + '.old-' + (Get-Date -Format 'yyyyMMddHHmmss')) }
 Copy-Item -LiteralPath $Installer -Destination (Join-Path $inDir (Split-Path -Leaf $Installer)) -Force
 Copy-Item -LiteralPath (Join-Path $here 'inside.ps1') -Destination (Join-Path $inDir 'inside.ps1') -Force
-Copy-Item -LiteralPath (Join-Path $here 'guide.txt') -Destination (Join-Path $inDir 'guide.txt') -Force
+foreach ($to in $inDir, $KitDir) { Copy-Item -LiteralPath (Join-Path $here 'guide.txt') -Destination (Join-Path $to 'guide.txt') -Force }
 Copy-Item -LiteralPath (Join-Path $here 'enable-windows-sandbox.cmd') -Destination (Join-Path $KitDir 'enable-windows-sandbox.cmd') -Force
 
 $esc = { param([string]$s) [Security.SecurityElement]::Escape($s) }
@@ -73,3 +74,4 @@ $hash = (Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash
 Write-Output "OK kit=$KitDir"
 Write-Output "OK installer=$(Split-Path -Leaf $Installer) sha256=$hash"
 Write-Output "OK open: $wsbPath"
+Write-Output "OK guide: $(Join-Path $KitDir 'guide.txt')"

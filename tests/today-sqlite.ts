@@ -8,7 +8,7 @@ export const migrationFiles = ['0001_init.sql', '0002_goals.sql', '0003_today_to
   '0011_team_minutes.sql', '0012_grok_questions.sql', '0013_claude_request_haiku_effort.sql', '0014_open_signup.sql', '0015_request_events.sql', '0016_any_machine.sql', '0017_check_command.sql',
   '0018_machine_connect_codes.sql', '0019_connect_goal.sql', '0020_oauth.sql', '0021_push_notify.sql', '0022_request_signing.sql',
   '0023_machine_created_by_key.sql', '0024_request_box.sql', '0025_passkeys.sql', '0026_password_attempts.sql', '0028_password_recovery.sql', '0029_api_key_scope.sql',
-  '0040_admin_view.sql', '0041_tutorial.sql'];
+  '0040_admin_view.sql', '0041_tutorial.sql', '0042_api_key_machine.sql'];
 export function applyMigration(sqlite: DatabaseSync, file: string) {
   sqlite.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
 }

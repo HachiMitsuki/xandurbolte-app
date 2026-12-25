@@ -57,8 +57,21 @@ if ($app) {
     Write-Log 'RESULT=NG app-not-installed'
 }
 
+# Windows Sandbox has no Notepad (seen 2026-12-24), so Edge shows the guide (UTF-8 with BOM). Copied first: the
+# mapped folder is read-only. Starting is not opening: look for the window, and say so when it is not there.
 $guide = Join-Path $in 'guide.txt'
-if (Test-Path -LiteralPath $guide) { Start-Process -FilePath notepad.exe -ArgumentList ('"' + $guide + '"') }
+if (Test-Path -LiteralPath $guide) {
+    $page = Join-Path $env:TEMP 'yuirelay-guide.txt'
+    Copy-Item -LiteralPath $guide -Destination $page -Force
+    try { Start-Process -FilePath msedge.exe -ArgumentList '--no-first-run', ('"' + ([Uri]$page).AbsoluteUri + '"') -ErrorAction Stop }
+    catch { Write-Log ('guide: msedge did not start (' + $_.Exception.GetType().Name + ')') }
+    $shown = $null
+    for ($i = 0; $i -lt 10 -and -not $shown; $i++) {
+        Start-Sleep -Seconds 2
+        $shown = Get-Process -Name msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*Yuirelay*' } | Select-Object -First 1
+    }
+    if ($shown) { Write-Log 'GUIDE=OPEN' } else { Write-Log 'GUIDE=NG not shown; open guide.txt in the kit folder on the host' }
+}
 
 $receiverDir = Join-Path $env:LOCALAPPDATA 'xandurbolte-receiver'
 $stateFile = Join-Path $out 'state.txt'

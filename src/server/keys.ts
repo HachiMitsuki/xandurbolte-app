@@ -12,10 +12,10 @@ export async function hashApiKey(secret: string): Promise<string> {
 
 /** AI の鍵（xbk_＋乱数32バイトのbase64url＝43字）を作って保存する。返す secret は作ったときだけ見える。 */
 export async function createApiKey(stores: Stores, userId: string, name: string, timestamp: string, limit = 0,
-  { can_request = 1, expires_at = null }: Partial<Pick<ApiKey, 'can_request' | 'expires_at'>> = {}): Promise<{ key: ApiKey; secret: string } | null> {
+  { can_request = 1, expires_at = null, machine_id = null }: Partial<Pick<ApiKey, 'can_request' | 'expires_at' | 'machine_id'>> = {}): Promise<{ key: ApiKey; secret: string } | null> {
   const secret = 'xbk_' + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  const key: ApiKey = { id: crypto.randomUUID(), name, created_at: timestamp, last_used_at: null, can_request, expires_at };
+  const key: ApiKey = { id: crypto.randomUUID(), name, created_at: timestamp, last_used_at: null, can_request, expires_at, machine_id };
   const created = await stores.apiKeys.create({ ...key, user_id: userId, key_hash: await hashApiKey(secret), revoked_at: null }, limit);
   return created ? { key, secret } : null;
 }

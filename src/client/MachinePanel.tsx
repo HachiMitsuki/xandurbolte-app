@@ -8,12 +8,14 @@ import { MachineStatusBadge } from './StatusBadge';
 import { GoalDialog } from './GoalDialog';
 import { lastUsedLabel } from './ai-view';
 import { startPolling } from './polling';
-import { desktopConnectUrl, desktopNonce } from './desktop-connect';
+import { desktopConnectUrl } from './desktop-connect';
+import { useDesktopNonce } from './useDesktopNonce';
 import { expiresLabel, hhmm } from './connect-view';
+import { guideHash } from './nav-view';
 
 type Modal = { kind: 'add' } | { kind: 'revoke'; machine: Machine };
 const message = (cause: unknown) => cause instanceof ApiError ? cause.message : '処理に失敗しました。もう一度お試しください。';
-export function MachinePanel() {
+export function MachinePanel({ onRevoked }: { onRevoked?: () => void } = {}) {
   const [machines, setMachines] = useState<Machine[]>([]);
   const [modal, setModal] = useState<Modal | null>(null);
   const [busy, setBusy] = useState(false), [loading, setLoading] = useState(true);
@@ -21,8 +23,8 @@ export function MachinePanel() {
   // 「パソコンを足す」の窓: 受け取り役の配布の目録（undefined は読み込み中・null はまだ無い）・作った鍵の期限・写せなかったときの指示文。
   const [receiver, setReceiver] = useState<ReceiverManifest | null | undefined>(undefined);
   const [expires, setExpires] = useState<string | null>(null), [manual, setManual] = useState<string | null>(null);
-  // パソコン版（新しい版）の中だけ、合言葉が差し込まれて「このパソコンで受け取る」が出る（ConnectPanel と同じ）。
-  const [nonce, setNonce] = useState<string | null>(() => desktopNonce());
+  // パソコン版の中だけ「このパソコンで受け取る」が出る。
+  const nonce = useDesktopNonce();
   const mounted = useRef(false), locked = useRef(false), number = useRef(0);
   const polling = useRef<ReturnType<typeof startPolling> | null>(null);
   async function refresh() {
@@ -38,9 +40,7 @@ export function MachinePanel() {
       onError: (cause) => { if (mounted.current) { setError(message(cause)); setLoading(false); } },
     });
     polling.current = controller;
-    const sync = () => setNonce(desktopNonce());
-    window.addEventListener('xandurbolte-desktop', sync); sync();
-    return () => { mounted.current = false; number.current++; controller.stop(); polling.current = null; window.removeEventListener('xandurbolte-desktop', sync); };
+    return () => { mounted.current = false; number.current++; controller.stop(); polling.current = null; };
   }, []);
   // 鍵を渡して待っている間は、新しいパソコンが一覧に出るのを 10 秒おきに見る。
   useEffect(() => {
@@ -124,9 +124,10 @@ export function MachinePanel() {
         <div className="dialog-actions goal-actions"><button className="goal-button" onClick={close}>閉じる</button></div>
       </div> : <form onSubmit={(event) => {
         event.preventDefault(); const current = modal;
-        void run(async () => { await machineApi.revoke(current.machine.id); if (mounted.current) close(); });
+        void run(async () => { await machineApi.revoke(current.machine.id); onRevoked?.(); if (mounted.current) close(); });
       }}>
-        <p>「{modal.machine.name}」を外すと、この鍵は使えなくなります。待っている依頼は実行されず、動いている作業の結果も受け取れなくなります。</p>
+        <p>「{modal.machine.name}」を外すと、このパソコンの鍵と、つなぐときに自動で作られた AI の鍵（「受け取り役（…）」）が使えなくなります。待っている依頼は実行されず、動いている作業の結果も受け取れなくなります。</p>
+        <p className="muted">そのパソコンの Claude Code からゴールを読み書きする設定も動かなくなります。同じパソコンをつなぎ直すときは、先にその設定を消してください（<a href={guideHash} target="_blank" rel="noopener noreferrer">使い方の案内</a>の「やめるとき」）。1.25.0 までにつないだパソコンの AI の鍵は自動では消えないので、上の「あなたの鍵」で取り消してください。</p>
         {error && <p role="alert" className="error-message">{error}</p>}
         <div className="goal-actions dialog-actions"><button type="button" className="goal-button" disabled={busy} onClick={close}>やめる</button>
           <button className="goal-button danger" disabled={busy}>{busy ? '保存しています…' : '外す'}</button></div>

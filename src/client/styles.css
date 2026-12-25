@@ -420,6 +420,7 @@ input.today-check { width: 20px; height: 20px; padding: 0; margin: 0; accent-col
 .key-table th:last-child { width: 100px; }
 .key-table thead th { color: var(--muted); font-size: var(--text-note); font-weight: 500; }
 .key-table tbody th { font-weight: 600; }
+.key-table .key-note { display: block; margin-top: 4px; font-weight: 400; }
 .key-table tr:last-child > * { border-bottom: 0; }
 .ai-capabilities { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .ai-capabilities section { border: 1px solid var(--line); border-radius: 12px; padding: 16px; background: var(--surface); }

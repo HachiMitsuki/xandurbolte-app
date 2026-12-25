@@ -139,11 +139,13 @@ export function createMemoryStores(): Stores {
       async listActive(userId) {
         return [...keys.values()].filter((key) => key.user_id === userId && key.revoked_at === null)
           .sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id))
-          .map(({ id, name, created_at, last_used_at, can_request, expires_at }) => ({ id, name, created_at, last_used_at, can_request, expires_at }));
+          .map(({ id, name, created_at, last_used_at, can_request, expires_at, machine_id = null }) => ({ id, name, created_at, last_used_at, can_request, expires_at, machine_id }));
       },
       async findActiveByHash(hash) { return copy([...keys.values()].find((key) => key.key_hash === hash && key.revoked_at === null)); },
       async create(key, limit = 0) {
         if (keyLimitHit(key.user_id, limit)) return false;
+        const machine = key.machine_id ? machines.get(key.machine_id) : undefined;
+        if (key.machine_id && (!machine || machine.user_id !== key.user_id || machine.revoked_at !== null)) return false;
         if (!users.has(key.user_id)) throw new Error('Unknown user ID');
         if (keys.has(key.id) || [...keys.values()].some((item) => item.key_hash === key.key_hash)) throw new Error('Duplicate key');
         keys.set(key.id, { ...key });

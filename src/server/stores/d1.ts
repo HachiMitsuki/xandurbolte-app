@@ -33,15 +33,19 @@ export function createD1Stores(db: D1Database): Stores {
     passwordAttempts: createD1PasswordAttemptStore(db),
     apiKeys: {
       async listActive(userId) {
-        return (await db.prepare('SELECT id, name, created_at, last_used_at, can_request, expires_at FROM api_keys WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC, id')
+        return (await db.prepare('SELECT id, name, created_at, last_used_at, can_request, expires_at, machine_id FROM api_keys WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC, id')
           .bind(userId).all<ApiKey>()).results;
       },
       findActiveByHash: (hash) => db.prepare('SELECT * FROM api_keys WHERE key_hash = ? AND revoked_at IS NULL').bind(hash).first<ApiKeyRecord>(),
       async create(key, limit = 0) {
-        return (await db.prepare(`INSERT INTO api_keys (id, user_id, name, key_hash, created_at, last_used_at, revoked_at, can_request, expires_at)
-          SELECT ?, ?, ?, ?, ?, NULL, NULL, ?, ?
-          WHERE ? = 0 OR (SELECT COUNT(*) FROM api_keys WHERE user_id = ? AND revoked_at IS NULL) < ?`)
-          .bind(key.id, key.user_id, key.name, key.key_hash, key.created_at, key.can_request, key.expires_at, limit, key.user_id, limit).run()).meta.changes === 1;
+        // パソコンに結び付く鍵は、作っている間に外されたら入れない（生きた鍵を残さないため、同じ文で確かめる）。
+        const machineId = key.machine_id ?? null;
+        return (await db.prepare(`INSERT INTO api_keys (id, user_id, name, key_hash, created_at, last_used_at, revoked_at, can_request, expires_at, machine_id)
+          SELECT ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?
+          WHERE (? = 0 OR (SELECT COUNT(*) FROM api_keys WHERE user_id = ? AND revoked_at IS NULL) < ?)
+            AND (? IS NULL OR EXISTS (SELECT 1 FROM machines WHERE id = ? AND user_id = ? AND revoked_at IS NULL))`)
+          .bind(key.id, key.user_id, key.name, key.key_hash, key.created_at, key.can_request, key.expires_at, machineId,
+            limit, key.user_id, limit, machineId, machineId, key.user_id).run()).meta.changes === 1;
       },
       async touch(id, now) {
         await db.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ? AND revoked_at IS NULL').bind(now, id).run();

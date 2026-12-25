@@ -6,6 +6,7 @@ import { GoalDialog } from './GoalDialog';
 import { KeyOptions, readKeyOptions } from './KeyOptions';
 import { keyNotice, mcpAddCommand } from './ai-view';
 import { guideHash } from './nav-view';
+import { useDesktopNonce } from './useDesktopNonce';
 
 const message = (cause: unknown) => cause instanceof ApiError ? cause.message : '処理に失敗しました。もう一度お試しください。';
 
@@ -25,6 +26,7 @@ export function SetupDialog({ onConnected, onLater, onClose, connectGoalId = nul
   const [error, setError] = useState('');
   const [copied, setCopied] = useState('');
   const locked = useRef(false);
+  const desktop = !!useDesktopNonce();
   const command = created ? mcpAddCommand(location.origin, created.secret) : '';
   const trimmed = name.trim();
 
@@ -48,8 +50,9 @@ export function SetupDialog({ onConnected, onLater, onClose, connectGoalId = nul
 
   return <GoalDialog title={created ? 'あと 1 歩です' : 'Claude とつなぐ'} busy={busy} onClose={close}>
     {!created && connectGoalId && onOpenConnect && !keyOnly ? <div className="setup-flow">
-      <p><strong>はじめは「PCとつなぐ」ゴールから。</strong>ゴールの木のいちばん上にあります。開いて「指示文をコピー」を押し、自分の Claude Code に貼るだけで、このパソコンで依頼を受け取る準備と AI の口（AI からゴールを読み書きする設定）が一緒に終わります。PowerShell を自分で開く必要はありません。</p>
-      <p className="muted">パソコン版（Windows）を使っているなら、同じゴールの「{desktopButtonLabel}」でも入れられます。Codex を使う人は、こちらだけです（{codexPasteStopped}）。{codexMacNote}</p>
+      <p><strong>はじめは「PCとつなぐ」ゴールから。</strong>ゴールの木のいちばん上にあります。{desktop ? `開いて「${desktopButtonLabel}」を押すだけで` : '開いて「指示文をコピー」を押し、自分の Claude Code に貼るだけで'}、このパソコンで依頼を受け取る準備と AI の口（AI からゴールを読み書きする設定）が一緒に終わります。PowerShell を自分で開く必要はありません。</p>
+      {desktop ? <p className="muted">Claude Code が無いパソコンでは、入れる所から案内します。Codex を使う人も、このボタンです。</p>
+        : <p className="muted">パソコン版（Windows）を使っているなら、同じゴールの「{desktopButtonLabel}」でも入れられます。Codex を使う人は、こちらだけです（{codexPasteStopped}）。{codexMacNote}</p>}
       <p className="muted">順を追った手順は、<a href={guideHash} target="_blank" rel="noopener noreferrer">はじめての方への使い方の案内</a>にあります。</p>
       <div className="goal-actions dialog-actions">
         <button className="goal-button" type="button" onClick={onLater}>あとで</button>

@@ -206,8 +206,14 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
           .bind(paused, userId, id).run()).meta.changes === 1;
       },
       async revoke(userId, id, now) {
-        return (await db.prepare('UPDATE machines SET revoked_at = ? WHERE user_id = ? AND id = ? AND revoked_at IS NULL')
-          .bind(now, userId, id).run()).meta.changes === 1;
+        const results = await db.batch([
+          db.prepare('UPDATE machines SET revoked_at = ? WHERE user_id = ? AND id = ? AND revoked_at IS NULL')
+            .bind(now, userId, id),
+          db.prepare(`UPDATE api_keys SET revoked_at = ?
+            WHERE user_id = ? AND machine_id = ? AND revoked_at IS NULL AND changes() = 1`)
+            .bind(now, userId, id),
+        ]);
+        return results[0]!.meta.changes === 1;
       },
     },
     claudeRequests: {

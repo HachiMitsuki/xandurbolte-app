@@ -177,7 +177,11 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
       },
       async revoke(userId, id, now) {
         const m = machines.get(id); if (!m || m.user_id !== userId || m.revoked_at !== null) return false;
-        m.revoked_at = now; return true;
+        m.revoked_at = now;
+        for (const key of keys.values()) {
+          if (key.user_id === userId && key.machine_id === id && key.revoked_at === null) key.revoked_at = now;
+        }
+        return true;
       },
     },
     claudeRequests: {

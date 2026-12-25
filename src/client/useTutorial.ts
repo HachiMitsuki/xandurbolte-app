@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SessionUser } from '../shared/auth';
 import { connectApi, goalApi, tutorialApi } from './api';
 import { setupStorage } from './setup-view';
-import { autoStep, goalFromHash, isTeamHash, nextTour, readTutorialDone, returnPlace, saveTutorialDone, startTour, tutorialGoal,
+import { createTutorialSaver } from './tutorial-save';
+import { autoStep, goalFromHash, isTeamHash, nextTour, readTutorialDone, resumeStep, returnPlace, saveTutorialDone, startTour, tutorialGoal,
   type Tour, type TutorialEvent } from './tutorial-view';
 
 /** 戻るボタンに履歴を積まずに、画面を移す。 */
@@ -35,6 +36,7 @@ export function useTutorial(user: SessionUser | null, { ready, requested, onStep
   const [tour, setTour] = useState<Tour | null>(null);
   const [notice, setNotice] = useState('');
   const runs = useRef(0);
+  const [saver] = useState(() => createTutorialSaver(tutorialApi.save, setupStorage()));
   const userId = user?.id, saved = user?.tutorial_step ?? null, connectGoalId = user?.connect_goal_id ?? null;
 
   function start(step: number, replay: boolean, returnTo: string) {
@@ -43,16 +45,19 @@ export function useTutorial(user: SessionUser | null, { ready, requested, onStep
   }
   function save(step: number) {
     onStep(step);
-    void tutorialApi.save(step).catch(() => { /* 届かなくても使い続けられる。終わった印は、次に開いたときに送り直す */ });
+    // 届かなくても使い続けられる。端末の控えと「済み」の印で、次に開いたときに送り直す。
+    if (userId) saver.save(userId, step);
   }
 
-  useEffect(() => { setTour(null); setNotice(''); }, [userId]);
+  useEffect(() => { saver.setUser(userId ?? null); setTour(null); setNotice(''); }, [userId]);
 
   useEffect(() => {
     if (!userId || !ready || (tour && !requested)) return;
     const doneHere = readTutorialDone(setupStorage(), userId);
     if (saved && doneHere) save(0);
-    const step = autoStep(saved, doneHere);
+    const pending = resumeStep(setupStorage(), userId, saved);
+    const step = autoStep(pending ?? saved, doneHere);
+    if (pending && step) save(step);
     if (step || requested) start(step ?? 1, step === null, returnPlace(window.location.hash, step === null));
   }, [userId, saved, ready, requested]);
 

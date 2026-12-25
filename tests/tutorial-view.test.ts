@@ -96,7 +96,7 @@ describe('光らせる場所', () => {
     for (const view of ['waiting-machine', 'not-seen', 'testing', 'done', 'failed'] as const) expect(tourTargets(4, view, false, '')).toEqual(['connect']);
   });
   it('候補の名前は、どれも実際の画面に付いている', () => {
-    const source = ['GoalTree', 'GoalScreen', 'ConnectPanel', 'AiScreen', 'RecoveryCodeSettings']
+    const source = ['GoalTree', 'GoalScreen', 'ConnectPanel', 'ConnectStart', 'AiScreen', 'RecoveryCodeSettings']
       .map((name) => readFileSync(new URL(`../src/client/${name}.tsx`, import.meta.url), 'utf8')).join('\n').match(/data-tour=(?:"[^"]+"|\{[^}]+\})/g)!.join('\n');
     const names = [1, 2, 3, 4, 5].flatMap((step) => tourTargets(step, null, false, '#/goals'));
     expect(names).toHaveLength(11);
