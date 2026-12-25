@@ -15,6 +15,10 @@ export const mobileLabel = (section: Section) => section === '今日のToDo' ? '
 export const guideHash = '#/guide';
 export const isGuideHash = (hash: string) => /^#\/guide\/?$/.test(hash);
 
+/** 使い方のチュートリアルを、もう一度見る住所。 */
+export const tutorialHash = '#/tutorial';
+export const isTutorialHash = (hash: string) => /^#\/tutorial\/?$/.test(hash);
+
 export const adminHash = '#/admin';
 export const isAdminHash = (hash: string) => hash === adminHash;
 

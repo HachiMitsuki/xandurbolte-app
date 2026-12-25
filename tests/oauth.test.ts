@@ -7,7 +7,7 @@ import { createMemoryStores } from '../src/server/stores/memory';
 import { createSession } from '../src/server/session';
 import { hashPassword } from '../src/server/password';
 import type { Stores } from '../src/server/stores/types';
-import { applyMigration, migrationFiles, sqliteStores } from './today-sqlite';
+import { applyMigration, insertOldUser, migrationFiles, sqliteStores } from './today-sqlite';
 
 const origin = 'https://xandurbolte.example';
 const redirect = 'https://client.example/callback';
@@ -387,8 +387,8 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
     fixture = sqliteStores(migrationFiles.slice(0, index));
     stores = fixture.stores;
     app = createApp({ stores, now: () => now });
-    const user = { id: 'owner', email: 'owner@example.com', password_hash: '', password_salt: '', password_iterations: 100000, created_at: now.toISOString() };
-    await stores.users.create(user);
+    const user = { id: 'owner', email: 'owner@example.com', created_at: now.toISOString() };
+    insertOldUser(fixture.sqlite, user.id, user.created_at);
     const key = 'xbk_' + 'a'.repeat(43);
     const oldRefresh = 'xbr_' + 'b'.repeat(43);
     for (const id of ['old', 'oauth']) {

@@ -16,6 +16,8 @@ export interface SessionUser extends PublicUser {
   connect_goal_id: string | null;
   /** 「PCとつなぐ」ゴールを用意する手続きを済ませたか（上限で作れなかった場合も true）。 */
   connect_goal_offered: boolean;
+  /** 使い方のチュートリアル。1〜5＝次に出す画面・0＝見終わったか飛ばした・null＝前から登録している人。 */
+  tutorial_step: number | null;
 }
 
 export interface AuthResponse {

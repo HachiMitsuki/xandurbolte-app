@@ -163,13 +163,13 @@ export function createD1TeamStores(db: D1Database): Pick<Stores, 'teams' | 'team
         // ユーザーは使える招待があり、メールが新しく、（limits があれば）登録の上限に達していないときだけ作る。
         // 作れたときだけ招待を消費し、メンバーを足す。上限の確かめも同じ INSERT の中で行う（同時の申し込みでも超えない）。
         const results = await db.batch([
-          db.prepare(`INSERT INTO users (id, email, password_hash, password_salt, password_iterations, created_at, signup_ip_hash, terms_accepted_at)
-            SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM team_invitations i JOIN teams t ON t.id = i.team_id
+          db.prepare(`INSERT INTO users (id, email, password_hash, password_salt, password_iterations, created_at, signup_ip_hash, terms_accepted_at, tutorial_step)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM team_invitations i JOIN teams t ON t.id = i.team_id
               WHERE i.token_hash = ? AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ? AND t.deleted_at IS NULL)
               ${limits ? `AND ${signupLimitCondition}` : ''}
             ON CONFLICT(email) DO NOTHING`)
             .bind(user.id, user.email, user.password_hash, user.password_salt, user.password_iterations, user.created_at,
-              user.signup_ip_hash ?? null, user.terms_accepted_at ?? null, tokenHash, now, ...(limits ? signupLimitValues(limits) : [])),
+              user.signup_ip_hash ?? null, user.terms_accepted_at ?? null, user.tutorial_step ?? null, tokenHash, now, ...(limits ? signupLimitValues(limits) : [])),
           db.prepare(`UPDATE team_invitations SET used_at = ?, used_by = ?
             WHERE token_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? AND EXISTS (SELECT 1 FROM users WHERE id = ?)`)
             .bind(now, user.id, tokenHash, now, user.id),

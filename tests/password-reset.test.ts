@@ -87,7 +87,7 @@ describe.each(['memory', 'D1 SQL'] as const)('パスワードを作り直す (%s
   };
   const signedIn = async (response: Response) => {
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ user: { id: 'one', email, trusted: true, connect_goal_id: null, connect_goal_offered: false } });
+    expect(await response.json()).toEqual({ user: { id: 'one', email, trusted: true, connect_goal_id: null, connect_goal_offered: false, tutorial_step: null } });
     const header = response.headers.get('Set-Cookie')!;
     expect(header.includes('HttpOnly') && header.includes('Secure')).toBe(true);
     expect(await me(header.split(';')[0]!)).toBe(200);

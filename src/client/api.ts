@@ -6,6 +6,7 @@ import type { PasskeyAssertion, PasskeyLoginOptions, PasskeyRegistration, Passke
 import { normalizeAuthConfig, restrictedConfig } from './signup-view';
 import type { Goal, GoalSummary, GoalPatch, GoalComment } from '../shared/goals';
 import type { TodayTodo } from '../shared/today';
+import { tutorialSteps } from '../shared/tutorial';
 import type { ConnectStatus } from '../shared/connect-goal';
 import type { ReceiverManifest } from '../shared/connect-instructions';
 import type { ApiKey, CreatedApiKey } from '../shared/keys';
@@ -38,6 +39,11 @@ async function goalRequest<T>(path: string, method = 'GET', body?: unknown, sign
 export const termsNoticeApi = {
   get: () => goalRequest<{ show: boolean; version: string }>('terms-notice'),
   consent: (version: string) => goalRequest<{ consented_at: string }>('terms-notice', 'POST', { version }),
+};
+
+export const tutorialApi = {
+  /** どこまで見たか。1〜5＝次に出す画面・0＝見終わったか飛ばした。 */
+  save: (step: number) => goalRequest<void>('tutorial', 'POST', { step }),
 };
 
 type AdminUnlock = { token: string; expires_at: string };
@@ -254,5 +260,8 @@ export async function authRequest(action: 'me' | 'login' | 'register' | 'logout'
   // 「PCとつなぐ」の印が無い（古いサーバー）ときは、用意済みとみなして呼ばない。
   const connect_goal_id = 'connect_goal_id' in data.user && typeof data.user.connect_goal_id === 'string' ? data.user.connect_goal_id : null;
   const connect_goal_offered = 'connect_goal_offered' in data.user ? data.user.connect_goal_offered === true : true;
-  return { user: { id: data.user.id, email: data.user.email, trusted, connect_goal_id, connect_goal_offered } };
+  // チュートリアルの印が無い（古いサーバー）ときは、前から登録している人と同じ扱いにする。
+  const step = 'tutorial_step' in data.user ? data.user.tutorial_step : null;
+  const tutorial_step = typeof step === 'number' && Number.isInteger(step) && step >= 0 && step <= tutorialSteps ? step : null;
+  return { user: { id: data.user.id, email: data.user.email, trusted, connect_goal_id, connect_goal_offered, tutorial_step } };
 }

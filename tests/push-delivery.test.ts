@@ -8,7 +8,7 @@ import { addMinutes } from '../src/server/stores/claude-d1';
 import { createMemoryStores } from '../src/server/stores/memory';
 import type { Stores } from '../src/server/stores/types';
 import { appAuthor, type RequestEventPage, type RequestOverview } from '../src/shared/claude-requests';
-import { applyMigration, migrationFiles, sqliteStores } from './today-sqlite';
+import { applyMigration, insertOldUser, migrationFiles, sqliteStores } from './today-sqlite';
 
 const now = '2026-12-18T00:00:00.000Z';
 const at = (minutes: number) => addMinutes(now, minutes);
@@ -65,8 +65,8 @@ async function setup(stores: Stores) {
 it('表の更新時点の末尾から始める', async () => {
   const db = sqliteStores(migrationFiles.slice(0, migrationFiles.indexOf('0021_push_notify.sql')));
   try {
-    await createUsers(db.stores);
     // 当時の表へ直接入れる。今の依頼作成は 0022 の署名設定を読む。
+    for (const id of ['owner', 'other']) insertOldUser(db.sqlite, id, now);
     db.sqlite.prepare("INSERT INTO request_events(user_id, request_id, goal_id, machine_id, kind, summary, created_at) VALUES ('owner','old','goal','machine','done','結果',?)").run(now);
     for (const file of migrationFiles.slice(migrationFiles.indexOf('0021_push_notify.sql'))) applyMigration(db.sqlite, file);
     const { create, register, p } = await setup(db.stores);

@@ -118,7 +118,7 @@ export function GoalTree({ goals, selected, busy, onSelect, onCreate, onMove, ca
     <div className="tree-heading"><h1>ゴール</h1><span>{goals.length}</span></div>
     <label htmlFor="goal-search" className="visually-hidden">ゴール名で絞る</label>
     <input id="goal-search" type="search" placeholder="名前で絞る" value={query} onChange={(event) => setQuery(event.target.value)} />
-    {canEdit && <button className="goal-button add-root" onClick={onCreate} disabled={busy}>＋ 上のゴール</button>}
+    {canEdit && <button className="goal-button add-root" data-tour="create-goal" onClick={onCreate} disabled={busy}>＋ 上のゴール</button>}
     <ul className="tree-list" aria-label="ゴール一覧">
       {rows.map(({ goal, depth }) => <li key={goal.id}>
         <div className={`drop-gap ${over === `before-${goal.id}` ? 'drop-active' : ''}`} {...dropProps(`before-${goal.id}`, goal.parent_id, goal.id)} />

@@ -21,6 +21,7 @@ import { createSigningRoutes } from './request-signing';
 import { createPasskeyRoutes } from './passkey-routes';
 import { createAdminRoutes } from './admin-routes';
 import { createTermsRoutes } from './terms-routes';
+import { createTutorialRoutes } from './tutorial-routes';
 import { createGoalRoutes } from './goals';
 import { createUpdateRoutes } from './update';
 import { createMcpRoutes } from './mcp';
@@ -90,7 +91,8 @@ export type AppEnv = { Bindings: Bindings; Variables: { stores: Stores; goalUser
 const publicUser = ({ id, email }: UserRecord): PublicUser => ({ id, email });
 /** 登録・ログイン・me の応答用。trusted は持ち主が費用と鍵を預けている人かどうか。 */
 const sessionUser = (env: Bindings | undefined, user: UserRecord): SessionUser => ({ ...publicUser(user), trusted: isTrusted(env, user.email),
-  connect_goal_id: user.connect_goal_id ?? null, connect_goal_offered: !!user.connect_goal_offered_at });
+  connect_goal_id: user.connect_goal_id ?? null, connect_goal_offered: !!user.connect_goal_offered_at,
+  tutorial_step: user.tutorial_step ?? null });
 const invalidCredentials = 'メールアドレスまたはパスワードが正しくありません。';
 
 const signupLimitErrors = {
@@ -238,7 +240,7 @@ export function createApp(options: PushRuntime & { stores?: Stores; now?: () => 
     const password = await hashPassword(credentials.password);
     const user: UserRecord = {
       id: crypto.randomUUID(), email: credentials.email, password_hash: password.hash,
-      password_salt: password.salt, password_iterations: password.iterations, created_at: timestamp.toISOString(),
+      password_salt: password.salt, password_iterations: password.iterations, created_at: timestamp.toISOString(), tutorial_step: 1,
       ...(open ? { signup_ip_hash: ipHash, terms_accepted_at: timestamp.toISOString() } : {}),
     };
     const duplicate = { error: 'このメールアドレスはすでに登録されています。' };
@@ -311,6 +313,7 @@ export function createApp(options: PushRuntime & { stores?: Stores; now?: () => 
   app.route('/api', createPasswordRoutes(now, sessionUser));
   app.route('/api', createAdminRoutes(now));
   app.route('/api', createTermsRoutes(now));
+  app.route('/api', createTutorialRoutes(now));
   app.route('/api', createGoalRoutes(now, options));
   app.route('/api/machine', createMachineRoutes(now, options));
   // ログインも鍵も要らない（つなぐ鍵がその代わり）。/api/machine/* の鍵の確かめの外に置く。

@@ -111,5 +111,9 @@ export const bundledMigrations: readonly { name: string; sql: string }[] = [
   {
     "name": "0040_admin_view.sql",
     "sql": "CREATE TABLE terms_consents (\n  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n  version TEXT NOT NULL CHECK (length(version) = 10),\n  consented_at TEXT NOT NULL,\n  via TEXT NOT NULL CHECK (via IN ('signup', 'notice')),\n  PRIMARY KEY (user_id, version)\n);\n\n-- 見られた人が退会しても記録が消えないよう、users への参照は付けない。\n-- 残すのは日時と、だれの・どのゴールや依頼かを示す ID だけ。メールや見た中身は残さない。\nCREATE TABLE admin_view_logs (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  admin_user_id TEXT NOT NULL,\n  target_user_id TEXT,\n  what TEXT NOT NULL CHECK (what IN ('unlock', 'users', 'goals', 'requests')),\n  item_ids TEXT NOT NULL DEFAULT '[]',\n  viewed_at TEXT NOT NULL\n);\n"
+  },
+  {
+    "name": "0041_tutorial.sql",
+    "sql": "-- 使い方のチュートリアルを、どこまで見たか。足すだけで、既存の表と行は変えない。\n-- NULL＝前から登録している人（自動では出さない）。1〜5＝次に出す画面。0＝見終わったか飛ばした。\n-- 前の版のサーバーに戻しても、この列を知らないまま動く（その間に登録した人は NULL になる）。\nALTER TABLE users ADD COLUMN tutorial_step INTEGER;\n"
   }
 ];

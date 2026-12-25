@@ -5,7 +5,9 @@ import type { ReceiverManifest } from '../shared/connect-instructions';
 import { buildConnectInstructions } from '../shared/connect-instructions';
 import { ApiError, connectApi } from './api';
 import { desktopConnectUrl, desktopNonce } from './desktop-connect';
+import { markConnectReturn } from './connect-return';
 import { connectView, expiresLabel, hhmm, isWaitingView, type ConnectView } from './connect-view';
+import { setupStorage } from './setup-view';
 
 const message = (cause: unknown) => cause instanceof ApiError ? cause.message : '処理に失敗しました。もう一度お試しください。';
 const empty: ConnectStatus = { goal_id: null, code: null, machine: null, test: null };
@@ -14,7 +16,11 @@ const empty: ConnectStatus = { goal_id: null, code: null, machine: null, test: n
  * 「PCとつなぐ」ゴールの画面の上に出す、つなぐパネル。指示文をコピーして Claude Code に貼るか、
  * パソコン版の「このパソコンで受け取る」を押すと、受け取り役が入る。Codex の人はボタンだけ（文は connect-guide.ts）。
  */
-export function ConnectPanel({ onDone }: { onDone?: () => void }) {
+export function ConnectPanel({ onDone, onView, returned = false }: {
+  onDone?: () => void; onView?: (view: ConnectView) => void;
+  /** パソコン版のつなぐ画面から戻ってきた。結果が目に入るように、この欄まで送る。 */
+  returned?: boolean;
+}) {
   const [status, setStatus] = useState<ConnectStatus>(empty);
   const [receiver, setReceiver] = useState<ReceiverManifest | null | undefined>(undefined);
   const [now, setNow] = useState(() => new Date());
@@ -24,6 +30,7 @@ export function ConnectPanel({ onDone }: { onDone?: () => void }) {
   const lastExpires = useRef<string | null>(null);
   const mounted = useRef(true), doneReported = useRef(false);
   const loading = useRef(false);
+  const panel = useRef<HTMLElement>(null);
   // パソコン版（新しい版）の中だけ、合言葉が差し込まれてボタンが出る。差し込みは読み込みのあとなので出来事を聞く。
   const [nonce, setNonce] = useState<string | null>(() => desktopNonce());
   useEffect(() => {
@@ -56,6 +63,9 @@ export function ConnectPanel({ onDone }: { onDone?: () => void }) {
   // 緑になったら、ゴールの完了の印を読み直してもらう（1 回だけ）。
   useEffect(() => { if (view === 'done' && !doneReported.current) { doneReported.current = true; onDone?.(); } }, [view]);
 
+  useEffect(() => { if (loaded) onView?.(view); }, [loaded, view]);
+  useEffect(() => { if (loaded && returned) panel.current?.scrollIntoView({ block: 'center', behavior: 'auto' }); }, [loaded, returned]);
+
   async function copyInstructions() {
     if (busy || !receiver) return;
     setBusy(true); setError(''); setNote(''); setManual(null);
@@ -79,6 +89,7 @@ export function ConnectPanel({ onDone }: { onDone?: () => void }) {
       lastExpires.current = issued.expires_at;
       const target = desktopConnectUrl(issued.code, nonce);
       if (!target) throw new ApiError('このパソコン版では使えません。パソコン版を新しくしてください。', 0);
+      markConnectReturn(setupStorage(), status.goal_id, new Date());
       location.assign(target);
     } catch (cause) { if (mounted.current) setError(message(cause)); }
     finally { if (mounted.current) setBusy(false); }
@@ -90,15 +101,15 @@ export function ConnectPanel({ onDone }: { onDone?: () => void }) {
     catch (cause) { if (mounted.current) setError(message(cause)); }
     finally { if (mounted.current) setBusy(false); }
   }
-  const copyButton = (label: string, primary = true) => <button className={`goal-button${primary ? ' primary' : ''}`} disabled={busy} onClick={() => { void copyInstructions(); }}>{label}</button>;
+  const copyButton = (label: string, primary = true) => <button className={`goal-button${primary ? ' primary' : ''}`} data-tour="connect-copy" disabled={busy} onClick={() => { void copyInstructions(); }}>{label}</button>;
   // パソコン版の中ではボタンを出す。ふつうのブラウザでは、Codex の人にパソコン版のボタンを案内する（指示文は Claude Code だけ）。
   const desktopButton = nonce ? <div className="connect-desktop">
-    <div className="goal-actions"><button className="goal-button" disabled={busy} onClick={() => { void receiveHere(); }}>{desktopButtonLabel}（パソコン版）</button></div>
+    <div className="goal-actions"><button className="goal-button" data-tour="connect-desktop" disabled={busy} onClick={() => { void receiveHere(); }}>{desktopButtonLabel}（パソコン版）</button></div>
     <p className="muted">{desktopButtonNote}</p></div>
     : <p className="muted connect-codex">{codexBrowserNote} <a href="/downloads/Xandurbolte_x64-setup.exe" download>パソコン版（Windows）をダウンロード</a></p>;
   const name = status.machine?.name ?? '';
-  return <section className={`connect-panel${view === 'done' ? ' connect-done' : ''}`} aria-labelledby="connect-title" aria-busy={busy}>
-    <h2 id="connect-title">つなぐ</h2>
+  return <section className={`connect-panel${view === 'done' ? ' connect-done' : ''}`} aria-labelledby="connect-title" aria-busy={busy} data-tour="connect" ref={panel}>
+    <h2 id="connect-title">{view === 'done' ? <><span aria-hidden="true">✓ </span>つながりました</> : 'つなぐ'}</h2>
     {!loaded && <p className="muted" role="status">つなぐ状況を読み込んでいます…</p>}
     {loaded && view === 'preparing' && <p role="status">受け取り役の配布の準備中です。もうしばらくお待ちください。</p>}
     {view === 'idle' && <>
@@ -113,7 +124,7 @@ export function ConnectPanel({ onDone }: { onDone?: () => void }) {
       <p role="status">指示文の期限が切れました</p><div className="goal-actions">{copyButton('もう一度コピー')}</div>{desktopButton}</>}
     {view === 'waiting-machine' && <p role="status">パソコン（{name}）を足しました。受け取り役が最初に見に来るのを待っています…</p>}
     {view === 'not-seen' && <p role="status">パソコン（{name}）が見に来ていません。スリープしていないか、受け取り役が止まっていないかを見てください。</p>}
-    {view === 'testing' && <p role="status">つながりました（{name}）。{status.test?.status === 'signing' ? 'テストの依頼は署名待ちです。下の「Claude への依頼」で署名してください。' : 'テストの依頼を送りました（1〜2 分で返ります）'}</p>}
+    {view === 'testing' && <p className="connect-ok" role="status">パソコンが見つかりました（{name}）。{status.test?.status === 'signing' ? '確かめの依頼は署名待ちです。下の「Claude への依頼」で署名してください。' : 'つながりを確かめています。1〜2 分で「つながりました」に変わります。'}</p>}
     {view === 'done' && <>
       <p className="connect-ok" role="status">完了。ゴールの画面から Claude に頼めます。</p>
       <p className="muted">別のパソコンもつなぐときは、<a href="#/ai">「AI の口」</a>の「パソコンを足す」から（このゴールの緑はそのまま残ります）。</p></>}

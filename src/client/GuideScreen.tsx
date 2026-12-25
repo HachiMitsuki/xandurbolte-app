@@ -1,5 +1,6 @@
 import guide from '../../GUIDE.md?raw';
 import { GoalMarkdown } from './GoalEditor';
+import { tutorialHash } from './nav-view';
 
 /**
  * 初めての人の案内（Windows のパソコン版・2026-12-21・ゴール 8314247d）。
@@ -9,7 +10,8 @@ import { GoalMarkdown } from './GoalEditor';
  */
 export function GuideScreen() {
   return <main className="guide-page">
-    <nav className="guide-back" aria-label="もどる"><a href="#/today">← Yuirelay にもどる</a></nav>
+    <nav className="guide-back" aria-label="もどる"><a href="#/today">← Yuirelay にもどる</a>
+      <a href={tutorialHash}>画面を見ながら使い方を見る（チュートリアル）</a></nav>
     <article className="guide-article"><GoalMarkdown body={guide} /></article>
   </main>;
 }

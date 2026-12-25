@@ -63,14 +63,14 @@ export function createD1Stores(db: D1Database): Stores {
       findById: (id) => db.prepare('SELECT * FROM users WHERE id = ?').bind(id).first<UserRecord>(),
       async create(user, limits) {
         const values = [user.id, user.email, user.password_hash, user.password_salt,
-          user.password_iterations, user.created_at, user.signup_ip_hash ?? null, user.terms_accepted_at ?? null];
+          user.password_iterations, user.created_at, user.signup_ip_hash ?? null, user.terms_accepted_at ?? null, user.tutorial_step ?? null];
         // 上限があるときは、数えることと足すことを 1 つの文で行う（同時の申し込みでも上限を超えない）。
         // INSERT … SELECT に ON CONFLICT を付けるときは、SELECT に WHERE が要る（SQLite の構文の決まり）。
         const result = await (limits
-          ? db.prepare(`INSERT INTO users (id, email, password_hash, password_salt, password_iterations, created_at, signup_ip_hash, terms_accepted_at)
-            SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ${signupLimitCondition} ON CONFLICT(email) DO NOTHING`).bind(...values, ...signupLimitValues(limits))
-          : db.prepare(`INSERT INTO users (id, email, password_hash, password_salt, password_iterations, created_at, signup_ip_hash, terms_accepted_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO NOTHING`).bind(...values)).run();
+          ? db.prepare(`INSERT INTO users (id, email, password_hash, password_salt, password_iterations, created_at, signup_ip_hash, terms_accepted_at, tutorial_step)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${signupLimitCondition} ON CONFLICT(email) DO NOTHING`).bind(...values, ...signupLimitValues(limits))
+          : db.prepare(`INSERT INTO users (id, email, password_hash, password_salt, password_iterations, created_at, signup_ip_hash, terms_accepted_at, tutorial_step)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO NOTHING`).bind(...values)).run();
         return result.meta.changes === 1;
       },
       async recoveryCreatedAt(userId) {
@@ -127,6 +127,9 @@ export function createD1Stores(db: D1Database): Stores {
         if (mode === 'offer') return recorded!.meta.changes === 1 ? 'limited' : 'exists';
         return (await db.prepare('SELECT 1 AS ok FROM goals WHERE deleted_at IS NULL AND id = (SELECT connect_goal_id FROM users WHERE id = ?)')
           .bind(goal.user_id).first()) ? 'exists' : 'limited';
+      },
+      async saveTutorialStep(userId, step) {
+        await db.prepare('UPDATE users SET tutorial_step = ? WHERE id = ? AND tutorial_step > 0').bind(step, userId).run();
       },
       async countAll() {
         return (await db.prepare('SELECT COUNT(*) AS n FROM users').first<{ n: number }>())?.n ?? 0;
