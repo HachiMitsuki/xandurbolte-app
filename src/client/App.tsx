@@ -39,9 +39,13 @@ import { appVersion, appVersionText, updateBranch, updateRepoUrl, updateUpstream
 import { checkForUpdate } from './update-check';
 import { readDismissedVersion, saveDismissedVersion, shouldShowBanner } from './update-view';
 import { readSetup, saveSetup, setupStorage, shouldCheckSetup, shouldOfferSetup } from './setup-view';
-import { guideHash, isAdminHash, isGuideHash, mobileLabel, sectionFromHash, sectionIcons, sectionPaths, sections, type Section } from './nav-view';
+import { guideHash, isAdminHash, isGuideHash, isTutorialHash, mobileLabel, sectionFromHash, sectionIcons, sectionPaths, sections, type Section } from './nav-view';
 import { AdminEntry, AdminScreen } from './AdminScreen';
 import { GuideScreen } from './GuideScreen';
+import { GuideSettings } from './GuideSettings';
+import { Tutorial } from './Tutorial';
+import { useTutorial } from './useTutorial';
+import { takeConnectReturn } from './connect-return';
 import { invalidInvitationText, invitationPeekText, parseTeamHash, teamHash, teamListHash, validTeamText, type TeamRoute } from './team-view';
 import { Logo } from './Logo';
 
@@ -69,6 +73,9 @@ export function App() {
   const [route, setRoute] = useState<TeamRoute | null>(() => parseTeamHash(window.location.hash));
   const [guideOpen, setGuideOpen] = useState(() => isGuideHash(window.location.hash));
   const [adminOpen, setAdminOpen] = useState(() => isAdminHash(window.location.hash));
+  const [tutorialAsked, setTutorialAsked] = useState(() => isTutorialHash(window.location.hash));
+  const [offerFailed, setOfferFailed] = useState(false);
+  const [connectReturned, setConnectReturned] = useState(false);
   const [invite, setInvite] = useState<InviteState | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
@@ -88,11 +95,16 @@ export function App() {
 
   useEffect(() => {
     const changed = () => {
-      if (!window.location.hash || window.location.hash === '#') window.location.replace('#/today');
+      if (!window.location.hash || window.location.hash === '#') {
+        const goal = takeConnectReturn(setupStorage(), new Date());
+        if (goal) setConnectReturned(true);
+        window.location.replace(goal ? `#/goals/${goal}` : '#/today');
+      }
       setSection(sectionFromHash(window.location.hash));
       setRoute(parseTeamHash(window.location.hash));
       setGuideOpen(isGuideHash(window.location.hash));
       setAdminOpen(isAdminHash(window.location.hash));
+      setTutorialAsked(isTutorialHash(window.location.hash));
     };
     changed();
     window.addEventListener('hashchange', changed);
@@ -182,17 +194,26 @@ export function App() {
   useEffect(() => {
     if (!userId || user?.connect_goal_offered !== false) return;
     let active = true;
+    setOfferFailed(false);
     void connectApi.offer().then((result) => {
       if (active) setUser((current) => current && current.id === userId ? { ...current, connect_goal_id: result.goal_id, connect_goal_offered: true } : current);
-    }).catch(() => { /* 次に開いたときにもう一度 */ });
+    }).catch(() => { if (active) setOfferFailed(true); /* 用意は、次に開いたときにもう一度 */ });
     return () => { active = false; };
   }, [userId, user?.connect_goal_offered]);
 
-  // 初めて開いたとき（この端末に「済み・あとで」の記憶が無く、鍵が 1 本も無い）だけ、Claude とつなぐ流れを出す。
-  // 鍵の一覧は開いたときに 1 回だけ読む。自動の読み直しはしない。招待から参加している途中は邪魔しない。
+  // 新しく登録した人には、使い方のチュートリアルを 1 回だけ出す。上の用意でゴールの画面が作り直されるので、そのあとに始める。
+  // 招待から参加している途中と、案内を読んでいる間は邪魔しない。
   const joining = route?.kind === 'join';
+  const tutorial = useTutorial(user, {
+    ready: !!user && (user.connect_goal_offered || offerFailed) && !joining && !guideOpen, requested: tutorialAsked,
+    onStep: (tutorial_step) => setUser((current) => current && { ...current, tutorial_step }),
+  });
+
+  // 前から登録している人が初めて開いたとき（この端末に「済み・あとで」の記憶が無く、鍵が 1 本も無い）だけ、Claude とつなぐ流れを出す。
+  // 新しい人には、同じことをチュートリアルの 4 枚目で案内するので出さない。
+  // 鍵の一覧は開いたときに 1 回だけ読む。自動の読み直しはしない。招待から参加している途中は邪魔しない。
   useEffect(() => {
-    if (!user || !shouldCheckSetup(readSetup(setupStorage(), user.id), joining)) return;
+    if (!user || user.tutorial_step !== null || !shouldCheckSetup(readSetup(setupStorage(), user.id), joining)) return;
     let active = true;
     void keyApi.list().then(({ keys }) => {
       if (!active) return;
@@ -242,7 +263,7 @@ export function App() {
       // 招待付きの登録で入ったグループへ。返事にグループの ID が無いので、入ったばかりの一覧から名前で選ぶ。
       const joined = await teamApi.list().then(({ teams: list }) => list.find((team) => team.name === joining.peek?.team.name) ?? list[0]).catch(() => undefined);
       window.location.replace(joined ? teamHash(joined.id) : teamListHash);
-    } else if (!usableInvite) {
+    } else if (!usableInvite && !isTutorialHash(window.location.hash)) {
       setSection('今日のToDo');
       window.location.hash = '/today';
     }
@@ -378,7 +399,8 @@ export function App() {
         </div>
       </aside>
       <TermsNotice key={'terms-' + user.id} termsUrl={authConfig.terms_url}>
-        {setupOpen && <SetupDialog
+        {tutorial.tour ? <Tutorial tour={tutorial.tour} onNext={tutorial.next} onBack={tutorial.back} onSkip={tutorial.skip}
+          onEnd={tutorial.end} onOpenPlace={tutorial.openPlace} /> : setupOpen && <SetupDialog
           onConnected={() => saveSetup(setupStorage(), user.id, 'connected')}
           onLater={() => { saveSetup(setupStorage(), user.id, 'later'); setSetupOpen(false); }}
           onClose={() => setSetupOpen(false)}
@@ -394,6 +416,8 @@ export function App() {
         {section === '設定' && adminOpen ? <AdminScreen key={user.id} /> : <>
         {signingResult && <div className="notice-inbox" role="status">{signingResult}{' '}
           <button className="goal-button" onClick={() => setSigningResult('')}>閉じる</button></div>}
+        {tutorial.notice && <div className="notice-inbox" role="status">{tutorial.notice}{' '}
+          <button className="goal-button" onClick={tutorial.closeNotice}>閉じる</button></div>}
         {/* 隣どうしの目印（key）は必ず別にする。同じだと、画面を移るたびに古い枠が残って増える。 */}
         <RequestLanes key={'lanes-' + user.id} section={section} />
         <NoticeInbox key={'inbox-' + user.id} />
@@ -403,7 +427,8 @@ export function App() {
           onLater={() => { saveDismissedVersion(setupStorage(), latestVersion); setDismissedVersion(latestVersion); }} />}
         {section === '設定' && <header className="page-header"><p className="eyebrow">マイワークスペース</p><h1>{section}</h1></header>}
         {error && <p className="error-message" role="alert">{error}</p>}
-        {section === '今日のToDo' ? <TodayScreen today={today} teams={teams.teams} /> : section === 'ゴール' ? <GoalScreen key={user.connect_goal_id ?? 'none'} user={user} today={today} teams={teams.teams} />
+        {section === '今日のToDo' ? <TodayScreen today={today} teams={teams.teams} /> : section === 'ゴール' ? <GoalScreen key={user.connect_goal_id ?? 'none'} user={user} today={today} teams={teams.teams}
+          connectReturned={connectReturned} onTutorial={(event) => { if (event.kind === 'connect') setConnectReturned(false); tutorial.report(event); }} />
           : section === 'グループ' ? (route?.kind === 'team' ? <TeamGoalScreen key={route.teamId} user={user} teamId={route.teamId} goalId={route.goalId} teams={teams} today={today} />
             : route?.kind === 'chat' ? <TeamChatScreen key={route.teamId} user={user} teamId={route.teamId} teams={teams} />
             : route?.kind === 'minutes' ? <TeamMinutesScreen key={route.teamId} userId={user.id} teamId={route.teamId} minutesId={route.minutesId} teams={teams} />
@@ -412,9 +437,10 @@ export function App() {
                 : <TeamListScreen teams={teams} />)
           : section === 'AI の口' ? <AiScreen onConnectGoal={(id) => setUser((current) => current ? { ...current, connect_goal_id: id, connect_goal_offered: true } : current)} />
           : section === '設定' ? <>
+            <GuideSettings onReplay={tutorial.replay} />
             <ThemeSettings /><PasskeySettings />
             <PasswordSettings email={user.email} onChanged={() => setRecoveryKey((key) => key + 1)} />
-            <RecoveryCodeSettings key={recoveryKey} />
+            <RecoveryCodeSettings key={recoveryKey} onCreated={() => tutorial.report({ kind: 'recovery' })} />
             <SigningSettings /><NotificationSettings />
             <AdminEntry />
             <AccountDeletion onDeleted={() => signedOut(true)} />

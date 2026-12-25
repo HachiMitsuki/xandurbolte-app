@@ -13,13 +13,16 @@ import { GoalClaudeRequests } from './GoalClaudeRequests';
 import { ConnectPanel } from './ConnectPanel';
 import type { TeamListItem } from '../shared/teams';
 import { teamHash, writableTeams } from './team-view';
+import type { TutorialEvent } from './tutorial-view';
 
 const message = (error: unknown) => error instanceof ApiError ? error.message : '処理に失敗しました。もう一度お試しください。';
 const selectedFromHash = () => /^#\/goals\/([^/]+)$/.exec(window.location.hash)?.[1] ?? null;
 type Modal = { kind: 'create'; parentId: string | null } | { kind: 'move'; goal: Goal } | { kind: 'delete'; goal: Goal } | { kind: 'comment'; comment: GoalComment }
   | { kind: 'toTeam'; goal: Goal };
 
-export function GoalScreen({ user, today, teams = [] }: { user: SessionUser; today: TodayState; teams?: TeamListItem[] }) {
+export function GoalScreen({ user, today, teams = [], connectReturned = false, onTutorial }: {
+  user: SessionUser; today: TodayState; teams?: TeamListItem[]; connectReturned?: boolean; onTutorial?: (event: TutorialEvent) => void;
+}) {
   const [goals, setGoals] = useState<GoalSummary[]>([]);
   const [selected, setSelected] = useState(selectedFromHash);
   const [goal, setGoal] = useState<Goal | null>(null);
@@ -134,9 +137,11 @@ export function GoalScreen({ user, today, teams = [] }: { user: SessionUser; tod
     if (!modal || busy) return;
     const current = modal;
     if (current.kind === 'toTeam') { await moveToTeam(current.goal.id); return; }
+    let createdId = '';
     const saved = await run(async () => {
       if (current.kind === 'create') {
         const result = await goalApi.create(current.parentId, newTitle);
+        createdId = result.goal.id;
         navigate(result.goal.id);
       } else if (current.kind === 'move') {
         const parentId = parentChoice || null;
@@ -149,6 +154,7 @@ export function GoalScreen({ user, today, teams = [] }: { user: SessionUser; tod
       }
     });
     if (saved) setModal(null);
+    if (saved && createdId) onTutorial?.({ kind: 'goal', id: createdId, child: current.kind === 'create' && current.parentId !== null });
   }
   const modalTitle = modal?.kind === 'create' ? (modal.parentId ? '子ゴールを作る' : '上のゴールを作る')
     : modal?.kind === 'move' ? 'ゴールを移す' : modal?.kind === 'delete' ? 'ゴールを消す' : modal?.kind === 'toTeam' ? 'グループへ移す' : 'コメントを消す';
@@ -181,16 +187,18 @@ export function GoalScreen({ user, today, teams = [] }: { user: SessionUser; tod
           <GoalDueDate value={goal.due_date} busy={busy} onSave={(due_date) => patch({ due_date })} />
         </div>
         <div className="goal-actions main-actions">
-          <button className="goal-button" disabled={busy || today.loading || !!today.error} onClick={() => {
-            void run(async () => { if (inToday) await todayApi.remove(goal.id); else await todayApi.add(goal.id); });
+          <button className="goal-button" data-tour={inToday ? 'today-in' : 'today'} disabled={busy || today.loading || !!today.error} onClick={() => {
+            void run(async () => { if (inToday) await todayApi.remove(goal.id); else await todayApi.add(goal.id); })
+              .then((saved) => { if (saved && !inToday) onTutorial?.({ kind: 'today' }); });
           }}>{inToday ? '今日のToDoから外す' : '今日のToDoに入れる'}</button>
           <button className={goal.completed_at ? "goal-button" : "goal-button primary"} disabled={busy} onClick={() => { void patch({ completed: !goal.completed_at }); }}>{goal.completed_at ? '完了を取り消す' : '完了にする'}</button>
-          <button className="goal-button" disabled={busy} onClick={() => openCreate(goal.id)}>＋ 子ゴール</button>
+          <button className="goal-button" data-tour="create-child" disabled={busy} onClick={() => openCreate(goal.id)}>＋ 子ゴール</button>
           <button className="goal-button" disabled={busy} onClick={() => { setParentChoice(goal.parent_id ?? ''); setError(''); setModal({ kind: 'move', goal }); }}>移す</button>
           {movableTeams.length > 0 && <button className="goal-button" disabled={busy} onClick={() => { setTeamChoice(movableTeams[0]!.id); setTeamGoals(null); setTeamParent(''); setError(''); setModal({ kind: 'toTeam', goal }); }}>グループへ移す</button>}
           <button className="goal-button danger" disabled={busy} onClick={() => { setError(''); setModal({ kind: 'delete', goal }); }}>消す</button>
         </div>
-        {goal.id === user.connect_goal_id && <ConnectPanel onDone={() => { void refresh().catch(() => {}); }} />}
+        {goal.id === user.connect_goal_id && <ConnectPanel returned={connectReturned} onDone={() => { void refresh().catch(() => {}); }}
+          onView={(view) => onTutorial?.({ kind: 'connect', view })} />}
         <section className="goal-ideal" aria-labelledby="ideal-title"><h2 id="ideal-title">理想</h2><GoalEditor label="理想" value={goal.ideal} max={4000} multiline busy={busy} onSave={(ideal) => patch({ ideal })}>
           <span className={`ideal-text ${goal.ideal ? '' : 'muted'}`}>{goal.ideal || 'どんな状態になったら、うれしいですか？'}</span>
         </GoalEditor></section>

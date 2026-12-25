@@ -4,7 +4,7 @@ import { ApiError, passwordApi } from './api';
 const message = (cause: unknown) => !(cause instanceof ApiError) ? '復旧コードを用意できませんでした。もう一度お試しください。'
   : cause.status === 401 ? 'ログインが切れています。画面を開き直して、もう一度ログインしてください。' : cause.message;
 
-export function RecoveryCodeSettings() {
+export function RecoveryCodeSettings({ onCreated }: { onCreated?: () => void }) {
   const [created, setCreated] = useState<string | null>();
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
@@ -31,6 +31,7 @@ export function RecoveryCodeSettings() {
       setCode(data.code);
       setCopied('');
       setPassword('');
+      onCreated?.();
     } catch (cause) { setError(message(cause)); }
     finally { setBusy(false); }
   }
@@ -40,7 +41,7 @@ export function RecoveryCodeSettings() {
     catch { setCopied('コピーできませんでした。表示されたコードを選んでコピーしてください。'); }
   }
 
-  return <section className="notification-settings" aria-busy={busy}>
+  return <section className="notification-settings" aria-busy={busy} data-tour={created === undefined ? undefined : created ? 'recovery-has' : 'recovery'}>
     <div className="section-heading"><h2>復旧コード</h2></div>
     <p>パスワードを忘れたときに、1 回だけ作り直せます。コードを知っている人はパスワードを替えられるので、人に見せないでください。</p>
     {created === null && <p>まだ作っていません。今のうちに作って控えてください。</p>}
@@ -53,7 +54,7 @@ export function RecoveryCodeSettings() {
       <button type="submit" className="goal-button primary" disabled={busy || created === undefined}>
         {busy ? '処理しています…' : created ? '作り直す' : '復旧コードを作る'}</button>
     </form>
-    {code && <div className="key-secret invite-created">
+    {code && <div className="key-secret invite-created" data-tour="recovery-code">
       <div className="section-heading"><h3>作った復旧コード</h3>
         <button type="button" className="goal-button" disabled={busy} onClick={() => void copy()}>コピー</button></div>
       <pre tabIndex={0}><code>{code}</code></pre>

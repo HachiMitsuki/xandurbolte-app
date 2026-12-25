@@ -23,6 +23,8 @@ export interface UserRecord extends PublicUser {
   /** 「PCとつなぐ」ゴールの ID と、用意した時刻（空ならまだ用意していない）。古い行・メモリ版では無いことがある。 */
   connect_goal_id?: string | null;
   connect_goal_offered_at?: string | null;
+  /** 使い方のチュートリアル。1〜5＝次に出す画面・0＝見終わったか飛ばした・無いか null＝前から登録している人。 */
+  tutorial_step?: number | null;
 }
 
 export interface SessionRecord {
@@ -79,6 +81,8 @@ export interface UserStore {
    * recreate: 今のゴールが無い（消した）ときだけ新しく作り、付け替える。上限なら limited（何も変えない）、今のゴールがあれば exists。
    */
   offerConnectGoal(goal: Goal, goalLimit: number, mode: 'offer' | 'recreate'): Promise<'created' | 'limited' | 'exists'>;
+  /** 途中（1〜5）の人だけ書き換える。終わった印（0）と前からの人（null）は、遅れて届いた途中の番号でも戻らない。 */
+  saveTutorialStep(userId: string, step: number): Promise<void>;
 }
 
 export interface SessionStore {

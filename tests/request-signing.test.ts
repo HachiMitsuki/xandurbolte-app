@@ -11,7 +11,7 @@ import { defaultRequestText } from '../src/server/claude-service';
 import { readSignature } from '../src/server/request-signing';
 import { signingDraft } from '../src/server/stores/signing';
 import { desktopSignUrl, signingNonce, submitSigningHash, takeSigningHash } from '../src/client/desktop-signing';
-import { applyMigration, migrationFiles, sqliteStores } from './today-sqlite';
+import { applyMigration, insertOldUser, migrationFiles, sqliteStores } from './today-sqlite';
 
 const { n, e } = JSON.parse(readFileSync(new URL('../receiver-rs/src/testdata/test-signers.json', import.meta.url), 'utf8')).keys[0] as { n: string; e: string };
 const key_id = 'fe22d40d324e630e1d1b946145379dede416a0a3706243112714e9e720f301e2';
@@ -44,7 +44,7 @@ it('§1 の公開鍵・指紋と一致し、n は先頭ゼロなしの base64url
 it('0022 は既存の依頼、通知の参照、削除済みの末尾を含む通し番号を保つ', async () => {
   const db = sqliteStores(migrationFiles.slice(0, migrationFiles.indexOf('0022_request_signing.sql')));
   try {
-    await db.stores.users.create({ id: 'owner', email: 'owner@example.com', password_hash: '', password_salt: '', password_iterations: 100000, created_at: timestamp });
+    insertOldUser(db.sqlite, 'owner', timestamp);
     db.sqlite.exec(`
       INSERT INTO goals(id, user_id, title, created_at, updated_at) VALUES ('g','owner','題','t','t');
       INSERT INTO machines(id, user_id, name, key_hash, created_at) VALUES ('m','owner','PC',lower(hex(randomblob(32))),'t');

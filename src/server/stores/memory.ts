@@ -225,6 +225,10 @@ export function createMemoryStores(): Stores {
           return created ? 'created' : 'limited';
         });
       },
+      async saveTutorialStep(userId, step) {
+        const user = users.get(userId);
+        if (user?.tutorial_step) user.tutorial_step = step;
+      },
       async countAll() { return users.size; },
       async countCreatedSince(iso) { return [...users.values()].filter((user) => user.created_at >= iso).length; },
       async countCreatedSinceByIp(ipHash, iso) {

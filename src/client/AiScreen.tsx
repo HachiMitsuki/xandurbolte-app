@@ -16,7 +16,7 @@ function ConnectGoalRestore({ onCreated }: { onCreated: (id: string) => void }) 
     return () => { mounted.current = false; };
   }, []);
   if (!missing) return null;
-  return <section className="ai-keys connect-restore" aria-labelledby="connect-restore-title">
+  return <section className="ai-keys connect-restore" data-tour="connect-restore" aria-labelledby="connect-restore-title">
     <h2 id="connect-restore-title">PCとつなぐ</h2>
     <p className="muted">「PCとつなぐ」ゴールがありません。作ると、そのゴールの画面から、このパソコンに受け取り役を入れられます。</p>
     {error && <p className="error-message" role="alert">{error}</p>}

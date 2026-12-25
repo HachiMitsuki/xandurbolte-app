@@ -137,7 +137,7 @@ describe.each(['memory', 'D1 SQL'] as const)('だれでも登録できる設定 
       }
       const ok = await register({ email: 'owner@example.com', password }, { 'CF-Connecting-IP': ip }, { ...env, SIGNUP_MODE: undefined });
       expect(ok.status).toBe(201);
-      expect((await ok.json()).user).toEqual({ id: expect.any(String), email: 'owner@example.com', trusted: true, connect_goal_id: null, connect_goal_offered: false });
+      expect((await ok.json()).user).toEqual({ id: expect.any(String), email: 'owner@example.com', trusted: true, connect_goal_id: null, connect_goal_offered: false, tutorial_step: 1 });
       const saved = await stores.users.findByEmail('owner@example.com');
       expect(saved?.signup_ip_hash ?? null).toBeNull();
       expect(saved?.terms_accepted_at ?? null).toBeNull();
@@ -156,7 +156,7 @@ describe.each(['memory', 'D1 SQL'] as const)('だれでも登録できる設定 
     it('開いていれば許可リスト外でも登録でき、trusted は false・許可リストの人は true。同意の時刻が残る', async () => {
       const guest = await signup('Guest@Example.com');
       expect(guest.status).toBe(201);
-      expect((await guest.json()).user).toEqual({ id: expect.any(String), email: 'guest@example.com', trusted: false, connect_goal_id: null, connect_goal_offered: false });
+      expect((await guest.json()).user).toEqual({ id: expect.any(String), email: 'guest@example.com', trusted: false, connect_goal_id: null, connect_goal_offered: false, tutorial_step: 1 });
       const owner = await signup('owner@example.com');
       expect(owner.status).toBe(201);
       expect((await owner.json()).user.trusted).toBe(true);
@@ -341,9 +341,9 @@ describe.each(['memory', 'D1 SQL'] as const)('だれでも登録できる設定 
         const loggedIn = await app.request(`${origin}/api/auth/login`, json({ email, password }), bindings);
         expect(loggedIn.status).toBe(200);
         const body = await loggedIn.json();
-        expect(body.user).toEqual({ id: expect.any(String), email, trusted: expected, connect_goal_id: null, connect_goal_offered: false });
+        expect(body.user).toEqual({ id: expect.any(String), email, trusted: expected, connect_goal_id: null, connect_goal_offered: false, tutorial_step: 1 });
         const me = await app.request(`${origin}/api/auth/me`, { headers: { Cookie: loggedIn.headers.get('set-cookie')!.split(';')[0]! } }, bindings);
-        expect((await me.json()).user).toEqual({ id: body.user.id, email, trusted: expected, connect_goal_id: null, connect_goal_offered: false });
+        expect((await me.json()).user).toEqual({ id: body.user.id, email, trusted: expected, connect_goal_id: null, connect_goal_offered: false, tutorial_step: 1 });
       };
       await check(env, 'owner@example.com', true);
       await check(env, 'guest@example.com', false);

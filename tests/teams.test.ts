@@ -316,7 +316,7 @@ describe.each(['memory', 'D1 SQL'] as const)('グループ (%s)', (kind) => {
     const registered = await register({ ...credentials, invite: created.secret, display_name: '  新しい人  ' });
     expect(registered.status).toBe(201);
     const body = await registered.json();
-    expect(body).toEqual({ user: { id: expect.any(String), email: 'new@example.com', trusted: true, connect_goal_id: null, connect_goal_offered: false } });
+    expect(body).toEqual({ user: { id: expect.any(String), email: 'new@example.com', trusted: true, connect_goal_id: null, connect_goal_offered: false, tutorial_step: 1 } });
     const cookie = registered.headers.get('set-cookie')!.split(';')[0]!;
     const teams = await app.request(`${origin}/api/teams`, { headers: { Cookie: cookie } });
     expect((await teams.json()).teams).toEqual([{ id: team.id, name: '家族', role: 'viewer', display_name: '新しい人', created_at: team.created_at,
