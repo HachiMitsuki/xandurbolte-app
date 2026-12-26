@@ -26,11 +26,23 @@ pub const SETTINGS_FILE: &str = "claude-settings.json";
 /// A file rather than the JSON text itself, so that no quoting (Windows command line, pwsh -File, claude.ps1) can
 /// change it on the way.
 pub fn settings_file(dir: &Path) -> Result<PathBuf> {
-    let path = dir.join(SETTINGS_FILE);
-    if fs::read_to_string(&path).ok().as_deref() != Some(SETTINGS) {
+    write_settings(dir, SETTINGS_FILE, SETTINGS)
+}
+
+pub fn request_settings(dir: &Path, request: &Record) -> Result<PathBuf> {
+    if yes(request, "vouched") {
+        crate::vouch::run_settings(dir)
+    } else {
+        settings_file(dir)
+    }
+}
+
+pub fn write_settings(dir: &Path, name: &str, contents: &str) -> Result<PathBuf> {
+    let path = dir.join(name);
+    if fs::read_to_string(&path).ok().as_deref() != Some(contents) {
         // Written beside and renamed over, so a run starting at the same moment never reads a half-written file.
-        let tmp = dir.join(format!("{SETTINGS_FILE}.{}.tmp", std::process::id()));
-        let written = fs::write(&tmp, SETTINGS).and_then(|_| fs::rename(&tmp, &path));
+        let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
+        let written = fs::write(&tmp, contents).and_then(|_| fs::rename(&tmp, &path));
         if written.is_err() {
             let _ = fs::remove_file(&tmp);
             return Err(());
@@ -59,9 +71,14 @@ pub fn pwsh(config: &Record) -> Option<PathBuf> {
 pub fn extension(path: &str) -> String {
     Path::new(path).extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase()
 }
+pub fn command(config: &Record, path: &str, interactive: bool) -> Result<Command> {
+    let mut cmd = launcher(config, path, interactive)?;
+    cmd.env("YUIRELAY_RECEIVER", "1");
+    Ok(cmd)
+}
 /// macOS: Claude Code is a plain program (no .exe / .ps1 split), so the file is started as it is.
 #[cfg(target_os = "macos")]
-pub fn command(_config: &Record, path: &str, _interactive: bool) -> Result<Command> {
+fn launcher(_config: &Record, path: &str, _interactive: bool) -> Result<Command> {
     if Path::new(path).is_file() {
         Ok(Command::new(path))
     } else {
@@ -69,7 +86,7 @@ pub fn command(_config: &Record, path: &str, _interactive: bool) -> Result<Comma
     }
 }
 #[cfg(windows)]
-pub fn command(config: &Record, path: &str, interactive: bool) -> Result<Command> {
+fn launcher(config: &Record, path: &str, interactive: bool) -> Result<Command> {
     match extension(path).as_str() {
         "exe" => Ok(Command::new(path)),
         "ps1" => {
@@ -204,7 +221,7 @@ pub fn invoke(config: &Record, dir: &Path, request: &Record, key: &str) -> Value
     }
     let fallback = || failed(s(request, "claude_session_id"), "Claude could not run or returned invalid JSON.");
     let run = || -> Result<Value> {
-        let settings = settings_file(dir)?;
+        let settings = request_settings(dir, request)?;
         let mut cmd = command(config, s(config, "claude_path"), false)?;
         no_window(&mut cmd);
         cmd.args(args(request, false, &settings)).current_dir(s(config, "working_directory"));

@@ -150,7 +150,7 @@ describe.each(['memory', 'D1 SQL'] as const)('「PCとつなぐ」ゴール（%s
       const issued = new Date(now.getTime() + 30 * 60000).toISOString();
       const hash = '0'.repeat(63) + '1';
       await stores.machineConnectCodes.issue({ id: crypto.randomUUID(), user_id: 'owner', token_hash: hash, goal_id: otherGoal.id, created_at: now.toISOString(), expires_at: issued }, now.toISOString());
-      const machine = { id: crypto.randomUUID(), name: 'PC', created_at: now.toISOString(), last_seen_at: null, paused: 0 as const, revoked_at: null, running_count: 0, capacity: 1, box: 0 as const };
+      const machine = { id: crypto.randomUUID(), name: 'PC', created_at: now.toISOString(), last_seen_at: null, paused: 0 as const, revoked_at: null, running_count: 0, capacity: 1, box: 0 as const, vouch: 0 as const };
       expect(await stores.machineConnectCodes.redeem(hash, { ...machine, key_hash: '0'.repeat(64) }, now.toISOString())).toBe('created');
       expect((await stores.machines.find('owner', machine.id))?.id).toBe(machine.id);
       expect(await stores.claudeRequests.listVisible('owner')).toHaveLength(0);

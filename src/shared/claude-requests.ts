@@ -14,6 +14,8 @@ export interface Machine {
   capacity: number;
   /** 受け取り役が最後に「箱の依頼を受け付けている」と送ったか（受け付けるかを決めるのはパソコンの設定）。 */
   box: 0 | 1;
+  /** 照合OKを受け付けるか。決めるのはパソコンの設定。 */
+  vouch: 0 | 1;
 }
 
 export interface CreatedMachine { machine: Machine; secret: string }
@@ -205,8 +207,19 @@ export interface ClaudeRequest {
   /** 箱の依頼か（requestBoxGuide）。1 なら署名を求めず、箱を受け付けているパソコンだけが取る。 */
   box: 0 | 1;
 }
+
+/** 照合を待ってからスマホに署名待ちを知らせる。 */
+export const vouchWaitMinutes = 6;
+
+// 本人の入力と署名で始めた会話は署名のまま。「どれでも」は照合先が決まらず、確かめコマンドは Claude の安全の決まりの外で動く。
+// グループはほかの人も本文を書けるので、ゴールを読む所で除く。
+export function isVouchable(r: ClaudeRequest) {
+  return r.status === 'signing' && r.target === 'machine' && r.box === 0 && r.check_command === null
+    && r.model !== null && r.signed_request === null && (r.pending_text === null ? r.requested_via : r.pending_via) === 'ai';
+}
+
 export interface ClaudeRequestView extends ClaudeRequest { machine_name: string }
-/** 元の依頼に署名が無い返事か（署名の仕組みが入る前か、「依頼に署名を求める」が切のときに動いた依頼への返事）。 */
+/** 元の依頼に署名が無い返事か（署名の仕組みが入る前か、「依頼に署名を求める」が切のとき、照合OKで動いたときなど）。 */
 export const isLegacyReply = (request: Pick<ClaudeRequest, 'pending_text' | 'signed_request'>) =>
   request.pending_text !== null && request.signed_request === null;
 export interface ClaimedRequest {
@@ -305,6 +318,18 @@ export interface OpenRequest {
   started_at: string | null;
   lease_until: string | null;
 }
+export function signingVia(via: RequestVia | null): 'ai' | 'app' {
+  return via === 'app' ? 'app' : 'ai';
+}
+
+export interface SigningRequest {
+  via: 'ai' | 'app';
+  id: string;
+  machine_name: string;
+  is_reply: boolean;
+  updated_at: string;
+  vouch: boolean;
+}
 export interface RequestOverview {
   push: { devices: number; failed_24h: number; pending: number };
   checked_at: string;
@@ -312,6 +337,7 @@ export interface RequestOverview {
   attention: string[];
   /** 知らせ箱のまだ読んでいない物。中身は list_request_events で読み、伝えたら mark_request_events_read。 */
   unread: { count: number; more: boolean; by_kind: Partial<Record<RequestEventKind, number>> };
+  signing: { request_id: string; machine_name: string; is_reply: boolean; via: SigningRequest['via']; minutes: number; vouch: boolean }[];
   running: { request_id: string; goal_id: string; goal_title: string; machine_name: string; model: RequestModel | null; effort: RequestEffort | null;
     minutes: number; alive: boolean | null }[];
   queued: { request_id: string; goal_id: string; goal_title: string; machine_name: string; is_reply: boolean; minutes: number; long: boolean }[];

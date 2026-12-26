@@ -6,7 +6,7 @@ import { applyPendingMigrations, ensureMigrations, resetMigrationsForTests, spli
 import { bundledMigrations } from '../src/server/migrations-bundle';
 import { createApp } from '../src/server/app';
 import { createMemoryStores } from '../src/server/stores/memory';
-import { migrationFiles } from './today-sqlite';
+import { insertOldUser, migrationFiles } from './today-sqlite';
 
 // Give this test file its own bundle so failure cases can append a broken migration.
 vi.mock('../src/server/migrations-bundle', async (importOriginal) => {
@@ -106,6 +106,17 @@ describe('applyPendingMigrations', () => {
     expect(fixture.batches).toHaveLength(migrationFiles.length - 6);
   });
 
+  it('先の番号まで進んだDBにも、空けてあった0027をあとから当て、パソコンの行はそのまま残す', async () => {
+    const fixture = emptyD1();
+    const late = '0027_machine_vouch.sql', before = migrationFiles.filter((name) => name !== late);
+    applyLikeWrangler(fixture.sqlite, before);
+    insertOldUser(fixture.sqlite, 'u1', '2026-12-01T00:00:00.000Z');
+    fixture.sqlite.exec(`INSERT INTO machines (id, user_id, name, key_hash, created_at) VALUES ('m1', 'u1', '前からの PC', '${'a'.repeat(64)}', '2026-12-01T00:00:00.000Z')`);
+    expect(await applyPendingMigrations(fixture.db, bundledMigrations)).toEqual([late]);
+    expect(names(fixture.sqlite)).toEqual([...before, late]);
+    expect(fixture.sqlite.prepare('SELECT id, name, revoked_at, vouch FROM machines').all().map((row) => ({ ...row })))
+      .toEqual([{ id: 'm1', name: '前からの PC', revoked_at: null, vouch: 0 }]);
+  });
   it('途中の文が失敗するとその本のDDL・データ・履歴を戻し、前の本を残す', async () => {
     const fixture = emptyD1();
     const migrations = [

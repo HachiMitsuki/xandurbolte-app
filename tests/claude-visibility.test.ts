@@ -9,7 +9,7 @@ describe('Claude依頼の可視性とD1の読み取り範囲', () => {
   let fixture: ReturnType<typeof sqliteStores>, ids: string[];
   const now = '2026-11-06T00:00:00.000Z', later = '2026-11-06T01:00:00.000Z';
   const machine = (userId = 'owner'): MachineRecord => ({ id: `machine-${userId}`, user_id: userId, name: 'PC',
-    key_hash: (userId === 'owner' ? '1' : '2').repeat(64), created_at: now, last_seen_at: null, paused: 0, revoked_at: null, running_count: 0, capacity: 1, box: 0 });
+    key_hash: (userId === 'owner' ? '1' : '2').repeat(64), created_at: now, last_seen_at: null, paused: 0, revoked_at: null, running_count: 0, capacity: 1, box: 0, vouch: 0 });
   const comment = (userId: string, goalId: string): GoalComment => ({ id: crypto.randomUUID(), user_id: userId,
     goal_id: goalId, email: `${userId}@example.com`, text: '変更', created_at: later, deleted_at: null, ai_name: 'Claude' });
   const request = (userId: string, goalId: string, id = `${userId}-${goalId}`): ClaudeRequest => ({

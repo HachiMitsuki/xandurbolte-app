@@ -369,11 +369,12 @@ fn team_switch_checks_both_sources_before_launch() {
 #[test]
 fn switch_applies_to_unsigned_claims_only() {
     let f = Fixture::new();
-    let unsigned = json!({"id":ID,"prompt":"old","claude_session_id":SESSION,"verified_signature":true});
+    let unsigned = json!({"id":ID,"prompt":"old","claude_session_id":SESSION,"verified_signature":true,"vouched":true});
     f.reject(unsigned.clone());
     fs::write(f.dir.join("config.json"), r#"{"require_signature":false}"#).unwrap();
     let r = f.accept(unsigned);
     assert_eq!(s(&r, "prompt"), "old");
+    assert!(!r.contains_key("vouched"));
     assert_eq!(s(&r, "claude_session_id"), SESSION);
     assert!(!r.contains_key(BINDING));
     let mut broken = f.claim();
@@ -529,4 +530,62 @@ fn an_unsigned_request_reaches_the_box_only_when_it_asks_and_this_pc_agrees() {
     f.reject(broken);
     let r = f.accept(signed);
     assert!(verified(&r) && !r.contains_key("box"));
+}
+
+#[test]
+fn vouch_dispatch_uses_local_words_and_keeps_signatures_separate() {
+    let f = Fixture::new();
+    let dir = &f.dir;
+    fs::write(dir.join("config.json"), r#"{"require_signature":true,"vouch":true}"#).unwrap();
+    let claim = json!({"id":ID,"prompt":"wrong","model":"opus","goal":{"title":"wrong"},"check_command":"npm test",
+        "claude_session_id":MACHINE,"effort":"low","vouched":true,"verified_signature":true});
+    let refused = |id: &str| {
+        let mut forged = claim.clone();
+        forged["id"] = json!(id);
+        let result = dispatch(dir, util::record(forged).unwrap(), |_| panic!("launched")).unwrap_err();
+        assert_eq!(result["error"], NO_SIGNATURE);
+    };
+    let send = |kind: &str, now| {
+        let prompt = format!("照合OK\n依頼: {ID}\n種類: {kind}\nゴール: {SESSION} local\nモデル: sonnet\neffort: high\n危ない操作: なし\n本文ここから\nlocal text\n本文ここまで");
+        vouch::hook(dir, json!({"prompt":prompt}).to_string().as_bytes(), now)
+    };
+    refused(ID);
+    send("依頼", now_ms() - 31 * 60_000);
+    refused(ID);
+    send("依頼", now_ms());
+    refused(MACHINE);
+    let r = f.accept(claim.clone());
+    assert!(!verified(&r) && util::yes(&r, "vouched"));
+    assert_eq!(r["goal"], json!({"id":SESSION,"title":"local"}));
+    assert_eq!((s(&r, "model"), s(&r, "effort"), s(&r, "claude_session_id")), ("sonnet","high",""));
+    assert!(r["check_command"].is_null());
+    let prompt = s(&r, "prompt");
+    assert!(prompt.starts_with("【受け取り役から】") && !prompt.contains("wrong"));
+    for part in ["照合OK（Remote Control から届いた）", "このパソコン", "local text"] {
+        assert!(prompt.contains(part));
+    }
+    refused(ID);
+    send("依頼", now_ms());
+    f.reject(claim.clone());
+    let seen = load(&dir.join("signed-seen.json")).unwrap();
+    assert!(seen.contains_key(&format!("vouched:{ID}")) && !seen.contains_key(&format!("request:{ID}")));
+
+    let mut run = util::record(json!({"id":ID})).unwrap();
+    inherit(&r, &mut run);
+    remember(dir, &run, &json!({"claude_session_id":SESSION})).unwrap();
+    assert!(!dir.join("signed-sessions.json").exists());
+    let signed = f.accept(f.reply(MACHINE));
+    assert!(verified(&signed) && !signed.contains_key("vouched"));
+    assert_eq!(s(&signed, "claude_session_id"), "");
+    remember(dir, &signed, &json!({"claude_session_id":MACHINE})).unwrap();
+    send("返事", now_ms());
+    let reply = f.accept(claim.clone());
+    assert_eq!(s(&reply, "claude_session_id"), SESSION);
+    assert!(s(&reply, "prompt").starts_with("【受け取り役から】") && s(&reply, "prompt").contains("local text"));
+    assert!(!verified(&reply) && util::yes(&reply, "vouched"));
+    refused(ID);
+    fs::remove_file(dir.join(vouch::SESSIONS)).unwrap();
+    let answer = send("返事", now_ms());
+    assert!(answer["reason"].as_str().unwrap().contains("返事は端末で署名してください"));
+    refused(ID);
 }

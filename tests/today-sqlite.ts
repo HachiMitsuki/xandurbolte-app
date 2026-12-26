@@ -7,7 +7,7 @@ export const migrationFiles = ['0001_init.sql', '0002_goals.sql', '0003_today_to
   '0006_claude_requests.sql', '0007_line_notifications.sql', '0008_teams.sql', '0009_claude_request_model.sql', '0010_team_messages.sql',
   '0011_team_minutes.sql', '0012_grok_questions.sql', '0013_claude_request_haiku_effort.sql', '0014_open_signup.sql', '0015_request_events.sql', '0016_any_machine.sql', '0017_check_command.sql',
   '0018_machine_connect_codes.sql', '0019_connect_goal.sql', '0020_oauth.sql', '0021_push_notify.sql', '0022_request_signing.sql',
-  '0023_machine_created_by_key.sql', '0024_request_box.sql', '0025_passkeys.sql', '0026_password_attempts.sql', '0028_password_recovery.sql', '0029_api_key_scope.sql',
+  '0023_machine_created_by_key.sql', '0024_request_box.sql', '0025_passkeys.sql', '0026_password_attempts.sql', '0027_machine_vouch.sql', '0028_password_recovery.sql', '0029_api_key_scope.sql',
   '0040_admin_view.sql', '0041_tutorial.sql', '0042_api_key_machine.sql'];
 export function applyMigration(sqlite: DatabaseSync, file: string) {
   sqlite.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
@@ -31,7 +31,15 @@ export function sqliteStores(files: string[] = migrationFiles) {
     async first() { queries.push(this); return sqlite.prepare(this.sql).get(...this.values) ?? null; }
     async all() { queries.push(this); return { results: sqlite.prepare(this.sql).all(...this.values) }; }
     // batch()がD1と同じく各文の結果を同期的に集めるため、runは同期のまま返す（awaitしても使える）。
-    run() { queries.push(this); return { meta: { changes: Number(sqlite.prepare(this.sql).run(...this.values).changes) } }; }
+    run() {
+      queries.push(this);
+      const statement = sqlite.prepare(this.sql);
+      if (/\bRETURNING\b/i.test(this.sql)) {
+        const results = statement.all(...this.values);
+        return { results, meta: { changes: results.length } };
+      }
+      return { meta: { changes: Number(statement.run(...this.values).changes) } };
+    }
   }
   const db = {
     prepare: (sql: string) => new Statement(sql),

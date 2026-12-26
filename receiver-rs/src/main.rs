@@ -5,6 +5,7 @@ mod claude;
 mod codex;
 mod http;
 mod inapp;
+mod origin;
 mod receiver;
 mod runs;
 mod safebox;
@@ -16,6 +17,7 @@ mod signing;
 #[cfg(all(test, windows))]
 mod tests;
 mod util;
+mod vouch;
 mod worktree;
 // The OS layer keeps the name `winapi` on every OS so that the callers (receiver.rs, inapp.rs ...) stay unchanged;
 // only the file behind the name differs (macos.rs has the same functions built on libc, ps, curl and launchd).
@@ -39,6 +41,9 @@ use util::*;
 enum Mode {
     Receiver,
     Signing(signing::Command),
+    VouchHook,
+    VouchOrigin,
+    VouchWindow,
     Check,
     Remote(PathBuf),
     Box(PathBuf),
@@ -89,6 +94,17 @@ fn parse_args(args: Vec<OsString>, default: PathBuf) -> std::result::Result<Opti
             "--once" => once = true,
             "--check" => modes.push(Mode::Check),
             "--signers" => modes.push(Mode::Signing(signing::Command::List)),
+            "--vouch-hook" => modes.push(Mode::VouchHook),
+            "--vouch-origin" => modes.push(Mode::VouchOrigin),
+            "--vouch-window" => modes.push(Mode::VouchWindow),
+            "--vouch" => {
+                let on = match value()?.to_str() {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => return Err(app),
+                };
+                modes.push(Mode::Signing(signing::Command::Vouch(on)));
+            }
             "--trust-signers" => modes.push(Mode::Signing(signing::Command::Trust)),
             "--untrust-signer" => {
                 let prefix = value()?.into_string().map_err(|_| app)?;
@@ -270,6 +286,9 @@ fn run(options: Options) -> i32 {
     // App, remote-job and check dispatch precede ALL receiver initialization.
     let result = match &options.mode {
         Mode::Signing(command) => return signing::run(&options.dir, command),
+        Mode::VouchHook => return vouch::run_hook(&options.dir),
+        Mode::VouchOrigin => return origin::run_hook(&options.dir, &home),
+        Mode::VouchWindow => return vouch::window(&options.dir, &home).unwrap_or(1),
         Mode::Setup(a) => {
             return setup::setup(&setup::native(), &default_dir(), &options.dir, a.clone(), &mut io::stdout().lock())
         }
@@ -299,7 +318,7 @@ fn run(options: Options) -> i32 {
                 // Absolute paths are passed to children whose working directory differs from ours.
                 let mut receiver = receiver::Receiver::load(std::path::absolute(&options.dir).map_err(|_| ())?, home)?;
                 loop {
-                    let mut ok = receiver.cycle();
+                    let mut ok = receiver.cycle(options.once);
                     if options.once {
                         // Waiting for the watched runs to end keeps their leases alive too (a trial run can take longer than 15 minutes).
                         loop {

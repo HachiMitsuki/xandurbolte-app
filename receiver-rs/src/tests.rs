@@ -498,6 +498,8 @@ fn state_files_bom_numbers_unknown_fields_and_bad_archive() {
 fn cli_dispatch_validation_and_command_arguments() {
     let parse = |a: &[&str]| parse_args(a.iter().map(OsString::from).collect(), PathBuf::from("fixture"));
     assert_eq!(parse(&[]).unwrap().mode, Mode::Receiver);
+    assert_eq!(parse(&["--vouch-hook"]).unwrap().mode, Mode::VouchHook);
+    assert_eq!(parse(&["--vouch-window"]).unwrap().mode, Mode::VouchWindow);
     assert_eq!(parse(&["--watch-in-app"]).unwrap().mode, Mode::Watch(1740));
     assert_eq!(parse(&["--watch-in-app", "--watch-seconds", "0"]).unwrap().mode, Mode::Watch(0));
     for args in [
@@ -932,23 +934,25 @@ fn claim_and_heartbeat_bodies_carry_load_and_only_request_ids() {
     for bad in [json!(0), json!(-1), json!(2.5), json!("3"), Value::Null] {
         assert_eq!(capacity(&rec(json!({ "max_parallel": bad }))), 3);
     }
-    assert_eq!(claim_body(0, 2, false), json!({"running": 0, "capacity": 2}));
-    assert_eq!(claim_body(150, 1, false), json!({"running": 99, "capacity": 1}));
+    assert_eq!(claim_body(0, 2, false, false), json!({"running": 0, "capacity": 2}));
+    assert_eq!(claim_body(150, 1, false, false), json!({"running": 99, "capacity": 1}));
     // Said only by a PC that runs unsigned requests in the box.
-    assert_eq!(claim_body(0, 2, true), json!({"running": 0, "capacity": 2, "box": true}));
-    assert_eq!(heartbeat_body(&[], 0, 2, true), json!({"ids": [], "running": 0, "capacity": 2, "box": true}));
+    assert_eq!(claim_body(0, 2, true, false), json!({"running": 0, "capacity": 2, "box": true}));
+    assert_eq!(heartbeat_body(&[], 0, 2, true, false), json!({"ids": [], "running": 0, "capacity": 2, "box": true}));
+    assert_eq!(claim_body(1, 2, false, true), json!({"running":1,"capacity":2,"vouch":true}));
+    assert_eq!(heartbeat_body(&[], 0, 2, true, true), json!({"ids":[],"running":0,"capacity":2,"box":true,"vouch":true}));
     let many: Vec<String> = (0..25).map(|i| format!("{i:08}-0000-0000-0000-000000000000")).collect();
     let mut ids: Vec<&str> = many.iter().map(String::as_str).collect();
     ids.insert(0, "inapp-token");
     ids.insert(1, "");
-    let body = heartbeat_body(&ids, 2, 3, false);
+    let body = heartbeat_body(&ids, 2, 3, false, false);
     assert_eq!(body["running"], json!(2));
     assert_eq!(body["capacity"], json!(3));
     let sent = body["ids"].as_array().unwrap();
     assert_eq!(sent.len(), 20);
     assert_eq!(sent[0], json!(many[0]));
     assert!(sent.iter().all(|id| uuid(id.as_str().unwrap())));
-    assert_eq!(heartbeat_body(&[SESSION], 1, 2, false), json!({"ids": [SESSION], "running": 1, "capacity": 2}));
+    assert_eq!(heartbeat_body(&[SESSION], 1, 2, false, false), json!({"ids": [SESSION], "running": 1, "capacity": 2}));
 }
 #[test]
 fn beat_ids_keep_every_watched_request_and_the_blocking_one() {
@@ -1184,9 +1188,13 @@ impl FakeServer {
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
                 let body = serde_json::from_slice(&raw[head_end..]).unwrap_or(Value::Null);
                 log.lock().unwrap().push((path.clone(), body));
-                let (status, reply) = if path == "/api/machine/me" && head.starts_with("GET ") && length == 0 {
+                let (status, reply) = if (path == "/api/machine/me" || path.ends_with("/vouch"))
+                    && head.starts_with("GET ") && length == 0
+                {
                     ("200 OK", request.to_string())
-                } else if path == "/api/machine/claim" && !handed {
+                } else if path.ends_with("/vouch") && head.starts_with("POST ") {
+                    ("200 OK", r#"{"prompt":"wrong","model":"opus"}"#.to_owned())
+                } else if path == "/api/machine/claim" && !handed && request.get("request_id").is_none() {
                     handed = true;
                     ("200 OK", request.to_string())
                 } else if path == "/api/machine/claim" {
@@ -1283,7 +1291,7 @@ fn headless_run_keeps_every_watched_lease_alive() {
     .unwrap();
     let mut receiver = receiver_watching_one_run(&tmp, server.port);
     receiver.beat_every = Duration::from_millis(300);
-    assert!(receiver.cycle());
+    assert!(receiver.cycle(false));
 
     let calls = server.calls();
     let paths: Vec<&str> = calls.iter().map(|(p, _)| p.as_str()).collect();
@@ -1327,6 +1335,53 @@ fn the_receiver_claims_a_request_then_hears_that_nothing_waits() {
     let mut receiver = receiver_watching_one_run(&other, no_id.port);
     assert!(receiver.claim(1).is_err());
 }
+
+#[test]
+fn vouch_get_post_and_launch_only_on_match() {
+    const ID: &str = "cccccccc-3333-4333-8333-cccccccccccc";
+    for matches in [false, true] {
+        let tmp = Temp::new();
+        let draft = json!({"request_id":ID,"kind":"request","goal_id":WATCHED,"goal_title":"renamed",
+            "text":if matches {"local words  \r\n"} else {"wrong"},"model":"haiku","effort":null,"updated_at":"revision"});
+        let server = FakeServer::start(draft, "204 No Content");
+        let mut receiver = receiver_watching_one_run(&tmp, server.port);
+        let config = &mut receiver.config;
+        put(config, "require_signature", true);
+        put(config, "vouch", true);
+        put(config, "in_app", true);
+        put(config, "unsigned_box", true);
+        let shell = claude::pwsh(config).or_else(check::windows_powershell).unwrap();
+        put(config, "pwsh_path", shell.to_string_lossy().as_ref());
+        fs::write(tmp.join("config.json"), serde_json::to_vec(config).unwrap()).unwrap();
+        fs::write(tmp.join("fake-claude.ps1"), format!(
+            "if (($args -join ' ') -notlike '*vouch-run-settings.json*--model haiku*local words*' -or ($args -join ' ') -like '*wrong*') {{exit 1}}\n'{{\"result\":\"ran\",\"is_error\":false,\"session_id\":\"{SESSION}\"}}'\n"
+        )).unwrap();
+        let prompt = format!("照合OK\n依頼: {ID}\n種類: 依頼\nゴール: {WATCHED} local\nモデル: haiku\neffort: なし\n危ない操作: なし\n本文ここから\nlocal words\n本文ここまで");
+        vouch::hook(&tmp.path, json!({"prompt":prompt}).to_string().as_bytes(), now_ms());
+        assert!(receiver.cycle(true));
+        assert!(!tmp.join("vouch-window.json").exists());
+        assert!(vouch::waiting(&tmp.path, now_ms()).is_empty());
+        let calls = server.calls();
+        let path = format!("/api/machine/requests/{ID}/vouch");
+        let vouches: Vec<_> = calls.iter().filter(|(p, _)| *p == path).map(|(_, b)| b).collect();
+        assert_eq!(vouches[0], &Value::Null);
+        let log = fs::read_to_string(tmp.join("receiver.log")).unwrap();
+        let finish = calls.iter().find(|(p, _)| p.ends_with("/finish"));
+        if matches {
+            assert_eq!(vouches.len(), 2);
+            assert_eq!(vouches[1], &json!({"updated_at":"revision","running":1,"capacity":2,"box":true}));
+            assert_eq!(finish.unwrap().1["result"], "ran");
+            assert!(log.contains("Vouched request taken.") && !log.contains("In-app"));
+            assert_eq!(read_json(&tmp.join(vouch::SESSIONS)).unwrap()[ID], SESSION);
+            assert!(!tmp.join("signed-sessions.json").exists());
+        } else {
+            assert_eq!(vouches.len(), 1);
+            assert!(finish.is_none());
+            assert!(log.contains("Vouch does not match; left for signing.") && !log.contains("Request started."));
+            assert!(calls.iter().any(|(p, _)| p == "/api/machine/claim"));
+        }
+    }
+}
 /// 2026-12-17 (review of the fix above): a result that cannot be sent yet (the server answers 503) ends every
 /// cycle early. The heartbeat used to come after that point, so the other watched runs went stale in 15 minutes
 /// while one finish kept failing. Now it comes first. (No PowerShell needed: nothing is claimed.)
@@ -1338,7 +1393,7 @@ fn a_result_that_cannot_be_sent_does_not_stop_the_other_heartbeats() {
     let mut receiver = receiver_watching_one_run(&tmp, server.port);
     let payload = payload("done", "ok", "ffffffff-6666-4666-8666-ffffffffffff", None);
     winapi::write_protected(&tmp.join("finish.dpapi"), &json!({"id": STUCK, "payload": payload}).to_string()).unwrap();
-    assert!(!receiver.cycle());
+    assert!(!receiver.cycle(false));
     let calls = server.calls();
     let paths: Vec<&str> = calls.iter().map(|(p, _)| p.as_str()).collect();
     assert!(paths.contains(&format!("/api/machine/requests/{STUCK}/finish").as_str()));
@@ -1437,7 +1492,7 @@ fn a_box_that_cannot_start_fails_the_request() {
     fs::write(tmp.join("config.json"), Value::Object(config).to_string()).unwrap();
     // A file where the box folder belongs.
     fs::write(tmp.join("box"), "x").unwrap();
-    assert!(receiver.cycle());
+    assert!(receiver.cycle(false));
     let calls = server.calls();
     let claim = calls.iter().find(|(p, _)| p == "/api/machine/claim").expect("claimed");
     assert_eq!(claim.1, json!({"running": 1, "capacity": 2, "box": true}));

@@ -8,6 +8,7 @@ pub enum Command {
     Trust,
     Remove(String),
     Mode(Unsigned),
+    Vouch(bool),
     /// `--check-mode free|strict`: what the check command of an unsigned request may be (check.rs).
     FreeCheck(bool),
 }
@@ -66,7 +67,24 @@ fn execute(dir: &Path, cmd: &Command) -> Result<()> {
             config.remove("unsigned_box");
         }
         save(&config_path, &config)?;
-        println!("{}", describe(&config)?);
+        println!("{}", describe(dir, &config)?);
+        return Ok(());
+    }
+    if let Command::Vouch(on) = cmd {
+        if *on {
+            if !util::yes(&config, "require_signature") {
+                return Err("先に --signature-mode require か box にしてください。");
+            }
+            vouch::supported(&config)?;
+            util::put(&mut config, "vouch", true);
+        } else {
+            config.remove("vouch");
+        }
+        save(&config_path, &config)?;
+        println!("{}", describe(dir, &config)?);
+        if *on {
+            println!("Claude Code の会話から出した依頼も照合するときは、README の「元の会話の照合」のフックを、自分の Claude Code の設定に足してください。");
+        }
         return Ok(());
     }
     if let Command::FreeCheck(free) = cmd {
@@ -76,16 +94,16 @@ fn execute(dir: &Path, cmd: &Command) -> Result<()> {
             config.remove("unsigned_check");
         }
         save(&config_path, &config)?;
-        println!("{}", describe(&config)?);
+        println!("{}", describe(dir, &config)?);
         return Ok(());
     }
     let path = dir.join("signers.json");
     let mut store = load(&path)?;
     let entries = signers(&store)?;
     match cmd {
-        Command::Mode(_) | Command::FreeCheck(_) => unreachable!(),
+        Command::Mode(_) | Command::FreeCheck(_) | Command::Vouch(_) => unreachable!(),
         Command::List => {
-            println!("{} / 登録数 {}", describe(&config)?, entries.len());
+            println!("{} / 登録数 {}", describe(dir, &config)?, entries.len());
             for entry in entries {
                 let key = trusted_key(entry)?;
                 println!("{}  {}  {}", label(entry), fingerprint(&key.id), key.id);
@@ -105,10 +123,17 @@ fn execute(dir: &Path, cmd: &Command) -> Result<()> {
     }
 }
 
-fn describe(config: &Record) -> Result<String> {
+fn describe(dir: &Path, config: &Record) -> Result<String> {
     let place = if safebox::enabled(config) { "（箱の依頼だけは、署名なしでも箱の中で動かします）" } else { "" };
     let check = if check::free_for_unsigned(config) { "自由" } else { "決まった形だけ" };
-    Ok(format!("require_signature = {}{place} / 署名の無い依頼の確かめコマンド = {check}", required(config)?))
+    let status = if !vouch::enabled(config) {
+        "受け付けない"
+    } else if vouch::receiving(dir, now_ms()) {
+        "受け付ける（受け口は動いている）"
+    } else {
+        "受け付ける（受け口はまだ動いていない）"
+    };
+    Ok(format!("require_signature = {}{place} / 署名の無い依頼の確かめコマンド = {check} / 照合OK = {status}", required(config)?))
 }
 
 fn select(entries: &[Value], input: &str) -> Result<usize> {
@@ -230,6 +255,41 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn vouch_switch_checks_require_and_preserves_the_other_settings() {
+        let f = super::super::tests::Fixture::new();
+        let dir = &f.dir;
+        let path = dir.join("config.json");
+        std::fs::write(&path, "{}").unwrap();
+        assert_eq!(execute(dir, &Command::Vouch(true)), Err("先に --signature-mode require か box にしてください。"));
+        std::fs::write(&path, r#"{"require_signature":true,"runner":"codex"}"#).unwrap();
+        assert!(execute(dir, &Command::Vouch(true)).is_err());
+        assert!(!load(&path).unwrap().contains_key("vouch"));
+        std::fs::write(&path, r#"{"require_signature":true,"vouch":true,"unsigned_box":true}"#).unwrap();
+        assert!(describe(dir, &load(&path).unwrap()).unwrap().ends_with("照合OK = 受け付ける（受け口はまだ動いていない）"));
+        execute(dir, &Command::Vouch(false)).unwrap();
+        let config = load(&path).unwrap();
+        assert!(safebox::enabled(&config) && !config.contains_key("vouch"));
+        assert!(describe(dir, &config).unwrap().ends_with("照合OK = 受け付けない"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn vouch_on_probes_remote_control_options() {
+        let f = super::super::tests::Fixture::new();
+        let dir = &f.dir;
+        let path = dir.join("config.json");
+        let fake = dir.join("fake-claude.ps1");
+        let shell = crate::claude::pwsh(&Record::new()).or_else(check::windows_powershell).unwrap();
+        let config = json!({"require_signature":true, "working_directory":dir, "claude_path":fake, "pwsh_path":shell});
+        std::fs::write(&path, config.to_string()).unwrap();
+        std::fs::write(&fake, "'--spawn --capacity --settings-other'").unwrap();
+        assert!(execute(dir, &Command::Vouch(true)).is_err());
+        std::fs::write(&fake, "if (($args -join ' ') -eq 'remote-control --help') {'--spawn --settings --capacity'}").unwrap();
+        execute(dir, &Command::Vouch(true)).unwrap();
+        assert!(vouch::enabled_now(dir));
+    }
+
+    #[test]
     fn trusts_only_confirmed_keys_and_pins_machine_and_user() {
         let f = super::super::tests::Fixture::new();
         let path = f.dir.join("offers-test.json");
@@ -265,6 +325,8 @@ mod tests {
         let parse = |args: &str| parse_args(args.split_whitespace().map(Into::into).collect(), PathBuf::default());
         for (args, expected) in [
             ("--signers", Command::List),
+            ("--vouch on", Command::Vouch(true)),
+            ("--vouch off", Command::Vouch(false)),
             ("--trust-signers", Command::Trust),
             ("--untrust-signer FE22-D40D", Command::Remove("FE22-D40D".into())),
             ("--signature-mode require", Command::Mode(Unsigned::Refuse)),
@@ -277,6 +339,10 @@ mod tests {
         }
         for args in [
             "--signers --once",
+            "--vouch",
+            "--vouch yes",
+            "--vouch on --once",
+            "--vouch-hook --vouch-window",
             "--signers --trust-signers",
             "--untrust-signer",
             "--signature-mode yes",

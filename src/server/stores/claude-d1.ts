@@ -2,7 +2,7 @@ import { boardItem, type BoardRow } from '../request-board';
 import { legacyRequestModel, offerCutoff, signingDraft } from './signing';
 import type { SignerOffer } from '../../shared/request-signing';
 import type { D1Database } from '@cloudflare/workers-types';
-import { anyMachineLabel, boardLimit, boardStatuses, freeMachineWindowMinutes, isLegacyReply, overviewRequestsMax, requestLeaseMinutes, type Machine, type ClaudeRequest, type ClaudeRequestView, type FinishRequest, type OpenRequest, type RequestEvent, type RequestEventKind } from '../../shared/claude-requests';
+import { anyMachineLabel, boardLimit, boardStatuses, freeMachineWindowMinutes, isLegacyReply, overviewRequestsMax, requestLeaseMinutes, signingVia, type Machine, type ClaudeRequest, type ClaudeRequestView, type FinishRequest, type OpenRequest, type RequestEvent, type RequestEventKind } from '../../shared/claude-requests';
 import type { GoalComment } from '../../shared/goals';
 import type { MachineRecord, Stores } from './types';
 import { visibilityFromSeeds } from './goals-d1';
@@ -29,6 +29,12 @@ export function requestVisibility(seedSql: string, write: boolean): string {
     WHERE tg.id = a.parent_id AND tg.team_id = a.team_id AND tg.deleted_at IS NULL
   ), allowed(id) AS (SELECT id FROM visible UNION SELECT goal_id FROM team_ancestors WHERE parent_id IS NULL)`;
 }
+// isVouchable と同じ条件。見回りと通知では、さらに受け取り役が最後に送った設定を見る。
+const vouchable = `r.status = 'signing' AND r.target = 'machine' AND r.box = 0 AND r.check_command IS NULL
+  AND r.model IS NOT NULL AND r.signed_request IS NULL
+  AND CASE WHEN r.pending_text IS NULL THEN r.requested_via ELSE r.pending_via END = 'ai'`;
+export const acceptsVouch = `${vouchable} AND g.team_id IS NULL AND m.vouch = 1`;
+
 const countRecent = "SELECT COUNT(*) AS n FROM claude_requests WHERE user_id = ? AND created_at > ? AND requested_via <> 'auto'";
 const requestSeed = 'SELECT goal_id FROM claude_requests WHERE id = ? AND user_id = ?';
 
@@ -183,7 +189,7 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
     },
     machines: {
       async listActive(userId) {
-        return (await db.prepare(`SELECT id, name, created_at, last_seen_at, paused, revoked_at, running_count, capacity, box FROM machines
+        return (await db.prepare(`SELECT id, name, created_at, last_seen_at, paused, revoked_at, running_count, capacity, box, vouch FROM machines
           WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at, id`).bind(userId).all<Machine>()).results;
       },
       find: (userId, id) => db.prepare('SELECT * FROM machines WHERE user_id = ? AND id = ?').bind(userId, id).first<MachineRecord>(),
@@ -198,8 +204,8 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
           .bind(machine.id, machine.user_id, machine.name, machine.key_hash, machine.created_at, machine.created_by_key_id ?? null, limit, machine.user_id, limit).run()).meta.changes === 1;
       },
       async touch(id, now, load = null) {
-        await db.prepare(`UPDATE machines SET last_seen_at = ?, running_count = COALESCE(?, running_count), capacity = COALESCE(?, capacity), box = ?
-          WHERE id = ? AND revoked_at IS NULL`).bind(now, load?.running ?? null, load?.capacity ?? null, load?.box ? 1 : 0, id).run();
+        await db.prepare(`UPDATE machines SET last_seen_at = ?, running_count = COALESCE(?, running_count), capacity = COALESCE(?, capacity), box = ?, vouch = ?
+          WHERE id = ? AND revoked_at IS NULL`).bind(now, load?.running ?? null, load?.capacity ?? null, load?.box ? 1 : 0, load?.vouch ? 1 : 0, id).run();
       },
       async pause(userId, id, paused) {
         return (await db.prepare('UPDATE machines SET paused = ? WHERE user_id = ? AND id = ? AND revoked_at IS NULL')
@@ -255,6 +261,17 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
           WHERE r.user_id = ? AND r.status IN ('queued', 'running') ORDER BY r.created_at, r.id LIMIT ?`)
           .bind(userId, userId, userId, userId, anyMachineLabel, userId, overviewRequestsMax).all<Omit<OpenRequest, 'is_reply'> & { is_reply: number }>()).results;
         return rows.map((row) => ({ ...row, is_reply: row.is_reply === 1 }));
+      },
+      async listSigning(userId) {
+        const visibility = requestVisibility("SELECT DISTINCT goal_id FROM claude_requests WHERE user_id = ? AND status = 'signing'", true);
+        const rows = await db.prepare(`${visibility} SELECT r.id, CASE WHEN r.target = 'any' THEN ? ELSE m.name END AS machine_name,
+          CASE WHEN r.pending_text IS NULL THEN r.requested_via ELSE r.pending_via END AS via,
+          r.pending_text IS NOT NULL AS is_reply, r.updated_at, (${acceptsVouch}) AS vouch
+          FROM claude_requests r JOIN allowed v ON v.id = r.goal_id JOIN goals g ON g.id = r.goal_id JOIN machines m ON m.id = r.machine_id
+          WHERE r.user_id = ? AND r.status = 'signing' ORDER BY r.updated_at, r.id LIMIT ?`)
+          .bind(userId, userId, userId, userId, anyMachineLabel, userId, overviewRequestsMax)
+          .all<{ id: string; machine_name: string; updated_at: string; is_reply: number; via: ClaudeRequest['pending_via']; vouch: number }>();
+        return rows.results.map((row) => ({ ...row, is_reply: row.is_reply === 1, via: signingVia(row.via), vouch: row.vouch === 1 }));
       },
       findVisible: (userId, id) => db.prepare(`${requestVisibility(requestSeed, false)} SELECT r.* FROM claude_requests r JOIN allowed v ON v.id = r.goal_id
         WHERE r.user_id = ? AND r.id = ?`).bind(id, userId, userId, userId, userId, userId, id).first<ClaudeRequest>(),
@@ -338,6 +355,22 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
         // 取れたら件数を 1 足す（次の知らせまでの間、ほかのパソコンから「空いている」と見えないように）。古い受け取り役は件数を書かない。
         // 件数は譲り合いの目安なので、取り出しと別の書き込みでよい（次の知らせで受け取り役の本当の件数に戻る）。
         if (claimed && load) await db.prepare('UPDATE machines SET running_count = MIN(running_count + 1, 99) WHERE id = ?').bind(me).run();
+        return claimed;
+      },
+      async claimVouched(machine, id, updatedAt, comment, now, load) {
+        const user = machine.user_id;
+        const [result] = await db.batch<ClaudeRequest>([
+          db.prepare(`${requestVisibility(requestSeed, true)} UPDATE claude_requests AS r SET status = 'running',
+            started_at = ?, updated_at = ?, finished_at = NULL, lease_until = ?, stale_notified_at = NULL
+            WHERE r.id = ? AND r.user_id = ? AND r.machine_id = ? AND r.updated_at = ? AND ${vouchable}
+              AND r.goal_id IN (SELECT g.id FROM goals g JOIN allowed a ON a.id = g.id WHERE g.team_id IS NULL)
+              AND EXISTS (SELECT 1 FROM machines WHERE id = r.machine_id AND user_id = r.user_id AND paused = 0 AND revoked_at IS NULL)
+            RETURNING *`).bind(id, user, user, user, user, now, now, addMinutes(now, requestLeaseMinutes), id, user, machine.id, updatedAt),
+          ...commentStatements(comment),
+          seenWithComment(id, comment),
+        ]);
+        const claimed = result!.results[0] ?? null;
+        if (claimed && load) await db.prepare('UPDATE machines SET running_count = MIN(running_count + 1, 99) WHERE id = ?').bind(machine.id).run();
         return claimed;
       },
       // 期限は、そのパソコンが今も持っている動いている依頼にだけ延ばす（古い受け取り役が取った期限なしの依頼にも付く）。

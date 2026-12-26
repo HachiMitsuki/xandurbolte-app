@@ -161,6 +161,7 @@ export async function testPush(options: PushOptions, userId: string) {
 
 async function deliver(row: PushClaim, send: ReturnType<typeof sender>, now: string): Promise<DeliveryResult> {
   const base = { attempts: row.attempts, now };
+  if (row.purpose === 'event' && row.kind === 'signing' && row.request_status !== 'signing') return { ...base, status: 'skipped' };
   if (!row.visible || (row.purpose === 'event' ? !!row.seen_at : row.request_status !== 'waiting'
     || reminderNo(row.created_at, row.seen_at, now) !== row.reminder_no)) return { ...base, status: 'skipped' };
   // 日ごとのリマインドには、その回を作ってからの 24 時間を使う。

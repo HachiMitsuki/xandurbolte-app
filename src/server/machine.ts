@@ -11,7 +11,7 @@ import { heartbeatIdsMax } from './stores/claude-d1';
 import { completeConnectGoalIfTest, createConnectTest } from './connect-goal';
 import type { Stores } from './stores/types';
 import { backgroundPush, type PushRuntime } from './push-routes';
-import { isSessionId } from '../shared/claude-requests';
+import { isSessionId, isVouchable } from '../shared/claude-requests';
 
 type MachineEnv = AppEnv & { Variables: AppEnv['Variables'] & { machine: MachineRecord } };
 /**
@@ -41,7 +41,7 @@ async function announceFirstVisit(stores: Stores, machine: MachineRecord, timest
 export function readLoad(data: unknown): MachineLoad {
   if (!isObject(data) || !Number.isSafeInteger(data.running) || (data.running as number) < 0 || (data.running as number) > 99) return null;
   const capacity = Number.isSafeInteger(data.capacity) && (data.capacity as number) >= 1 && (data.capacity as number) <= 3 ? data.capacity as number : 1;
-  return { running: data.running as number, capacity, ...(data.box === true ? { box: true } : {}) };
+  return { running: data.running as number, capacity, ...(data.box === true ? { box: true } : {}), ...(data.vouch === true ? { vouch: true } : {}) };
 }
 export function createMachineRoutes(now: () => Date, runtime: PushRuntime = {}) {
   const app = new Hono<MachineEnv>();
@@ -65,6 +65,37 @@ export function createMachineRoutes(now: () => Date, runtime: PushRuntime = {}) 
     const machine = c.get('machine');
     await c.get('stores').machines.revoke(machine.user_id, machine.id, now().toISOString());
     return c.body(null, 204);
+  });
+  // 乗っ取られたサーバーでも照合OKを作れないよう、OKは発行も保存もしない。
+  // 受け取り役はここで読んだ値を見比べるだけで、AI から直接届いた OK の中身で動かす。
+  app.get('/requests/:id/vouch', async (c) => {
+    const stores = c.get('stores'), machine = c.get('machine');
+    const r = await stores.claudeRequests.findVisible(machine.user_id, c.req.param('id'));
+    const goal = r && r.machine_id === machine.id && isVouchable(r)
+      ? await stores.goals.findVisible(machine.user_id, r.goal_id) : null;
+    if (!r || !goal) return c.json({ error: '依頼が見つかりません。' }, 404);
+    return c.json({ request_id: r.id, kind: r.pending_text === null ? 'request' : 'reply', goal_id: goal.id,
+      goal_title: goal.title, model: r.model, effort: r.effort, text: r.pending_text ?? r.text, updated_at: r.updated_at });
+  });
+  app.post('/requests/:id/vouch', async (c) => {
+    const stores = c.get('stores'), machine = c.get('machine'), id = c.req.param('id'), timestamp = now().toISOString();
+    const data: unknown = await c.req.json().catch(() => null);
+    const load = readLoad(data);
+    if (!load || !isObject(data) || typeof data.updated_at !== 'string'
+      || Object.keys(data).some((k) => !['updated_at', 'running', 'capacity', 'box', 'vouch'].includes(k))) {
+      return c.json({ error: 'updated_at・running・capacity・box・vouch を確認してください。' }, 400);
+    }
+    await stores.machines.touch(machine.id, timestamp, load);
+    const r = await stores.claudeRequests.findVisible(machine.user_id, id);
+    if (!r || r.machine_id !== machine.id) return c.json({ error: '依頼が見つかりません。' }, 404);
+    const goal = await stores.goals.findVisible(machine.user_id, r.goal_id);
+    const user = await stores.users.findById(machine.user_id);
+    if (!goal || !user) return c.json({ error: '依頼が見つかりません。' }, 404);
+    const comment = requestComment(user, goal.id, `照合OKで動かします（${machine.name}・署名なし）`, timestamp, `Claude（${machine.name}）`);
+    const claimed = await stores.claudeRequests.claimVouched(machine, id, data.updated_at, comment, timestamp, load);
+    backgroundPush(c, timestamp, runtime);
+    if (!claimed) return c.json({ error: '依頼が見つかりません。' }, 404);
+    return c.json({ id, goal: { id: goal.id, title: goal.title } });
   });
   app.post('/claim', async (c) => {
     const stores = c.get('stores'), machine = c.get('machine'), timestamp = now().toISOString();

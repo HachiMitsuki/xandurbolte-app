@@ -18,7 +18,7 @@ const verifier = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP0123456789';
 const b64url = (bytes: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const challengeOf = async (value: string) => b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
 const readOnlyTools = ['list_today_todos', 'list_teams', 'get_goal', 'get_goal_tree', 'search_goals', 'list_comments', 'list_machines',
-  'list_claude_requests', 'list_team_messages', 'list_team_minutes', 'get_team_minutes', 'get_grok_reply', 'list_request_events', 'get_request_overview'];
+  'list_claude_requests', 'list_team_messages', 'list_team_minutes', 'get_team_minutes', 'get_grok_reply', 'list_request_events', 'get_request_overview', 'get_signing_gist'];
 
 describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI アプリ）(%s)', (kind) => {
   let stores: Stores;
@@ -858,7 +858,22 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
     expect(assertion.status).toBe(401);
   });
 
-  it('(m) すべての道具に注記があり、読むだけの道具は 12 個', async () => {
+  it('OAuth から署名待ちの要点を読める', async () => {
+    const issued = await tokens((await registered()).client_id);
+    const post = async (path: string, data: unknown) => (await app.request(origin + '/api/' + path, {
+      method: 'POST', headers: { Cookie: ownerCookie, Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+    }, env)).json();
+    const { machine } = await post('machines', { name: 'PC' });
+    const { goal } = await post('goals', { title: '確認' });
+    await stores.signing.setRequired('owner', true);
+    const { request } = await post('goals/' + goal.id + '/claude-requests', { machine_id: machine.id, model: 'sonnet', text: '確認する' });
+    const { result } = await (await rpc(issued.access_token, 'tools/call', {
+      name: 'get_signing_gist', arguments: { request_id: request.id },
+    })).json();
+    expect(JSON.parse(result.content[0].text)).toMatchObject({ gist: '確認する', via: 'app' });
+  });
+
+  it('(m) すべての道具に注記があり、読むだけの道具は 15 個', async () => {
     const client = await registered();
     const issued = await tokens(client.client_id);
     const { tools } = (await (await rpc(issued.access_token, 'tools/list')).json()).result as { tools: { name: string; title: string; annotations: Record<string, unknown> }[] };

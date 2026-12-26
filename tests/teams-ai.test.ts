@@ -468,7 +468,7 @@ describe.each(['memory', 'D1 SQL'] as const)('グループのゴールと AI の
 describe('グループのゴールの AI・ToDo・依頼の D1 の読み取り', () => {
   let fixture: ReturnType<typeof sqliteStores>;
   const now = '2026-11-24T00:00:00.000Z';
-  const machine: MachineRecord = { id: 'pc', user_id: 'member', name: 'PC', key_hash: '1'.repeat(64), created_at: now, last_seen_at: null, paused: 0, revoked_at: null, running_count: 0, capacity: 1, box: 0 };
+  const machine: MachineRecord = { id: 'pc', user_id: 'member', name: 'PC', key_hash: '1'.repeat(64), created_at: now, last_seen_at: null, paused: 0, revoked_at: null, running_count: 0, capacity: 1, box: 0, vouch: 0 };
   const run = (sql: string, ...values: (string | number | null)[]) => fixture.sqlite.prepare(sql).run(...values);
   function plans() {
     const lines = fixture.queries.flatMap((query) => fixture.sqlite.prepare(`EXPLAIN QUERY PLAN ${query.sql}`)

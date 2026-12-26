@@ -20,7 +20,7 @@ export function newMachineSecret(): string {
 export async function registerMachine(stores: Stores, userId: string, name: string, now: string, createdByKeyId: string | null = null, limit = 0) {
   const secret = newMachineSecret();
   const machine: Machine = { id: crypto.randomUUID(), name: name.trim(), created_at: now, last_seen_at: null, paused: 0, revoked_at: null,
-    running_count: 0, capacity: 1, box: 0 };
+    running_count: 0, capacity: 1, box: 0, vouch: 0 };
   const created = await stores.machines.create({ ...machine, user_id: userId, key_hash: await hashApiKey(secret), created_by_key_id: createdByKeyId }, limit);
   if (!created && limit > 0 && (await stores.machines.listActive(userId)).length >= limit) {
     throw new RequestFailure(machineLimitMessage(limit), 403);

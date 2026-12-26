@@ -1,6 +1,6 @@
 import { MemoryAccount, removeOwned } from './account-memory';
 import { pushSendingLeaseSeconds, type PushDeliveryStatus, type PushDevice, type PushInboxEvent } from '../../shared/push';
-import type { ClaudeRequest } from '../../shared/claude-requests';
+import { isVouchable, vouchWaitMinutes, type ClaudeRequest } from '../../shared/claude-requests';
 import { reminderNo } from '../push-schedule';
 import { addMinutes } from './claude-d1';
 import type { MemoryRequestEvent } from './claude-memory';
@@ -37,10 +37,10 @@ export function createMemoryPushStore(state: MemoryGoalState, events: MemoryRequ
       machine_name: machines.get(e.machine_id)?.name ?? '', kind: e.kind, summary: e.summary, created_at: e.created_at,
       request_status: requests.get(e.request_id)?.status ?? null };
   };
-  const enqueue = (event: MemoryRequestEvent, reminder_no: number, now: string) => {
+  const enqueue = (event: MemoryRequestEvent, reminder_no: number, now: string, next = now) => {
     if (rows.some((row) => row.event === event && row.reminder_no === reminder_no)) return;
     rows.push({ id: rows.length + 1, event, purpose: reminder_no ? 'reminder' : 'event', reminder_no, attempts: 0,
-      queued_at: now, next: now, lease: null, status: 'pending', last_error: null, sent_at: null });
+      queued_at: now, next, lease: null, status: 'pending', last_error: null, sent_at: null });
   };
   return {
     async registerDevice(userId, platform, token, now) {
@@ -69,7 +69,12 @@ export function createMemoryPushStore(state: MemoryGoalState, events: MemoryRequ
       const before = rows.length;
       for (const e of events) {
         if (e.seq <= cursor) continue;
-        if (!e.seen_at && active(e.user_id, e.created_at).length) enqueue(e, 0, now);
+        if (!e.seen_at && active(e.user_id, e.created_at).length) {
+          const r = requests.get(e.request_id);
+          const wait = e.kind === 'signing' && r && isVouchable(r) && state.goals.get(r.goal_id)?.team_id === null
+            && machines.get(r.machine_id)?.vouch === 1;
+          enqueue(e, 0, now, wait ? addMinutes(now, vouchWaitMinutes) : now);
+        }
         cursor = e.seq;
       }
       return rows.length - before;

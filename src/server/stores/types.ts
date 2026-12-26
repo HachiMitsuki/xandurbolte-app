@@ -5,7 +5,7 @@ import type { GrokQuestion } from '../../shared/grok';
 import type { PushDeliveryStatus, PushDevice, PushInbox, PushInboxEvent, PushPlatform, PushStatus } from '../../shared/push';
 import type { ApiKey } from '../../shared/keys';
 import type { SignedRequest, SignerOffer, SigningDraft } from '../../shared/request-signing';
-import type { Machine, ClaudeRequest, ClaudeRequestView, FinishRequest, OpenRequestBoard, OpenRequest, RequestAuthor, RequestEventPage } from '../../shared/claude-requests';
+import type { Machine, ClaudeRequest, ClaudeRequestView, FinishRequest, OpenRequestBoard, OpenRequest, SigningRequest, RequestAuthor, RequestEventPage } from '../../shared/claude-requests';
 import type { TodayTodo } from '../../shared/today';
 import type { Goal, GoalSummary, GoalUpdate, GoalComment, GoalBodyVersion } from '../../shared/goals';
 import type { InvitationRole, TeamComment, TeamGoal, TeamGoalUpdate, TeamInvitation, TeamListItem, TeamMember, TeamRole } from '../../shared/teams';
@@ -211,10 +211,10 @@ export interface MachineRecord extends Machine {
 }
 /**
  * 受け取り役が取り出し・「生きている」知らせのたびに送る、今動かしている件数と同時に動かす上限（段 2）。
- * box は箱の依頼を受け付けているか（無ければ受け付けていない）。
+ * box は箱の依頼、vouch は照合OKを受け付けているか（無ければ受け付けていない）。
  * null は送ってこない古い受け取り役（件数・上限を書き換えず、先取りの期限も付けない＝今までどおり）。
  */
-export type MachineLoad = { running: number; capacity: number; box?: boolean } | null;
+export type MachineLoad = { running: number; capacity: number; box?: boolean; vouch?: boolean } | null;
 export interface MachineStore {
   listActive(userId: string): Promise<Machine[]>;
   find(userId: string, id: string): Promise<MachineRecord | null>;
@@ -269,6 +269,8 @@ export interface ClaudeRequestStore {
   listVisible(userId: string, goalId?: string): Promise<ClaudeRequestView[]>;
   /** 段 6: まだ終わっていない（待ち・動いている）見える依頼を古い順に overviewRequestsMax 件まで。見回りの材料。 */
   listOpen(userId: string): Promise<OpenRequest[]>;
+  /** 照合する AI に文を見せず、署名待ちの古い順に返す。 */
+  listSigning(userId: string): Promise<SigningRequest[]>;
   findVisible(userId: string, id: string): Promise<ClaudeRequest | null>;
   create(request: ClaudeRequest, comment: GoalComment, quota?: { since: string; limit: number }): Promise<boolean>;
   /** by は返事を書いた人と口（pending_by・pending_via に残す。署名の画面が依頼した人と取り違えないため）。 */
@@ -281,6 +283,7 @@ export interface ClaudeRequestStore {
    * あるときは取らない（空いている方に譲る）。箱の依頼は load.box のときだけ取り、譲る相手も箱を受け付けているパソコンだけ。取り出したら行き先を自分に固定し、load があれば先取りの期限を付け、件数を 1 足す。
    */
   claim(machine: MachineRecord, now: string, load?: MachineLoad): Promise<ClaudeRequest | null>;
+  claimVouched(machine: MachineRecord, id: string, updatedAt: string, comment: GoalComment, now: string, load: MachineLoad): Promise<ClaudeRequest | null>;
   /** そのパソコンが動かしている依頼（ids）の先取りの期限を延ばし、stale の印を外す。延ばした件数を返す。 */
   heartbeat(machine: MachineRecord, ids: string[], now: string): Promise<number>;
   /** 結果と同じ書き込みで、知らせ箱にも 1 件（kind は data.status、本文は summary）入れる。結果を保存できたときだけ入る。 */

@@ -2,7 +2,7 @@ import { MemoryAccount, removeOwned } from './account-memory';
 import { boardItem } from '../request-board';
 import { legacyRequestModel, offerCutoff, signingDraft } from './signing';
 import type { SignerOffer } from '../../shared/request-signing';
-import { anyMachineLabel, boardLimit, boardStatuses, freeMachineWindowMinutes, isLegacyReply, overviewRequestsMax, requestLeaseMinutes, type ClaudeRequest, type RequestEvent } from '../../shared/claude-requests';
+import { anyMachineLabel, boardLimit, boardStatuses, freeMachineWindowMinutes, isLegacyReply, isVouchable, overviewRequestsMax, requestLeaseMinutes, signingVia, type ClaudeRequest, type RequestEvent } from '../../shared/claude-requests';
 import type { GoalComment } from '../../shared/goals';
 import type { ApiKeyRecord, MachineConnectCodeRecord, MachineRecord, Stores, UserRecord } from './types';
 import { memoryGoalAccessible, type MemoryGoalState } from './goals-memory';
@@ -169,6 +169,7 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         const m = machines.get(id); if (!m || m.revoked_at !== null) return;
         m.last_seen_at = now;
         m.box = load?.box ? 1 : 0;
+        m.vouch = load?.vouch ? 1 : 0;
         if (load) Object.assign(m, { running_count: load.running, capacity: load.capacity });
       },
       async pause(userId, id, paused) {
@@ -214,6 +215,13 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
             machine_name: r.target === 'any' ? anyMachineLabel : machines.get(r.machine_id)!.name, target: r.target,
             status: r.status as 'queued' | 'running', model: r.model, effort: r.effort, is_reply: r.pending_text !== null,
             created_at: r.created_at, updated_at: r.updated_at, started_at: r.started_at, lease_until: r.lease_until }));
+      },
+      async listSigning(userId) {
+        return [...requests.values()].filter((r) => r.status === 'signing' && visible(userId, r.id, true))
+          .sort((a, b) => a.updated_at.localeCompare(b.updated_at) || a.id.localeCompare(b.id)).slice(0, overviewRequestsMax)
+          .map((r) => ({ id: r.id, machine_name: r.target === 'any' ? anyMachineLabel : machines.get(r.machine_id)!.name,
+            is_reply: r.pending_text !== null, via: signingVia(r.pending_text === null ? r.requested_via : r.pending_via), updated_at: r.updated_at,
+            vouch: isVouchable(r) && state.goals.get(r.goal_id)?.team_id === null && machines.get(r.machine_id)?.vouch === 1 }));
       },
       async findVisible(userId, id) { return copy(visible(userId, id) ?? undefined); },
       async countCreatedSince(userId, since) { return countCreatedSince(userId, since); },
@@ -271,6 +279,19 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         if (!r) return null;
         Object.assign(r, { status: 'running', machine_id: machine.id, target: 'machine', started_at: now, updated_at: now, finished_at: null,
           lease_until: load ? addMinutes(now, requestLeaseMinutes) : null, stale_notified_at: null });
+        const m = machines.get(machine.id)!;
+        if (load) m.running_count = Math.min(m.running_count + 1, 99);
+        return { ...r };
+      },
+      async claimVouched(machine, id, updatedAt, comment, now, load) {
+        const r = visible(machine.user_id, id, true);
+        if (!r || r.machine_id !== machine.id || r.updated_at !== updatedAt || !isVouchable(r)
+          || state.goals.get(r.goal_id)?.team_id !== null || !available(machine.user_id, machine.id)) return null;
+        const before = { ...r };
+        Object.assign(r, { status: 'running', started_at: now, updated_at: now, finished_at: null,
+          lease_until: addMinutes(now, requestLeaseMinutes), stale_notified_at: null });
+        try { await saveComment(comment); } catch (cause) { Object.assign(r, before); throw cause; }
+        await pushes.markSeen(r.user_id, { requestId: id }, now);
         const m = machines.get(machine.id)!;
         if (load) m.running_count = Math.min(m.running_count + 1, 99);
         return { ...r };

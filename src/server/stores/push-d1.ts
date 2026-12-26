@@ -1,7 +1,8 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { pushSendingLeaseSeconds, type PushDeliveryStatus, type PushDevice, type PushInboxEvent } from '../../shared/push';
 import { reminderNo, reminderWindowMinutes } from '../push-schedule';
-import { addMinutes, requestVisibility } from './claude-d1';
+import { vouchWaitMinutes } from '../../shared/claude-requests';
+import { acceptsVouch, addMinutes, requestVisibility } from './claude-d1';
 import type { PushClaim, PushStore } from './types';
 
 const deviceFields = 'id, platform, created_at, updated_at, last_sent_at, disabled_at, disabled_reason';
@@ -43,9 +44,11 @@ export function createD1PushStore(db: D1Database): PushStore {
       // 同じ batch の中では途中で新しい知らせが入らない。端末のない人の分も含めて末尾まで進める。
       const results = await db.batch([
         db.prepare(`INSERT INTO push_outbox (user_id, event_seq, purpose, status, next_attempt_at, created_at)
-          SELECT e.user_id, e.seq, 'event', 'pending', ?, ? FROM request_events e
+          SELECT e.user_id, e.seq, 'event', 'pending',
+            CASE WHEN e.kind = 'signing' AND ${acceptsVouch} THEN ? ELSE ? END, ?
+          FROM request_events e ${details}
           WHERE e.seq > (SELECT CAST(value AS INTEGER) FROM push_state WHERE key = 'event_cursor')
-          AND e.seen_at IS NULL AND ${registered} ON CONFLICT(event_seq, purpose, reminder_no) DO NOTHING`).bind(now, now),
+          AND e.seen_at IS NULL AND ${registered} ON CONFLICT(event_seq, purpose, reminder_no) DO NOTHING`).bind(addMinutes(now, vouchWaitMinutes), now, now),
         db.prepare(`UPDATE push_state SET value = (SELECT COALESCE(MAX(seq), 0) FROM request_events)
           WHERE key = 'event_cursor' AND CAST(value AS INTEGER) < (SELECT MAX(seq) FROM request_events)`),
       ]);

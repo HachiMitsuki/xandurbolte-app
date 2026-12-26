@@ -3,7 +3,7 @@ use crate::{
     http::{self, Origin},
     inapp, runs, safebox, sessions, signing,
     util::*,
-    winapi, worktree,
+    vouch, winapi, worktree,
 };
 use serde_json::{json, Value};
 use std::{
@@ -73,6 +73,11 @@ impl Log {
                 | "Box run started."
                 | "Box run unavailable; not started."
                 | "Box run finished."
+                | "Vouch window started."
+                | "Vouch window stopped."
+                | "Vouch window unavailable."
+                | "Vouch does not match; left for signing."
+                | "Vouched request taken."
                 | worktree::LOG_READY
                 | worktree::LOG_MERGED
                 | worktree::LOG_CONFLICT
@@ -114,17 +119,20 @@ pub fn at_capacity(running: usize, limit: Option<u64>) -> bool {
 /// The claim body: how many requests this PC is running now and its capacity. The server yields a request
 /// meant for any PC to a free PC when this one is already running something. `unsigned_box`: this PC runs requests
 /// without a signature in the box (safebox.rs); said only when it does, so nothing changes for the other PCs.
-pub fn claim_body(running: usize, capacity: u64, unsigned_box: bool) -> Value {
+pub fn claim_body(running: usize, capacity: u64, unsigned_box: bool, receiving: bool) -> Value {
     let mut body = json!({"running": running.min(99), "capacity": capacity});
     if unsigned_box {
         body["box"] = json!(true);
     }
+    if receiving {
+        body["vouch"] = json!(true);
+    }
     body
 }
 /// The heartbeat body: the requests this PC still watches (their lease moves 15 minutes ahead) and its load.
-pub fn heartbeat_body(ids: &[&str], running: usize, capacity: u64, unsigned_box: bool) -> Value {
+pub fn heartbeat_body(ids: &[&str], running: usize, capacity: u64, unsigned_box: bool, receiving: bool) -> Value {
     let ids: Vec<&str> = ids.iter().copied().filter(|id| uuid(id)).take(20).collect();
-    let mut body = claim_body(running, capacity, unsigned_box);
+    let mut body = claim_body(running, capacity, unsigned_box, receiving);
     body["ids"] = json!(ids);
     body
 }
@@ -229,6 +237,8 @@ pub struct Receiver {
     origin: Origin,
     key: Secret,
     pub log: Log,
+    // The local copy compared before the successful POST. Never taken from the server.
+    matched_vouch: Option<Record>,
     /// When the last heartbeat went out. A cycle can repeat every second while a new run is being identified,
     /// so heartbeats are spaced at least 50 seconds apart.
     beat: Option<Instant>,
@@ -259,6 +269,7 @@ impl Receiver {
             origin,
             key,
             log,
+            matched_vouch: None,
             beat: None,
             beat_every: Duration::from_secs(60),
             claim_for: Duration::from_secs(120),
@@ -293,7 +304,7 @@ impl Receiver {
                     last = Instant::now();
                     // The box is asked each time: `--signature-mode` may have changed it since the work began.
                     let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-                    let body = heartbeat_body(&refs, ids.len(), capacity, safebox::enabled_now(&dir));
+                    let body = heartbeat_body(&refs, ids.len(), capacity, safebox::enabled_now(&dir), vouch::receiving(&dir, now_ms()));
                     let _ = send_heartbeat(&origin, &key.0, &body);
                 }
             }
@@ -498,7 +509,8 @@ impl Receiver {
         let place = worktree::prepare(&self.dir, &self.home, &self.config, request);
         let cwd = place.as_ref().map_or_else(|| s(&self.config, "working_directory").to_owned(), |p| s(&p.entry, "path").to_owned());
         let mut told = request.clone();
-        if let Some(ready) = place.as_ref().filter(|p| p.fresh) {
+        // A new conversation in a kept worktree (a signed reply to a request that ran on a vouch) has not read the note.
+        if let Some(ready) = place.as_ref().filter(|p| p.fresh || resume.is_empty()) {
             put(&mut told, "prompt", format!("{}{}", worktree::prompt_note(&ready.entry), s(request, "prompt")));
         }
         if place.is_some() {
@@ -515,7 +527,7 @@ impl Receiver {
                 .iter()
                 .map(|e| e.get("pid").map(scalar_string).unwrap_or_default())
                 .collect();
-            let settings = claude::settings_file(&self.dir)?;
+            let settings = claude::request_settings(&self.dir, request)?;
             let path = self.path(&format!("remote-job-{}.dpapi", winapi::unique()?));
             job_path = Some(path.clone());
             winapi::write_protected(&path,&json!({"claude":claude_path,"cwd":cwd,"args":claude::args(&told,true,&settings)}).to_string())?;
@@ -878,26 +890,30 @@ impl Receiver {
         self.save_runs(&all)?;
         Ok(ok)
     }
-    pub fn cycle(&mut self) -> bool {
+    pub fn cycle(&mut self, once: bool) -> bool {
         // The watched leases first: the steps below can end this cycle early (a result that cannot be sent yet
         // keeps the cycle from going on), and the other runs must not look stale meanwhile (2026-12-17 review).
         if let Ok(running) = self.read_runs() {
             self.keep_alive(&running);
         }
-        if !self.send_outbox() {
-            return false;
-        }
+        let sent = self.send_outbox();
         let before = self.log.revision;
-        match self.complete() {
-            Ok(false) => return false,
-            Err(()) => {
-                self.log.write("Cycle failed.");
-                return false;
+        let ready = sent && self.complete().unwrap_or_else(|()| {
+            self.log.write("Cycle failed.");
+            false
+        });
+        let completed = before != self.log.revision;
+        if !once {
+            // The terminal can change the switch while this receiver is running.
+            // One that cannot be read right now says nothing about the switch.
+            if let Some(line) =
+                read_record(&self.path("config.json")).ok().and_then(|c| vouch::keep_window(&self.dir, &c, now_ms()))
+            {
+                self.log.write(line);
             }
-            _ => {}
         }
-        if before != self.log.revision {
-            return true;
+        if !ready || completed {
+            return ready;
         }
         let running = match self.read_runs() {
             Ok(r) => r,
@@ -949,7 +965,12 @@ impl Receiver {
         self.log.write("Request started.");
         // Codex only runs headless: in_app / remote_control / run_in_desktop are not looked at.
         let codex_run = codex::is_codex(&self.config);
-        if !codex_run && yes(&self.config, "in_app") {
+        if codex_run && yes(&request, "vouched") {
+            // The runner in config.json may have changed since this process started.
+            self.save_outbox(&request, &failed("", "照合OKは Codex では動かせません。"))?;
+            return Ok(self.send_outbox());
+        }
+        if !codex_run && !yes(&request, "vouched") && yes(&self.config, "in_app") {
             if !inapp::listener(&self.app(), now_ms()) {
                 self.log.write("In-app listener not running; using the usual way.");
             } else if self.start_inapp(&request).is_some() {
@@ -1031,7 +1052,9 @@ impl Receiver {
         if !running.is_empty() && self.beat.is_none_or(|t| t.elapsed() >= Duration::from_secs(50)) {
             self.beat = Some(Instant::now());
             let ids: Vec<&str> = running.iter().map(|r| s(r, "id")).collect();
-            let body = heartbeat_body(&ids, running.len(), capacity(&self.config), safebox::enabled_now(&self.dir));
+            let body = heartbeat_body(
+                &ids, running.len(), capacity(&self.config), safebox::enabled_now(&self.dir), vouch::receiving(&self.dir, now_ms()),
+            );
             if !send_heartbeat(&self.origin, &self.key.0, &body) {
                 self.log.write("Heartbeat failed.");
             }
@@ -1051,7 +1074,31 @@ impl Receiver {
 }
 impl Claims for Receiver {
     fn claim(&mut self, running: usize) -> Result<Claimed> {
-        let load = claim_body(running, capacity(&self.config), safebox::enabled_now(&self.dir));
+        self.matched_vouch = None;
+        let receiving = vouch::receiving(&self.dir, now_ms());
+        let load = claim_body(running, capacity(&self.config), safebox::enabled_now(&self.dir), receiving);
+        if vouch::enabled_now(&self.dir) {
+            for ok in vouch::waiting(&self.dir, now_ms()) {
+                let id = s(&ok, "id");
+                let path = format!("/api/machine/requests/{id}/vouch");
+                let Ok(draft) = http::get(&self.origin, &path, &self.key.0) else { continue };
+                if !vouch::matches(&ok, &draft) {
+                    vouch::discard_if_unchanged(&self.dir, &ok);
+                    self.log.write("Vouch does not match; left for signing.");
+                    continue;
+                }
+                let Some(updated) = draft.get("updated_at").filter(|v| !v.is_null()) else { continue };
+                // The whole load: the server writes what this PC takes (the box too) from every visit.
+                let mut body = load.clone();
+                body["updated_at"] = updated.clone();
+                if let Ok((200, _)) = http::post(&self.origin, &path, &self.key.0, &body) {
+                    self.log.write("Vouched request taken.");
+                    let request = record(json!({"id":id}))?;
+                    self.matched_vouch = Some(ok);
+                    return Ok(Claimed::Request(request));
+                }
+            }
+        }
         let (status, body) = http::post(&self.origin, "/api/machine/claim", &self.key.0, &load)?;
         match status {
             204 => Ok(Claimed::Nothing),
@@ -1063,8 +1110,10 @@ impl Claims for Receiver {
             _ => Ok(Claimed::Rejected),
         }
     }
-    fn start(&mut self, request: Record, watched: &[String]) -> Result<bool> {
+    fn start(&mut self, mut request: Record, watched: &[String]) -> Result<bool> {
         let id = s(&request, "id").to_owned();
+        // Overwrite even on ordinary claims: a server cannot skip the GET/POST by returning a pending ID.
+        put(&mut request, "matched_vouch", self.matched_vouch.take().map(Value::Object));
         let dir = self.dir.clone();
         match signing::dispatch(&dir, request, |r| self.start_request(r, watched)) {
             Ok(result) => result,

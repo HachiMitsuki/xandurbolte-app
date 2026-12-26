@@ -1,5 +1,5 @@
 use crate::{
-    check, safebox,
+    check, safebox, vouch,
     util::{self, atomic, now_ms, read_record, s, uuid, Record},
 };
 use ring::{digest, signature};
@@ -72,7 +72,7 @@ impl PublicKey {
     }
 }
 
-fn sha256(bytes: &[u8]) -> String {
+pub(crate) fn sha256(bytes: &[u8]) -> String {
     digest::digest(&digest::SHA256, bytes)
         .as_ref()
         .iter()
@@ -99,7 +99,7 @@ pub use commands::{run, Command, Unsigned};
 const STORE_ERROR: &str = "署名の記録を読み書きできません。ファイルを確認してください。";
 const CONFIG_ERROR: &str = "config.json の署名設定を確認できません。";
 
-fn load(path: &Path) -> Result<Record> {
+pub(crate) fn load(path: &Path) -> Result<Record> {
     match std::fs::read_to_string(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Record::new()),
         Ok(text) => serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| STORE_ERROR),
@@ -147,7 +147,7 @@ const NO_SIGNATURE: &str = "署名の無い依頼なので、このパソコン�
 const REPLAY: &str = "この署名の依頼はすでに受け取りました。";
 const BINDING: &str = "verified_signature";
 const TEMPLATE: &str = include_str!("../../src/shared/request-prompt.json");
-mod prompt;
+pub(crate) mod prompt;
 
 #[test]
 fn shared_prompts() {
@@ -242,7 +242,11 @@ fn verify(store: &Record, envelope: &Value, id: &str, kind: &str, now: i64, fres
     Ok(fields)
 }
 
-fn mark_seen(dir: &Path, mark: &str, signed_at: &str, now: i64) -> Result<()> {
+pub(crate) fn seen(dir: &Path, mark: &str) -> Result<bool> {
+    Ok(load(&dir.join("signed-seen.json"))?.contains_key(mark))
+}
+
+pub(crate) fn mark_seen(dir: &Path, mark: &str, signed_at: &str, now: i64) -> Result<()> {
     let path = dir.join("signed-seen.json");
     let mut seen = load(&path)?;
     let mut valid = true;
@@ -291,13 +295,21 @@ fn sessions(path: &Path) -> Result<Vec<(String, String)>> {
     Ok(pairs)
 }
 
+pub(crate) fn receiver_session(dir: &Path, id: &str) -> bool {
+    ["signed-sessions.json", vouch::SESSIONS, "box-sessions.json"].iter().any(|name| {
+        sessions(&dir.join(name)).map_or(true, |pairs| pairs.iter().any(|(_, sid)| sid.eq_ignore_ascii_case(id)))
+    })
+}
+
 pub fn verified(request: &Record) -> bool {
     util::yes(request, BINDING)
 }
 
 pub fn inherit(source: &Record, dest: &mut Record) {
-    if verified(source) {
-        util::put(dest, BINDING, true);
+    for flag in [BINDING, "vouched"] {
+        if util::yes(source, flag) {
+            util::put(dest, flag, true);
+        }
     }
 }
 
@@ -307,15 +319,22 @@ pub fn session_of(path: &Path, id: &str) -> Result<Option<String>> {
 }
 pub fn remember(dir: &Path, source: &Record, result: &Value) -> util::Result<()> {
     let id = s(source, "id");
-    if !util::yes(source, BINDING) || !uuid(id) {
+    let file = if util::yes(source, "vouched") {
+        vouch::SESSIONS
+    } else if verified(source) {
+        "signed-sessions.json"
+    } else {
+        return Ok(());
+    };
+    if !uuid(id) {
         return Ok(());
     }
     let Some(session) = result["claude_session_id"].as_str().filter(|id| uuid(id)) else {
         return Ok(());
     };
-    save_session(&dir.join("signed-sessions.json"), id, session)
+    save_session(&dir.join(file), id, session)
 }
-/// Keeps the newest 500 pairs of request and conversation. The signed requests and the box have a file each.
+/// Keeps the newest 500 pairs of request and conversation, separately for signatures, vouches and the box.
 pub fn save_session(path: &Path, id: &str, session: &str) -> util::Result<()> {
     let mut pairs = sessions(path).map_err(|_| ())?;
     if pairs.last().is_some_and(|(k, v)| k == id && v == session) && pairs.len() <= 500 {
@@ -341,6 +360,7 @@ pub fn dispatch<T>(dir: &Path, mut request: Record, launch: impl FnOnce(Record) 
 /// The receiver rereads the switch at claim time so a running instance sees --signature-mode.
 fn prepare(dir: &Path, request: &mut Record) -> Result<()> {
     request.remove(BINDING);
+    request.remove("vouched");
     let config = read_record(&dir.join("config.json")).map_err(|_| CONFIG_ERROR)?;
     let require = required(&config)?;
     let team_allowed = crate::settings::team_goals(&config);
@@ -358,9 +378,16 @@ fn prepare(dir: &Path, request: &mut Record) -> Result<()> {
             *request = safebox::admit(dir, request)?;
             return Ok(());
         }
+        if vouch::enabled(&config) {
+            if let Some(local) = vouch::admit(dir, request, now_ms())? {
+                *request = local;
+                return Ok(());
+            }
+        }
         if require {
             return Err(NO_SIGNATURE);
         }
+        request.remove("matched_vouch");
         // Said before the AI starts, not after an hour of work when the check would have run.
         let command = s(request, "check_command").trim();
         let why = check::refusal(&config, command, check::free_for_unsigned(&config));

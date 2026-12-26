@@ -121,10 +121,10 @@ describe.each(['memory', 'D1 SQL'] as const)('AI の口 (%s)', (kind) => {
     const created: CreatedMachine = await value('register_machine', { name: '  自分のPC 😀  ' });
     expect(/^xbm_[A-Za-z0-9_-]{43}$/.test(created.secret)).toBe(true);
     expect(created.machine).toEqual({ id: expect.any(String), name: '自分のPC 😀', created_at: now.toISOString(),
-      last_seen_at: null, paused: 0, revoked_at: null, running_count: 0, capacity: 1, box: 0 });
+      last_seen_at: null, paused: 0, revoked_at: null, running_count: 0, capacity: 1, box: 0, vouch: 0 });
     expect(save).toHaveBeenCalledTimes(1);
     const stored = save.mock.calls[0]![0];
-    expect(Object.keys(stored).sort()).toEqual(['id', 'user_id', 'name', 'key_hash', 'created_by_key_id', 'created_at', 'last_seen_at', 'paused', 'revoked_at', 'running_count', 'capacity', 'box'].sort());
+    expect(Object.keys(stored).sort()).toEqual(['id', 'user_id', 'name', 'key_hash', 'created_by_key_id', 'created_at', 'last_seen_at', 'paused', 'revoked_at', 'running_count', 'capacity', 'box', 'vouch'].sort());
     expect(stored.user_id).toBe('owner');
     expect(stored.created_by_key_id).toBe(credential.key.id);
     expect(/^[a-f0-9]{64}$/.test(stored.key_hash)).toBe(true);
@@ -299,8 +299,8 @@ describe.each(['memory', 'D1 SQL'] as const)('AI の口 (%s)', (kind) => {
     expect(data.jsonrpc).toBe('2.0');
     expect(data.id).toBe(1);
     const names: string[] = data.result.tools.map((tool: { name: string }) => tool.name);
-    expect(names).toHaveLength(29);
-    expect(names).toEqual(['list_today_todos', 'list_teams', 'get_goal', 'get_goal_tree', 'search_goals', 'list_comments', 'create_goal', 'update_goal', 'write_goal_body', 'complete_goal', 'add_comment', 'add_today_todo', 'remove_today_todo', 'list_machines', 'register_machine', 'create_claude_request', 'list_claude_requests', 'list_team_messages', 'post_team_message', 'list_team_minutes', 'get_team_minutes', 'write_team_minutes', 'reply_claude_request', 'list_request_events', 'mark_request_events_read', 'get_request_overview', 'ask_grok', 'get_grok_reply', 'answer_grok_question']);
+    expect(names).toHaveLength(30);
+    expect(names).toEqual(['list_today_todos', 'list_teams', 'get_goal', 'get_goal_tree', 'search_goals', 'list_comments', 'create_goal', 'update_goal', 'write_goal_body', 'complete_goal', 'add_comment', 'add_today_todo', 'remove_today_todo', 'list_machines', 'register_machine', 'create_claude_request', 'list_claude_requests', 'list_team_messages', 'post_team_message', 'list_team_minutes', 'get_team_minutes', 'write_team_minutes', 'reply_claude_request', 'list_request_events', 'mark_request_events_read', 'get_request_overview', 'get_signing_gist', 'ask_grok', 'get_grok_reply', 'answer_grok_question']);
     expect(data.result.tools.find((tool: { name: string }) => tool.name === 'register_machine')).toMatchObject({
       description: expect.stringContaining('鍵は 1 回だけ返る。会話・記録・コメントに書かない'),
       inputSchema: { properties: { name: { type: 'string', minLength: 1, maxLength: 64 } }, required: ['name'] },

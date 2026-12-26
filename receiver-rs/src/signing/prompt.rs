@@ -94,7 +94,7 @@ fn prefix(text: &str, mut units: usize) -> &str {
 }
 
 /// Mirrors buildRequestPrompt. The server counts the condition after "/goal " in UTF-16 units.
-pub(super) fn build(request: &Value, id: &str, reply: Option<&str>, resume: bool) -> Result<String> {
+pub(crate) fn build(request: &Value, id: &str, reply: Option<&str>, resume: bool) -> Result<String> {
     let template: Value = serde_json::from_str(TEMPLATE).map_err(|_| BAD_FIELDS)?;
     let t = |key: &str| template[key].as_str().ok_or(BAD_FIELDS);
     let r = |key: &str| request[key].as_str().ok_or(BAD_FIELDS);
