@@ -75,7 +75,7 @@ export function App() {
   const [adminOpen, setAdminOpen] = useState(() => isAdminHash(window.location.hash));
   const [tutorialAsked, setTutorialAsked] = useState(() => isTutorialHash(window.location.hash));
   const [offerFailed, setOfferFailed] = useState(false);
-  const [connectReturned, setConnectReturned] = useState(false);
+  const [connectReturned, setConnectReturned] = useState<string | null>(null);
   const [invite, setInvite] = useState<InviteState | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
@@ -97,7 +97,7 @@ export function App() {
     const changed = () => {
       if (!window.location.hash || window.location.hash === '#') {
         const goal = takeConnectReturn(setupStorage(), new Date());
-        if (goal) setConnectReturned(true);
+        if (goal) setConnectReturned(goal);
         window.location.replace(goal ? `#/goals/${goal}` : '#/today');
       }
       setSection(sectionFromHash(window.location.hash));
@@ -120,6 +120,8 @@ export function App() {
       if (!hash) return;
       if (!userId) { setError('ログインしてから、もう一度パソコン版から送ってください。'); return; }
       setSigningResult('パソコン版から届いた内容を確かめています…');
+      const goal = takeConnectReturn(setupStorage(), new Date());
+      if (goal) { setConnectReturned(goal); window.location.replace(`#/goals/${goal}`); }
       void submitSigningHash(hash).then((message) => {
         if (!active) return;
         setSigningResult(message);
@@ -428,7 +430,7 @@ export function App() {
         {section === '設定' && <header className="page-header"><p className="eyebrow">マイワークスペース</p><h1>{section}</h1></header>}
         {error && <p className="error-message" role="alert">{error}</p>}
         {section === '今日のToDo' ? <TodayScreen today={today} teams={teams.teams} /> : section === 'ゴール' ? <GoalScreen key={user.connect_goal_id ?? 'none'} user={user} today={today} teams={teams.teams}
-          connectReturned={connectReturned} onTutorial={(event) => { if (event.kind === 'connect') setConnectReturned(false); tutorial.report(event); }} />
+          connectReturned={connectReturned !== null && connectReturned === user.connect_goal_id} onTutorial={(event) => { if (event.kind === 'connect') setConnectReturned(null); tutorial.report(event); }} />
           : section === 'グループ' ? (route?.kind === 'team' ? <TeamGoalScreen key={route.teamId} user={user} teamId={route.teamId} goalId={route.goalId} teams={teams} today={today} />
             : route?.kind === 'chat' ? <TeamChatScreen key={route.teamId} user={user} teamId={route.teamId} teams={teams} />
             : route?.kind === 'minutes' ? <TeamMinutesScreen key={route.teamId} userId={user.id} teamId={route.teamId} minutesId={route.minutesId} teams={teams} />

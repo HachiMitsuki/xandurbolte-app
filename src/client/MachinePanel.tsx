@@ -23,7 +23,7 @@ export function MachinePanel({ onRevoked }: { onRevoked?: () => void } = {}) {
   // 「パソコンを足す」の窓: 受け取り役の配布の目録（undefined は読み込み中・null はまだ無い）・作った鍵の期限・写せなかったときの指示文。
   const [receiver, setReceiver] = useState<ReceiverManifest | null | undefined>(undefined);
   const [expires, setExpires] = useState<string | null>(null), [manual, setManual] = useState<string | null>(null);
-  // パソコン版の中だけ「このパソコンで受け取る」が出る。
+  // パソコン版の中だけ「セットアップを始める」が出る。
   const nonce = useDesktopNonce();
   const mounted = useRef(false), locked = useRef(false), number = useRef(0);
   const polling = useRef<ReturnType<typeof startPolling> | null>(null);

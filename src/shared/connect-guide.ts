@@ -1,7 +1,7 @@
 /**
  * 「つなぐ」の案内の文。「PCとつなぐ」パネル・「パソコンを足す」・はじめの窓・「PCとつなぐ」ゴールの本文で、同じ言い方にそろえる。
  *
- * 指示文を貼る先は Claude Code だけ。Codex の人には、Windows のパソコン版の「このパソコンで受け取る」だけを案内する。
+ * 指示文を貼る先は Claude Code だけ。Codex の人には、Windows のパソコン版の「セットアップを始める」（2026-12-27 までは「このパソコンで受け取る」）だけを案内する。
  * 2026-12-18 の試し（Claude Code の無い Windows サンドボックス・Codex 0.179.0）で、Codex に指示文を貼る道は
  * Codex 側に 2 回止められ（Windows の守りが外へのダウンロードを止め、外しても AI が常駐ソフトを断った）、
  * パソコン版のボタンの道は通ったため（はちみつきさんの判断「指示文が失敗するなら、その項目を消せばいい」）。
@@ -9,7 +9,7 @@
  */
 
 /** パソコン版の中だけに出るボタンの名前。 */
-export const desktopButtonLabel = 'このパソコンで受け取る';
+export const desktopButtonLabel = 'セットアップを始める';
 
 /** 指示文の道の 1 行目（パソコンを足すときも同じ手順）。 */
 export const pasteLead = '① 下のボタンで指示文をコピー　② 自分の Claude Code に貼る。AI が受け取り役を入れます（PowerShell を開く必要はありません）。';
@@ -19,6 +19,10 @@ export const copiedNote = (forOther = false) =>
   `コピーしました。${forOther ? '足したいパソコン' : '自分'}の Claude Code に貼ってください（Codex には貼らないでください）。`;
 
 /** パソコン版の中で、ボタンの下に出す文。 */
+export const desktopSetupNote =
+  '受け取り役・依頼の署名・照合を、順番に入れます。コマンドは打ちません。あなたがするのは、Claude へのログインと、Windows Hello（PIN・指紋・顔）の確認だけです。途中で閉じても、続きから始められます。Codex を使う人もこちらです（照合は Codex では使えません）。';
+
+/** 前のパソコン版（0.3 まで）の中で出す文。署名と照合は入らないので、入ると書かない。 */
 export const desktopButtonNote =
   'パソコン版が、このパソコンに受け取り役を入れます。Codex を使う人はこちらです（Claude Code が無く Codex があるパソコンでは、依頼を Codex で動かします）。PowerShell は開きません。';
 

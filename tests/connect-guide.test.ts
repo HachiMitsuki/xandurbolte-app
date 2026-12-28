@@ -6,7 +6,7 @@ import {
 } from '../src/shared/connect-guide';
 
 // 2026-12-18 の決め: 指示文を貼る先は Claude Code だけ。Codex の人には、Windows のパソコン版の
-// 「このパソコンで受け取る」だけを案内する。Codex だけの Mac はいまはつなげないと正直に書く。
+// 「セットアップを始める」だけを案内する。Codex だけの Mac はいまはつなげないと正直に書く。
 const pasteToCodex = /Codex\s*に貼(る|って)(?!と)|か\s*Codex\s*に貼/;
 
 describe('つなぐ案内の文（Codex の人はパソコン版のボタンだけ）', () => {
@@ -19,11 +19,11 @@ describe('つなぐ案内の文（Codex の人はパソコン版のボタンだ�
   });
 
   it('Codex の人にはパソコン版のボタンを案内し、指示文を貼らせない', () => {
-    expect(desktopButtonLabel).toBe('このパソコンで受け取る');
-    expect(codexBrowserNote).toContain('Windows のパソコン版でこの画面を開き「このパソコンで受け取る」を押してください');
+    expect(desktopButtonLabel).toBe('セットアップを始める');
+    expect(codexBrowserNote).toContain('Windows のパソコン版でこの画面を開き「セットアップを始める」を押してください');
     expect(codexBrowserNote).toContain('Codex に指示文を貼ると、Codex の安全の仕組みに止められて入れられません');
     expect(desktopButtonNote).toContain('Codex を使う人はこちらです');
-    expect(addByDesktopStep).toContain('「このパソコンで受け取る」を押す。Codex を使うパソコンは、こちらだけです');
+    expect(addByDesktopStep).toContain('「セットアップを始める」を押す。Codex を使うパソコンは、こちらだけです');
     for (const text of [codexBrowserNote, desktopButtonNote, addByDesktopStep]) expect(text).not.toMatch(pasteToCodex);
   });
 
@@ -34,7 +34,7 @@ describe('つなぐ案内の文（Codex の人はパソコン版のボタンだ�
 
   it('「PCとつなぐ」ゴールの本文も同じ案内になる', () => {
     expect(connectGoalBody).toContain('指示文をコピーして自分の Claude Code に貼ると');
-    expect(connectGoalBody).toContain('Codex を使う人は、指示文ではなく、Windows のパソコン版でこのゴールを開き「このパソコンで受け取る」を押してください');
+    expect(connectGoalBody).toContain('Codex を使う人は、指示文ではなく、Windows のパソコン版でこのゴールを開き「セットアップを始める」を押してください');
     expect(connectGoalBody).toContain(codexMacNote);
     expect(connectGoalBody).not.toMatch(pasteToCodex);
   });

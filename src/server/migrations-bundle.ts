@@ -123,5 +123,9 @@ export const bundledMigrations: readonly { name: string; sql: string }[] = [
   {
     "name": "0042_api_key_machine.sql",
     "sql": "-- パソコンをつなぐときに自動で作った AI の鍵に、どのパソコンの物かを記録する。足すだけで、既存の行は変えない。\n-- パソコンを外すときに、この記録がある鍵だけを使えなくする（名前や作った時刻では推し量らない）。\n-- NULL＝人が作った鍵・OAuth の鍵・前の版でできた鍵。パソコンを外しても変えない。\nALTER TABLE api_keys ADD COLUMN machine_id TEXT;\nCREATE INDEX idx_api_keys_machine ON api_keys(machine_id) WHERE machine_id IS NOT NULL;\n"
+  },
+  {
+    "name": "0043_machine_guard.sql",
+    "sql": "-- 「署名と照合の設定を、本人の確認なしに変えさせない」パソコンの公開鍵（Windows Hello の鍵の n）と、付けた・消したときに本人が署名した時刻。\n-- 足すだけで、既存の行は変えない。1 度入ると、その鍵の署名が無いと消せない。パソコンの中の設定を消されても、受け取り役が気づけるようにするため（docs/in-app-setup.md §3）。\nALTER TABLE machines ADD COLUMN guard_key TEXT;\nALTER TABLE machines ADD COLUMN guard_at TEXT;\n"
   }
 ];

@@ -26,7 +26,39 @@ pub const SETTINGS_FILE: &str = "claude-settings.json";
 /// A file rather than the JSON text itself, so that no quoting (Windows command line, pwsh -File, claude.ps1) can
 /// change it on the way.
 pub fn settings_file(dir: &Path) -> Result<PathBuf> {
-    write_settings(dir, SETTINGS_FILE, SETTINGS)
+    let mut deny = Vec::new();
+    owner_deny(dir, &mut deny)?;
+    if deny.is_empty() {
+        return write_settings(dir, SETTINGS_FILE, SETTINGS);
+    }
+    let settings = serde_json::json!({"permissions":{"denyInsteadOfPrompting":true,"deny":deny}});
+    write_settings(dir, SETTINGS_FILE, &settings.to_string())
+}
+
+/// A path as a permission rule takes it (`//c/Users/...`).
+fn rule_path(path: &Path) -> Result<String> {
+    let path = std::path::absolute(path).map_err(|_| ())?;
+    let path = path.to_str().ok_or(())?.trim_start_matches(r"\\?\").replace('\\', "/");
+    Ok(if cfg!(windows) && path.as_bytes().get(1) == Some(&b':') {
+        format!("//{}{}", path[..1].to_ascii_lowercase(), &path[2..])
+    } else {
+        format!("//{}", path.trim_start_matches('/'))
+    })
+}
+
+/// On a PC whose settings the owner signed (owner.rs), a run may not touch the receiver. Another spelling gets past
+/// this, so it is only the first net: the signed settings and Windows Hello are what stops it.
+pub fn owner_deny(dir: &Path, deny: &mut Vec<String>) -> Result<()> {
+    if !dir.join("owner.json").exists()
+        && !read_record(&dir.join("config.json")).is_ok_and(|c| c.contains_key("owner_check")) {
+        return Ok(());
+    }
+    deny.push(format!("Edit({}/**)", rule_path(dir)?));
+    deny.push(format!("Edit({})", rule_path(&crate::remote::path())?));
+    for shell in ["Bash", "PowerShell"] {
+        deny.push(format!("{shell}(*xandurbolte-receiver*)"));
+    }
+    Ok(())
 }
 
 pub fn request_settings(dir: &Path, request: &Record) -> Result<PathBuf> {

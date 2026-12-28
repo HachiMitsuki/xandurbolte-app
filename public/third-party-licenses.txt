@@ -10,7 +10,7 @@ MPL-2.0 の部品は手を加えずに使っています。元のコードは、
 作者のメールアドレスは省きました（名前・年・条件の文は元のままです）。元の文は「元のコード」の場所にあります。
 
 この文書は scripts/third-party-notices.mjs が作ります。手で書き換えないでください。
-lock: e4622065e0afabaf993c296a3bed9cf06e5da112cc13ee6c2d432a759829c182
+lock: 3a97f8c82049ea3743759476fd6fc7af79e57833efb9a6f0ea2617b433e0970c
 
 ==============================================================================
 部品の一覧
@@ -342,7 +342,7 @@ dyn-clone 1.0.20
 
 equivalent 1.0.3
   条件: Apache-2.0 OR MIT
-  入っている物: Windows のパソコン版
+  入っている物: 受け取り役（Windows・Mac）・Windows のパソコン版
   元のコード: https://github.com/indexmap-rs/equivalent
   文: [10] [45]
 
@@ -378,7 +378,7 @@ fnv 1.0.7
 
 foldhash 0.2.0
   条件: Zlib
-  入っている物: Windows のパソコン版
+  入っている物: 受け取り役（Windows・Mac）・Windows のパソコン版
   元のコード: https://github.com/orlp/foldhash
   文: [49]
 
@@ -468,7 +468,7 @@ hashbrown 0.12.3
 
 hashbrown 0.17.1
   条件: MIT OR Apache-2.0
-  入っている物: Windows のパソコン版
+  入っている物: 受け取り役（Windows・Mac）・Windows のパソコン版
   元のコード: https://github.com/rust-lang/hashbrown
   文: [10] [58]
 
@@ -606,7 +606,7 @@ indexmap 1.9.3
 
 indexmap 2.14.2
   条件: Apache-2.0 OR MIT
-  入っている物: Windows のパソコン版
+  入っている物: 受け取り役（Windows・Mac）・Windows のパソコン版
   元のコード: https://github.com/indexmap-rs/indexmap
   文: [10] [74]
 
@@ -1158,7 +1158,7 @@ subtle 2.6.1
 
 syn 2.0.119
   条件: MIT OR Apache-2.0
-  入っている物: Windows のパソコン版
+  入っている物: 受け取り役（Windows・Mac）・Windows のパソコン版
   元のコード: https://github.com/dtolnay/syn
   文: [9] [3]
 
@@ -1542,37 +1542,37 @@ window-vibrancy 0.8.1
 
 windows 0.62.2
   条件: MIT OR Apache-2.0
-  入っている物: Windows のパソコン版
+  入っている物: 受け取り役（Windows・Mac）・Windows のパソコン版
   元のコード: https://github.com/microsoft/windows-rs
   文: [170] [171]
 
 windows-collections 0.3.2
   条件: MIT OR Apache-2.0
-  入っている物: Windows のパソコン版
+  入っている物: 受け取り役（Windows・Mac）・Windows のパソコン版
   元のコード: https://github.com/microsoft/windows-rs
   文: [170] [171]
 
 windows-core 0.62.2
   条件: MIT OR Apache-2.0
-  入っている物: Windows のパソコン版
+  入っている物: 受け取り役（Windows・Mac）・Windows のパソコン版
   元のコード: https://github.com/microsoft/windows-rs
   文: [170] [171]
 
 windows-future 0.3.2
   条件: MIT OR Apache-2.0
-  入っている物: Windows のパソコン版
+  入っている物: 受け取り役（Windows・Mac）・Windows のパソコン版
   元のコード: https://github.com/microsoft/windows-rs
   文: [170] [171]
 
 windows-implement 0.60.2
   条件: MIT OR Apache-2.0
-  入っている物: Windows のパソコン版
+  入っている物: 受け取り役（Windows・Mac）・Windows のパソコン版
   元のコード: https://github.com/microsoft/windows-rs
   文: [170] [171]
 
 windows-interface 0.59.3
   条件: MIT OR Apache-2.0
-  入っている物: Windows のパソコン版
+  入っている物: 受け取り役（Windows・Mac）・Windows のパソコン版
   元のコード: https://github.com/microsoft/windows-rs
   文: [170] [171]
 
@@ -1584,7 +1584,7 @@ windows-link 0.2.1
 
 windows-numerics 0.3.1
   条件: MIT OR Apache-2.0
-  入っている物: Windows のパソコン版
+  入っている物: 受け取り役（Windows・Mac）・Windows のパソコン版
   元のコード: https://github.com/microsoft/windows-rs
   文: [170] [171]
 
@@ -1596,13 +1596,13 @@ windows-registry 0.6.1
 
 windows-result 0.4.1
   条件: MIT OR Apache-2.0
-  入っている物: Windows のパソコン版
+  入っている物: 受け取り役（Windows・Mac）・Windows のパソコン版
   元のコード: https://github.com/microsoft/windows-rs
   文: [170] [171]
 
 windows-strings 0.5.1
   条件: MIT OR Apache-2.0
-  入っている物: Windows のパソコン版
+  入っている物: 受け取り役（Windows・Mac）・Windows のパソコン版
   元のコード: https://github.com/microsoft/windows-rs
   文: [170] [171]
 
@@ -1626,7 +1626,7 @@ windows-targets 0.52.6
 
 windows-threading 0.2.1
   条件: MIT OR Apache-2.0
-  入っている物: Windows のパソコン版
+  入っている物: 受け取り役（Windows・Mac）・Windows のパソコン版
   元のコード: https://github.com/microsoft/windows-rs
   文: [170] [171]
 

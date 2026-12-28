@@ -1,5 +1,5 @@
 use super::*;
-use crate::{http, winapi};
+use crate::{http, winapi, owner, hook, remote, hello};
 use std::io::{self, Write};
 
 #[derive(Debug, PartialEq)]
@@ -53,35 +53,35 @@ pub fn run(dir: &Path, cmd: &Command) -> i32 {
 }
 
 fn execute(dir: &Path, cmd: &Command) -> Result<()> {
-    let config_path = dir.join("config.json");
-    let mut config = read_record(&config_path).map_err(|_| CONFIG_ERROR)?;
+    let mut state = owner::State::load(dir).map_err(|_| CONFIG_ERROR)?;
+    let config = &mut state.config;
     if let Command::Mode(mode) = cmd {
         if *mode == Unsigned::Box {
-            safebox::supported(&config)?;
+            safebox::supported(config)?;
         }
         // A receiver from before the box only knows require_signature, so with `box` it refuses every unsigned request.
-        util::put(&mut config, "require_signature", *mode != Unsigned::Run);
+        util::put(config, "require_signature", *mode != Unsigned::Run);
         if *mode == Unsigned::Box {
-            util::put(&mut config, "unsigned_box", true);
+            util::put(config, "unsigned_box", true);
         } else {
-            config.remove("unsigned_box");
+            config.shift_remove("unsigned_box");
         }
-        save(&config_path, &config)?;
-        println!("{}", describe(dir, &config)?);
+        state.terminal(dir, operation(cmd), false).map_err(owner::reason)?;
+        println!("{}", describe(dir, &state.config)?);
         return Ok(());
     }
     if let Command::Vouch(on) = cmd {
         if *on {
-            if !util::yes(&config, "require_signature") {
+            if !util::yes(config, "require_signature") {
                 return Err("先に --signature-mode require か box にしてください。");
             }
-            vouch::supported(&config)?;
-            util::put(&mut config, "vouch", true);
+            vouch::supported(config)?;
+            util::put(config, "vouch", true);
         } else {
-            config.remove("vouch");
+            config.shift_remove("vouch");
         }
-        save(&config_path, &config)?;
-        println!("{}", describe(dir, &config)?);
+        state.terminal(dir, operation(cmd), false).map_err(owner::reason)?;
+        println!("{}", describe(dir, &state.config)?);
         if *on {
             println!("Claude Code の会話から出した依頼も照合するときは、README の「元の会話の照合」のフックを、自分の Claude Code の設定に足してください。");
         }
@@ -89,21 +89,20 @@ fn execute(dir: &Path, cmd: &Command) -> Result<()> {
     }
     if let Command::FreeCheck(free) = cmd {
         if *free {
-            util::put(&mut config, "unsigned_check", "free");
+            util::put(config, "unsigned_check", "free");
         } else {
-            config.remove("unsigned_check");
+            config.shift_remove("unsigned_check");
         }
-        save(&config_path, &config)?;
-        println!("{}", describe(dir, &config)?);
+        state.terminal(dir, operation(cmd), false).map_err(owner::reason)?;
+        println!("{}", describe(dir, &state.config)?);
         return Ok(());
     }
-    let path = dir.join("signers.json");
-    let mut store = load(&path)?;
-    let entries = signers(&store)?;
+    let store = &mut state.store;
+    let entries = signers(store)?;
     match cmd {
         Command::Mode(_) | Command::FreeCheck(_) | Command::Vouch(_) => unreachable!(),
         Command::List => {
-            println!("{} / 登録数 {}", describe(dir, &config)?, entries.len());
+            println!("{} / 登録数 {}", describe(dir, config)?, entries.len());
             for entry in entries {
                 let key = trusted_key(entry)?;
                 println!("{}  {}  {}", label(entry), fingerprint(&key.id), key.id);
@@ -114,12 +113,12 @@ fn execute(dir: &Path, cmd: &Command) -> Result<()> {
             let index = select(entries, prefix)?;
             let mut kept = entries.to_vec();
             let removed = kept.remove(index);
-            util::put(&mut store, "signers", kept);
-            save(&path, &store)?;
+            util::put(store, "signers", kept);
+            state.terminal(dir, "remove", true).map_err(owner::reason)?;
             println!("登録を解除しました。{}", fingerprint(&trusted_key(&removed)?.id));
             Ok(())
         }
-        Command::Trust => trust(dir, &config, &path, store),
+        Command::Trust => trust(dir, &mut state),
     }
 }
 
@@ -175,7 +174,18 @@ fn confirm(id: &str) -> Result<bool> {
     Ok(confirmed(id, &line))
 }
 
-fn trust(dir: &Path, config: &Record, path: &Path, store: Record) -> Result<()> {
+fn operation(cmd: &Command) -> &'static str {
+    match cmd {
+        Command::Mode(_) => "signature-mode",
+        Command::FreeCheck(_) => "check-mode",
+        Command::Vouch(true) => "vouch-on",
+        Command::Vouch(false) => "vouch-off",
+        _ => unreachable!(),
+    }
+}
+
+fn trust(dir: &Path, state: &mut owner::State) -> Result<()> {
+    let config = &state.config;
     const FETCH: &str = "パソコンの情報か署名用の公開鍵を取得できません。";
     let origin = http::Origin::parse(s(config, "url")).map_err(|_| CONFIG_ERROR)?;
     let secret = winapi::read_protected(&dir.join("key.dpapi")).map_err(|_| FETCH)?;
@@ -184,19 +194,26 @@ fn trust(dir: &Path, config: &Record, path: &Path, store: Record) -> Result<()> 
     }
     let me = http::get(&origin, "/api/machine/me", &secret.0).map_err(|_| FETCH)?;
     let offers = http::get(&origin, "/api/machine/signer-offers", &secret.0).map_err(|_| FETCH)?;
-    register(path, store, &me, &offers, confirm)
+    register_with(state.store.clone(), &me, &offers, confirm, |store| {
+        state.store = store.clone();
+        state.terminal(dir, "trust", true).map_err(owner::reason)
+    })
 }
 
-fn register(
-    path: &Path,
+#[cfg(test)]
+fn register(path: &Path, store: Record, me: &Value, offers: &Value, ask: impl FnMut(&str) -> Result<bool>) -> Result<()> {
+    register_with(store, me, offers, ask, |store| save(path, store))
+}
+
+fn register_with(
     mut store: Record,
     me: &Value,
     offers: &Value,
     mut ask: impl FnMut(&str) -> Result<bool>,
+    mut commit: impl FnMut(&Record) -> Result<()>,
 ) -> Result<()> {
     const FETCH: &str = "公開鍵かパソコンの情報が正しくありません。";
     let mut entries = signers(&store)?.to_vec();
-    let mut previous = store.clone();
     let initial = store.is_empty();
     for (field, remote) in [("account_id", "user_id"), ("machine_id", "machine_id")] {
         let id = me[remote].as_str().filter(|t| uuid(t)).ok_or(FETCH)?;
@@ -238,11 +255,7 @@ fn register(
             "kty":"RSA","n":offer["n"],"e":offer["e"]
         }));
         util::put(&mut store, "signers", entries.clone());
-        if load(path)? != previous {
-            return Err("確認中に登録内容が変わりました。もう一度確認してください。");
-        }
-        save(path, &store)?;
-        previous = store.clone();
+        commit(&store)?;
         println!("登録しました。");
     }
     Ok(())
@@ -397,3 +410,66 @@ mod tests {
         }
     }
 }
+
+
+pub fn protect(dir: &Path, home: &Path) -> i32 {
+    if !terminal() {
+        eprintln!("端末でご本人が操作してください。");
+        return 1;
+    }
+    match guide(dir, home) {
+        Ok(()) => 0,
+        Err(message) => { eprintln!("{message}"); 1 }
+    }
+}
+
+fn ask(text: &str) -> Result<bool> {
+    loop {
+        print!("{text} (y/n) > ");
+        io::stdout().flush().map_err(|_| CONFIG_ERROR)?;
+        let mut line = String::new();
+        if io::stdin().read_line(&mut line).unwrap_or(0) == 0 { return Err("ここで中止しました。") }
+        match line.trim().to_ascii_lowercase().as_str() {
+            "y" => return Ok(true),
+            "n" => return Ok(false),
+            _ => {}
+        }
+    }
+}
+
+fn guide(dir: &Path, home: &Path) -> Result<()> {
+    if matches!(hello::key(), hello::Found::Key(_)) {
+        println!("このパソコンでは、パソコン版の画面からできます。トレイの「セットアップ」を開いてください。");
+        return Ok(());
+    }
+    let load = || owner::State::load(dir).map_err(owner::reason);
+    let mut state = load()?;
+    if signers(&state.store)?.is_empty() {
+        execute(dir, &Command::Trust)?;
+        state = load()?;
+        if signers(&state.store)?.is_empty() {
+            return Err("先に署名する端末から鍵の見本を送ってください。");
+        }
+    }
+    if !required(&state.config)? {
+        execute(dir, &Command::Mode(Unsigned::Refuse))?;
+        state = load()?;
+    }
+    if crate::codex::is_codex(&state.config) { return Ok(()) }
+    if !vouch::enabled(&state.config) || !remote::allowed(&state.config) {
+        if !ask("Claude Code のリモート操作と受け口のフォルダを許可し、照合できた依頼を署名なしで動かしますか？")? {
+            return Ok(());
+        }
+        vouch::supported(&state.config)?;
+        util::put(&mut state.config, "vouch", true);
+        state.terminal_change(dir, "vouch-on", false, true).map_err(owner::reason)?;
+    }
+    if hook::state(home, dir) == "off" {
+        println!("Claude Code の設定の PostToolUse に次を足します。\n{}", serde_json::to_string_pretty(&hook::entry(dir).map_err(owner::reason)?).map_err(|_| CONFIG_ERROR)?);
+        if ask("足しますか？（このパソコンの Claude Code の会話から出した依頼を、その場で照合します）")? {
+            hook::set(home, dir, true).map_err(owner::reason)?;
+        }
+    }
+    Ok(())
+}
+

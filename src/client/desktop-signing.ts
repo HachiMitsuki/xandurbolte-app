@@ -2,7 +2,9 @@ import { isSessionId } from '../shared/claude-requests';
 import type { AndroidSigningState } from '../shared/push';
 import type { SigningDraft } from '../shared/request-signing';
 import { ApiError, signingApi } from './api';
+import { markSigningReturn } from './connect-return';
 import { desktopNonce } from './desktop-connect';
+import { setupStorage } from './setup-view';
 
 export function signingNonce(target: object | undefined = typeof window === 'undefined' ? undefined : window) {
   const desktop = (target as { __XANDURBOLTE_DESKTOP__?: { sign?: unknown } } | undefined)?.__XANDURBOLTE_DESKTOP__;
@@ -28,6 +30,7 @@ export async function signOnDesktop(id: string) {
   const nonce = signingNonce();
   if (!nonce) throw new ApiError('Windows のパソコン版で署名してください。', 400);
   if (!draft) throw new ApiError('署名待ちの一覧にありません。更新して、ほかの署名待ちがあれば先に進めてください。', 400);
+  markSigningReturn(setupStorage(), window.location.hash, new Date());
   window.location.assign(desktopSignUrl(window.location.origin, nonce, draft));
 }
 

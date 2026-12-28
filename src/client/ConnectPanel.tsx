@@ -4,7 +4,7 @@ import { copiedNote } from '../shared/connect-guide';
 import type { ReceiverManifest } from '../shared/connect-instructions';
 import { buildConnectInstructions } from '../shared/connect-instructions';
 import { ApiError, connectApi } from './api';
-import { desktopConnectUrl } from './desktop-connect';
+import { desktopConnectUrl, desktopHasSetup } from './desktop-connect';
 import { useDesktopNonce } from './useDesktopNonce';
 import { ConnectStart } from './ConnectStart';
 import { markConnectReturn } from './connect-return';
@@ -16,7 +16,7 @@ const empty: ConnectStatus = { goal_id: null, code: null, machine: null, test: n
 
 /**
  * 「PCとつなぐ」ゴールの画面の上に出す、つなぐパネル。指示文をコピーして Claude Code に貼るか、
- * パソコン版の「このパソコンで受け取る」を押すと、受け取り役が入る。Codex の人はボタンだけ（文は connect-guide.ts）。
+ * パソコン版の「セットアップを始める」を押すと、受け取り役が入る。Codex の人はボタンだけ（文は connect-guide.ts）。
  */
 export function ConnectPanel({ onDone, onView, returned = false }: {
   onDone?: () => void; onView?: (view: ConnectView) => void;
@@ -33,7 +33,7 @@ export function ConnectPanel({ onDone, onView, returned = false }: {
   const mounted = useRef(true), doneReported = useRef(false);
   const loading = useRef(false);
   const panel = useRef<HTMLElement>(null);
-  // パソコン版の中だけ「このパソコンで受け取る」が出る。
+  // パソコン版の中だけ「セットアップを始める」が出る。
   const nonce = useDesktopNonce();
 
   async function load() {
@@ -103,11 +103,12 @@ export function ConnectPanel({ onDone, onView, returned = false }: {
     <h2 id="connect-title">{view === 'done' ? <><span aria-hidden="true">✓ </span>つながりました</> : 'つなぐ'}</h2>
     {!loaded && <p className="muted" role="status">つなぐ状況を読み込んでいます…</p>}
     {loaded && view === 'preparing' && <p role="status">受け取り役の配布の準備中です。もうしばらくお待ちください。</p>}
-    {(view === 'idle' || view === 'code' || view === 'expired') && <ConnectStart view={view} desktop={!!nonce} expires={status.code?.expires_at ?? null}
+    {(view === 'idle' || view === 'code' || view === 'expired') && <ConnectStart view={view} desktop={!!nonce} setup={!!nonce && desktopHasSetup()} expires={status.code?.expires_at ?? null}
       busy={busy} onCopy={() => { void copyInstructions(); }} onReceive={() => { void receiveHere(); }} />}
     {view === 'waiting-machine' && <p role="status">パソコン（{name}）を足しました。受け取り役が最初に見に来るのを待っています…</p>}
     {view === 'not-seen' && <p role="status">パソコン（{name}）が見に来ていません。スリープしていないか、受け取り役が止まっていないかを見てください。</p>}
     {view === 'testing' && <p className="connect-ok" role="status">パソコンが見つかりました（{name}）。{status.test?.status === 'signing' ? '確かめの依頼は署名待ちです。下の「Claude への依頼」で署名してください。' : 'つながりを確かめています。1〜2 分で「つながりました」に変わります。'}</p>}
+    {view === 'testing' && status.test?.status === 'signing' && !!nonce && desktopHasSetup() && <p className="muted">セットアップを途中で閉じたときは、先に画面右下のトレイの Yuirelay のアイコンを右クリックし、「セットアップ」で続きを終えてください。</p>}
     {view === 'done' && <>
       <p className="connect-ok" role="status">完了。ゴールの画面から Claude に頼めます。</p>
       <p className="muted">別のパソコンもつなぐときは、<a href="#/ai">「AI の口」</a>の「パソコンを足す」から（このゴールの緑はそのまま残ります）。</p></>}

@@ -1,17 +1,19 @@
 //! Windows Hello の操作はすべて spawn_blocking の中で完結させる。
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, feature = "insecure-local-test"))]
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+pub(crate) const CANCELED: &str = "Windows Hello の確認を取り消しました。";
 
 pub struct PublicKey {
     pub n: String,
     pub e: String,
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, feature = "insecure-local-test"))]
 const INVALID: &str = "Windows Hello の鍵の見本を読み取れませんでした。";
 
 /// BCRYPT_RSAKEY_BLOB のヘッダーはリトルエンディアン、直後の e と n はビッグエンディアン。
-#[cfg(any(windows, test))]
+#[cfg(any(all(windows, not(feature = "insecure-local-test")), test))]
 fn public_key(blob: &[u8]) -> Result<PublicKey, String> {
     fn encode(bytes: &[u8]) -> Result<String, String> {
         let start = bytes.iter().position(|&b| b != 0).ok_or(INVALID)?;
@@ -34,7 +36,7 @@ fn public_key(blob: &[u8]) -> Result<PublicKey, String> {
     })
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "insecure-local-test")))]
 mod platform {
     use super::*;
     use windows::{
@@ -69,7 +71,7 @@ mod platform {
     fn check(status: Status) -> Result<(), String> {
         match status {
             Status::Success => Ok(()),
-            Status::UserCanceled => Err("Windows Hello の確認を取り消しました。".into()),
+            Status::UserCanceled => Err(CANCELED.into()),
             Status::UserPrefersPassword => Err("Windows Hello で本人確認をしてください。".into()),
             Status::SecurityDeviceLocked => {
                 Err("鍵がロックされています。しばらく待ってからやり直してください。".into())
@@ -137,14 +139,91 @@ pub struct Outcome {
     pub signature: Option<String>,
 }
 
-#[cfg(windows)]
+#[cfg(feature = "insecure-local-test")]
+mod platform {
+    use super::*;
+    use ring::{
+        rand::SystemRandom,
+        signature::{KeyPair, RsaKeyPair, RSA_PKCS1_SHA256},
+    };
+    use std::{fs, path::PathBuf};
+
+    // ring が検証して書き出した公開部分（PKCS#1）の整数だけを使う。
+    fn components(der: &[u8]) -> Option<PublicKey> {
+        fn field(input: &mut &[u8], tag: u8) -> Option<Vec<u8>> {
+            let [kind, len, rest @ ..] = *input else {
+                return None;
+            };
+            if *kind != tag {
+                return None;
+            }
+            let (length, data) = match (*len, rest) {
+                (0x82, [a, b, data @ ..]) => (u16::from_be_bytes([*a, *b]) as usize, data),
+                (0x81, [a, data @ ..]) => (*a as usize, data),
+                (n @ 0..=127, data) => (n as usize, data),
+                _ => return None,
+            };
+            let (value, rest) = data.split_at_checked(length)?;
+            *input = rest;
+            Some(value.to_vec())
+        }
+        let sequence = field(&mut &der[..], 0x30)?;
+        let mut fields = sequence.as_slice();
+        let mut integer = || {
+            let bytes = field(&mut fields, 2)?;
+            Some(URL_SAFE_NO_PAD.encode(bytes.strip_prefix(&[0]).unwrap_or(&bytes)))
+        };
+        Some(PublicKey {
+            n: integer()?,
+            e: integer()?,
+        })
+    }
+
+    pub(super) fn run(create: bool, payload: Option<String>) -> Result<Option<Outcome>, String> {
+        let path = std::env::var_os("XB_TEST_HELLO_KEY").ok_or("Windows Hello を使えません。")?;
+        let marker = |suffix: &str| {
+            let mut name = path.clone();
+            name.push(suffix);
+            PathBuf::from(name)
+        };
+        if (create || payload.is_some()) && marker(".cancel").exists() {
+            return Err(CANCELED.into());
+        }
+        let pair =
+            RsaKeyPair::from_pkcs8(&fs::read(&path).map_err(|_| INVALID)?).map_err(|_| INVALID)?;
+        let created = marker(".created");
+        if !created.is_file() {
+            if !create {
+                return Ok(None);
+            }
+            fs::File::create_new(created).map_err(|_| INVALID)?;
+        }
+        let key = components(pair.public_key().as_ref()).ok_or(INVALID)?;
+        let signature = if let Some(text) = payload {
+            let mut bytes = vec![0; pair.public().modulus_len()];
+            pair.sign(
+                &RSA_PKCS1_SHA256,
+                &SystemRandom::new(),
+                text.as_bytes(),
+                &mut bytes,
+            )
+            .map_err(|_| "署名できませんでした。")?;
+            Some(URL_SAFE_NO_PAD.encode(bytes))
+        } else {
+            None
+        };
+        Ok(Some(Outcome { key, signature }))
+    }
+}
+
+#[cfg(any(windows, feature = "insecure-local-test"))]
 pub async fn run(create: bool, payload: Option<String>) -> Result<Option<Outcome>, String> {
     tauri::async_runtime::spawn_blocking(move || platform::run(create, payload))
         .await
         .map_err(|_| "Windows Hello の処理を終えられませんでした。".to_string())?
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, feature = "insecure-local-test")))]
 pub async fn run(_: bool, _: Option<String>) -> Result<Option<Outcome>, String> {
     Err("この端末では署名できません".into())
 }

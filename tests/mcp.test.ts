@@ -130,7 +130,7 @@ describe.each(['memory', 'D1 SQL'] as const)('AI の口 (%s)', (kind) => {
     expect(/^[a-f0-9]{64}$/.test(stored.key_hash)).toBe(true);
     expect(stored.key_hash === await hashApiKey(created.secret)).toBe(true);
     expect(JSON.stringify(stored).includes(created.secret)).toBe(false);
-    expect(await stores.machines.findActiveByHash(await hashApiKey(created.secret))).toEqual(stored);
+    expect(await stores.machines.findActiveByHash(await hashApiKey(created.secret))).toEqual(fixture ? { ...stored, guard_key: null, guard_at: null } : stored);
     if (fixture) expect(JSON.stringify(fixture.sqlite.prepare('SELECT * FROM machines').all()).includes(created.secret)).toBe(false);
     expect(await value('list_machines')).toEqual({ machines: [created.machine] });
     expect(await (await api('machines')).json()).toEqual({ machines: [created.machine] });

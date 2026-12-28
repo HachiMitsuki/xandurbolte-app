@@ -221,6 +221,23 @@ MacBook で、アプリにはログインしていたのにターミナル版の
 写した exe を消す（今動いている自分なら残す）→ 自分で作った空の設定フォルダ・作業フォルダを消す。
 7 より前の失敗でも、この回で作ったフォルダと写した exe は消します（鍵はまだ使っていないので、指示文はそのまま使える）。
 
+### 画面から入れる・変える・外す（0.6.0・2026-12-27）
+
+パソコン版の「セットアップを始める」が使う命令です。人が手で打つ物ではありません。作りと守りは `docs/in-app-setup.md`。
+
+| 命令 | すること |
+|---|---|
+| `--setup … --require-signature` | 最初から署名必須で入れる |
+| `--setup-status [--login]` | 今の様子を JSON 1 行で出す（読むだけ） |
+| `--owner protect\|vouch-on\|vouch-off\|unprotect\|uninstall` | Windows Hello の本人確認をしてから、守りの設定を変える |
+| `--origin-hook on\|off` | Claude Code の設定に、元の会話の照合のフックを足す・外す（直前の控えを `settings.json.yuirelay-backup` に残す） |
+| `--vouch-consent` | 受け口を見える窓で開く（リモート操作の許可を自分で答えるとき） |
+| `--protect` | Mac と、Windows Hello が無いパソコンの人が端末で打つ物。鍵の登録・署名必須・照合・フックを順に聞きながら入れる |
+
+- 画面から守りを入れたパソコンでは、端末で打つ今までの命令（`--trust-signers`・`--signature-mode` など）にも Windows Hello の確認が付きます。設定のファイルを直接書き換えると、依頼を動かさずに止まります。
+- 画面から入れていないパソコンは、今までと同じです。0.6.0 に入れ替えただけでは何も変わりません。
+- 受け取り役が動かした AI（環境変数 `YUIRELAY_RECEIVER` が付く）からは、`--setup-status`・`--signers`・`--vouch-origin` のほかは断ります。
+
 ### `--uninstall`
 
 `schtasks /End` → `/Delete`（無ければ気にしない）。続けて、その設定フォルダの `xandurbolte-receiver.exe` から動いている常駐を止めます
@@ -237,12 +254,12 @@ MacBook で、アプリにはログインしていたのにターミナル版の
 | `bad-code` | 指示文のつなぐ鍵の形が正しくありません。サンダーボルトの画面で指示文をもう一度コピーして貼ってください。 |
 | `bad-args` | 指定した内容（パソコンの名前や引数）が正しくありません。名前は前後の空白を除いて 1〜64 文字にして、指示文をもう一度コピーして貼ってください。 |
 | `already-installed` | このパソコンにはもう受け取り役が入っています。入れ直すときは、先に --uninstall --remove-config で外してください。 |
-| `no-claude` | Windows: Claude Code も Codex も見つかりません。Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れてログインしてから、サンダーボルトで指示文をもう一度コピーして貼ってください。Codex を使うときは、Codex を入れて codex login をしてから、パソコン版の「このパソコンで受け取る」をもう一度押してください（指示文は Codex に貼っても止められます）。／Mac: 前半は同じで、最後が「（Mac で Codex だけを使ってつなぐ道は、いまはありません）」 |
+| `no-claude` | Windows: Claude Code も Codex も見つかりません。Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れてログインしてから、サンダーボルトで指示文をもう一度コピーして貼ってください。Codex を使うときは、Codex を入れて codex login をしてから、パソコン版の「セットアップを始める」をもう一度押してください（指示文は Codex に貼っても止められます）。／Mac: 前半は同じで、最後が「（Mac で Codex だけを使ってつなぐ道は、いまはありません）」 |
 | `no-codex` | Codex が見つかりません。Codex を入れて codex login をしてから、やり直してください（つなぐ鍵はまだ使われていません）。（`--runner codex` を手で付けたときだけ） |
 | `no-pwsh` | Claude Code の起動に PowerShell 7（pwsh）が要りますが見つかりません。PowerShell 7 を入れるか、Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れ直してから、指示文をもう一度コピーして貼ってください。 |
 | `claude-not-logged-in` | このパソコンのターミナル版 Claude Code（claude コマンド）のログインが切れているか、ログインしていません（Claude のアプリのログインとは別です）。PowerShell などのターミナル（Mac は「ターミナル」アプリ）で claude auth login をしてログインしてから、指示文をもう一度貼ってください（30 分を過ぎたら、サンダーボルトでコピーし直してください）。 |
-| `codex-not-logged-in` | このパソコンの Codex（codex コマンド）にログインしていないか、ログインが切れています。PowerShell などのターミナルで codex login をしてから、サンダーボルトに戻って、パソコン版の「このパソコンで受け取る」をもう一度押してください。（Mac は「Mac の「ターミナル」アプリで codex login をしてから、やり直してください（つなぐ鍵はまだ使われていません）。」） |
-| `codex-model-unavailable` | このパソコンの Codex の設定にあるモデルが、このアカウントでは使えません。Codex の設定（ユーザーのフォルダの .codex/config.toml の model）を使えるモデルに直すか消してから、サンダーボルトに戻って、パソコン版の「このパソコンで受け取る」をもう一度押してください。（Mac は最後が「やり直してください（つなぐ鍵はまだ使われていません）。」） |
+| `codex-not-logged-in` | このパソコンの Codex（codex コマンド）にログインしていないか、ログインが切れています。PowerShell などのターミナルで codex login をしてから、サンダーボルトに戻って、パソコン版の「セットアップを始める」をもう一度押してください。（Mac は「Mac の「ターミナル」アプリで codex login をしてから、やり直してください（つなぐ鍵はまだ使われていません）。」） |
+| `codex-model-unavailable` | このパソコンの Codex の設定にあるモデルが、このアカウントでは使えません。Codex の設定（ユーザーのフォルダの .codex/config.toml の model）を使えるモデルに直すか消してから、サンダーボルトに戻って、パソコン版の「セットアップを始める」をもう一度押してください。（Mac は最後が「やり直してください（つなぐ鍵はまだ使われていません）。」） |
 | `workdir-failed` | 作業フォルダを使えません（作れない・フォルダではない）。--workdir で別のフォルダを指定するか、フォルダの場所を確かめてから、指示文をもう一度コピーして貼ってください。 |
 | `copy-failed` | 受け取り役の実行ファイルを設定フォルダへ写せませんでした。フォルダの場所・空き容量・他のプログラムが使っていないかを確かめて、指示文をもう一度コピーして貼ってください。 |
 | `name-taken` | 同じ名前のパソコンがすでに登録されています。--name で別の名前を指定し、サンダーボルトで指示文をもう一度コピーして貼ってください。 |
@@ -259,7 +276,7 @@ MacBook で、アプリにはログインしていたのにターミナル版の
 
 Claude Code を持たず Codex だけを持つ人も、ゴールから依頼を出すと、この PC の Codex が動いて結果が返ります。Claude Code の PC の動きは変わりません。
 
-- **つなぎ方（2026-12-18 から）**: Codex の人は、パソコン版（Windows）の「このパソコンで受け取る」だけで入れる。指示文（v5）は Claude Code 用で、Codex 向けの手順は消した。2026-12-18 の試し（Claude Code の無い Windows サンドボックス・Codex 0.179.0・gpt-6.3-astra）で、指示文を Codex に貼る道は Codex 側に 2 回止められ（Windows の守りが外へのダウンロードを止め、外させても AI が常駐ソフトを断った）、ボタンの道は通った（受け取り役が `runner=codex` を選び、テストの依頼が「テストOK」で返った）。Mac にはパソコン版が無いので、Codex だけの Mac はいまはつなげない。上の理由コードのうち Codex の 3 つ（`no-codex`・`codex-not-logged-in`・`codex-model-unavailable`）は、指示文を貼り直すのでなく、ボタンを押し直す（Mac はやり直す）よう書いてある。
+- **つなぎ方（2026-12-18 から）**: Codex の人は、パソコン版（Windows）の「セットアップを始める」（2026-12-27 までの名前は「このパソコンで受け取る」）だけで入れる。指示文（v5）は Claude Code 用で、Codex 向けの手順は消した。2026-12-18 の試し（Claude Code の無い Windows サンドボックス・Codex 0.179.0・gpt-6.3-astra）で、指示文を Codex に貼る道は Codex 側に 2 回止められ（Windows の守りが外へのダウンロードを止め、外させても AI が常駐ソフトを断った）、ボタンの道は通った（受け取り役が `runner=codex` を選び、テストの依頼が「テストOK」で返った）。Mac にはパソコン版が無いので、Codex だけの Mac はいまはつなげない。上の理由コードのうち Codex の 3 つ（`no-codex`・`codex-not-logged-in`・`codex-model-unavailable`）は、指示文を貼り直すのでなく、ボタンを押し直す（Mac はやり直す）よう書いてある。
 - **後から入れた Codex も見つける（`--setup` だけ・Windows）**: `--setup` を動かしたプログラム（パソコン版・前から開いていたターミナル）が Codex を入れる前に開かれていると、その古い PATH には Codex の置き場が無い。2026-12-18 にサンドボックスで、パソコン版を開き直すまで「Claude Code も Codex も見つかりません」になった。そこで `--setup` は、保存された PATH（マシンとユーザーの分・新しい窓と常駐の予定が受け取る物）を登録簿から読み、自分の PATH の後ろに、まだ無い置き場だけを足してから探す（`Platform::refresh_path` を探す前に必ず 1 回呼ぶ。Windows は `setup::add_saved_path`・`setup::merge_path`・`winapi::saved_path`。自分の PATH の置き場が先のままなので、前に見つかっていた物は前と同じに見つかる。足した PATH はログインの確かめで動かす子にも渡る。足すと Windows の上限〈32,767 字〉を超えるときは足さない）。登録簿は読むだけで書かない。テストは、にせの Platform で「探す前に必ず呼ぶ」こと（呼び出しを外すと落ちるのを確かめた）と、PATH の足し方・登録簿の読み方・公式の置き場の探し方を見る。本物の exe で、PATH から npm の置き場を抜いて `--setup --runner codex`（存在しない住所・見せかけの鍵）を動かし、0.3.0 は `RESULT=NG no-codex`、直した版は Codex を見つけてログインの確かめを通り、住所の段（`RESULT=NG network`）まで進んだ。どちらもフォルダも予定タスクも残さなかった。
 - **選び方**: `--setup` は、`--runner codex` なら Codex、`--runner claude` なら Claude Code。指定なしは、Claude Code があれば Claude Code（今までどおり）、無ければ Codex、どちらも無ければ `no-claude`。選んだ結果は config.json の `"runner": "codex"` と `"codex_path"` に入る（Codex のときは `claude_path`・`in_app`・`remote_control`・`run_in_desktop` を書かない）。
 - **Codex の探し方**: Windows は PATH の `codex.exe`、無ければ `codex.cmd`（npm で入れた形）、無ければ公式の入れ方の置き場 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`（https://github.com/openai/codex の README の `install.ps1`・2026-12-18 にサンドボックスで codex-cli 0.179.0 がここに入った）。Mac は PATH の `codex`・`~/.local/bin`・`/opt/homebrew/bin`・`/usr/local/bin`。
@@ -421,6 +438,7 @@ xandurbolte-receiver-rs.exe --check [--config-dir <フォルダ>]     読むだ�
 ## 依頼の署名
 
 依頼を送る端末の公開鍵を、受け取るパソコンごとに登録します。
+**Windows のパソコン版なら、下の 1〜3 と照合は「セットアップを始める」（トレイの「セットアップ」の「署名と照合を入れる」）で全部入ります**。下は、別の端末の鍵を足すときと、画面を使わないときの手順です。
 4 種類の操作は端末から実行してください。標準入力がファイルやパイプの場合は断ります。
 試運転では全コマンドに同じ `--config-dir <試運転用の設定フォルダ>` を付けます。
 
@@ -467,7 +485,7 @@ OK の文の形・決まり・残る弱さは `docs/request-signing.md` §10 に
 - 3 つとも良ければ、1 分ほどで動き始めます。
 - だめなら動かさず、その会話の画面に「⚠ 元の会話に記録が無い依頼です」のように警告を出します。覚えが無ければ署名しないでください。進めたいときは、署名の端末で中身を読んで署名します。
 
-**足し方**　`--vouch on` にしたうえで、自分の Claude Code の設定（`~/.claude/settings.json`）の `hooks` に、次を足します。受け取り役は、この設定を自動では書き換えません。`command` は自分の受け取り役の場所に替えます（手で入れたパソコンでは、名前が `xandurbolte-receiver-rs.exe` のことがあります。照合OKの入った版でないと、`--vouch-origin` を知らずに失敗します）。
+**足し方**　パソコン版なら、トレイの「セットアップ」の「フックを足す」を押します（中身を見てから足せます）。端末なら `--origin-hook on` です。手で足すときは、`--vouch on` にしたうえで、自分の Claude Code の設定（`~/.claude/settings.json`）の `hooks` に、次を足します。受け取り役が、頼まれずにこの設定を書き換えることはありません。`command` は自分の受け取り役の場所に替えます（手で入れたパソコンでは、名前が `xandurbolte-receiver-rs.exe` のことがあります。照合OKの入った版でないと、`--vouch-origin` を知らずに失敗します）。
 
 ```json
 {
@@ -498,13 +516,14 @@ OK の文の形・決まり・残る弱さは `docs/request-signing.md` §10 に
 
 ### 戻し方と、設定フォルダのファイル
 
-**戻し方**　各パソコンで `--signature-mode allow` を実行し、画面の「依頼に署名を求める」を切ります。画面だけで署名必須を解除することはできません。
+**戻し方**　画面から入れたパソコンでは、トレイの「セットアップ」→「変える・外す」→「署名必須をやめる」。ほかは、各パソコンで `--signature-mode allow` を実行し、画面の「依頼に署名を求める」を切ります。画面だけで署名必須を解除することはできません。
 署名を取り除いた依頼も実行できるようになるため、移行中だけ使ってください。署名付きの依頼は引き続き検証します。
 
 | 設定フォルダ内のファイル | 役割 |
 |---|---|
 | `config.json` | `require_signature` が true なら必須、false または省略なら署名なしも受け付ける。`unsigned_box` も true なら、箱の依頼だけは署名なしで箱の中で動かす。`vouch` も true なら、照合OKの届いた依頼を署名なしで動かす |
 | `signers.json` | アカウントとパソコンの ID、確認済みの公開鍵 |
+| `owner.json`・`owner.lock` | 画面から守りを入れたパソコンだけ。本人が Windows Hello で確かめた設定の一覧と署名（`config.json` の `owner_check` と組）。今の設定と違えば依頼を動かさない |
 | `signed-seen.json` | 実行前に記録する再使用防止の印。新しい印を付けるときに 8 日を過ぎた分を除く |
 | `signed-sessions.json` | 署名した元の依頼と、このパソコンで得た会話 ID の対応（新しい 500 件） |
 | `box-sessions.json` | 箱で動かした依頼と会話 ID の対応（新しい 500 件）。箱の返事の続きにだけ使う |

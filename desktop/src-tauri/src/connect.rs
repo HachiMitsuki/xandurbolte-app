@@ -1,4 +1,4 @@
-//! 「このパソコンで受け取る」ボタンの受け口（パソコン版・Windows）。
+//! 「セットアップを始める」（前の名前は「このパソコンで受け取る」）ボタンの受け口（パソコン版・Windows）。
 //!
 //! 守りの考え方:
 //! - サーバーのページには権限を渡さない。ここの命令は、アプリの中のページ（`desktop/dist/connect.html`）からだけ呼べる。
@@ -30,8 +30,8 @@ const CODE_BODY_LEN: usize = 43;
 const NONCE_HEX_LEN: usize = 64;
 const SETUP_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-const OUTPUT_LIMIT: u64 = 1024 * 1024;
-const RECEIVER_FILE: &str = "xandurbolte-receiver.exe";
+pub(crate) const OUTPUT_LIMIT: u64 = 1024 * 1024;
+pub(crate) const RECEIVER_FILE: &str = "xandurbolte-receiver.exe";
 /// 公式の入れ方（Windows の PowerShell の 1 行）。出典: https://code.claude.com/docs/en/setup
 const CLAUDE_INSTALL_COMMAND: &str = "irm https://claude.ai/install.ps1 | iex";
 
@@ -79,7 +79,7 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
 pub fn injection_script(nonce: &str) -> Option<String> {
     is_nonce(nonce).then(|| {
         let features = if cfg!(windows) {
-            "v: 2, sign: true"
+            "v: 3, sign: true, setup: true"
         } else {
             "v: 1"
         };
@@ -131,7 +131,7 @@ pub fn judge_navigation(url: &Url, server: &Url) -> Navigation {
 pub struct ConnectState {
     nonce: Mutex<Option<String>>,
     code: Mutex<Option<String>>,
-    /// 直前の受け取り役の結果が no-claude だったか（Claude Code を入れる命令を許す印）。
+    /// 直前の確かめで Claude Code の導入か更新が必要だったときだけ許す。
     no_claude: AtomicBool,
     running: AtomicBool,
 }
@@ -201,6 +201,10 @@ impl ConnectState {
     pub fn has_code(&self) -> bool {
         self.code.lock().ok().is_some_and(|guard| guard.is_some())
     }
+
+    pub(crate) fn allow_install(&self, needed: bool) {
+        self.no_claude.store(needed, Ordering::SeqCst);
+    }
 }
 
 // ---------- 受け取り役の出力 ----------
@@ -237,7 +241,15 @@ pub fn parse_setup_output(text: &str) -> Option<SetupOutcome> {
     }
     let message = lines
         .next_back()
-        .filter(|line| !line.starts_with("RESULT="))
+        .filter(|line| {
+            !line.starts_with("RESULT=")
+                && !line.contains("CHALLENGE")
+                && !line.contains("SIGNATURE")
+                && !line.contains(CODE_PREFIX)
+                && !line.contains('{')
+                && !line.split(|c: char| !c.is_ascii_alphanumeric() && !"-_+/".contains(c))
+                    .any(|part| part.len() >= 43)
+        })
         .unwrap_or("受け取り役を入れられませんでした。")
         .to_string();
     Some(SetupOutcome {
@@ -247,7 +259,7 @@ pub fn parse_setup_output(text: &str) -> Option<SetupOutcome> {
     })
 }
 
-fn failure(reason: &str, message: &str) -> SetupOutcome {
+pub(crate) fn failure(reason: &str, message: &str) -> SetupOutcome {
     SetupOutcome {
         ok: false,
         reason: reason.into(),
@@ -257,72 +269,79 @@ fn failure(reason: &str, message: &str) -> SetupOutcome {
 
 // ---------- 外の物を動かす ----------
 
-struct Finished {
-    success: bool,
-    stdout: String,
-    stderr: String,
+pub(crate) struct Finished {
+    pub success: bool,
+    pub stdout: String,
+    pub stderr: String,
 }
 
-fn read_limited<R: Read>(mut reader: R) -> Vec<u8> {
-    let mut buffer = Vec::new();
-    let _ = (&mut reader).take(OUTPUT_LIMIT).read_to_end(&mut buffer);
-    // 上限を超えた分は読み捨てて、相手が詰まらないようにする。
-    let _ = io::copy(&mut reader, &mut io::sink());
-    buffer
+fn read_limited(reader: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<String> {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let mut reader = reader.take(OUTPUT_LIMIT + 1);
+        if reader.read_to_end(&mut buffer).is_ok() && reader.limit() != 0 {
+            let _ = send.send(String::from_utf8_lossy(&buffer).into_owned());
+        } else {
+            // 途中で切れた行を結果として扱わない。
+            let _ = send.send(String::new());
+            let _ = io::copy(&mut reader.into_inner(), &mut io::sink());
+        }
+    });
+    receive
 }
 
 #[cfg(windows)]
-fn hide_window(command: &mut Command) {
+pub(crate) fn hide_window(command: &mut Command) {
     use std::os::windows::process::CommandExt;
     command.creation_flags(CREATE_NO_WINDOW);
 }
 #[cfg(not(windows))]
-fn hide_window(_command: &mut Command) {}
+pub(crate) fn hide_window(_command: &mut Command) {}
 
 /// 窓を出さず・標準入力は空で動かし、出力を読み、時間が来たら止める。シェルは通さない。
-fn run_hidden(mut command: Command, timeout: Duration) -> io::Result<Option<Finished>> {
+pub(crate) fn run_hidden(mut command: Command, timeout: Duration) -> io::Result<Option<Finished>> {
     hide_window(&mut command);
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let out = child
-        .stdout
-        .take()
-        .map(|pipe| std::thread::spawn(move || read_limited(pipe)));
-    let err = child
-        .stderr
-        .take()
-        .map(|pipe| std::thread::spawn(move || read_limited(pipe)));
+    let out = child.stdout.take().map(read_limited);
+    let err = child.stderr.take().map(read_limited);
     let started = Instant::now();
     let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break Some(status);
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
         }
         if started.elapsed() >= timeout {
             let _ = child.kill();
             let _ = child.wait();
-            break None;
+            return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(200));
     };
-    let join = |handle: Option<std::thread::JoinHandle<Vec<u8>>>| {
-        handle
-            .and_then(|handle| handle.join().ok())
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default()
+    // 孫が出力先を引き継いだままでも、終了を待ち続けない。
+    let receive = |pipe: Option<std::sync::mpsc::Receiver<String>>| {
+        pipe?.recv_timeout(timeout.saturating_sub(started.elapsed())).ok()
     };
-    let stdout = join(out);
-    let stderr = join(err);
-    Ok(status.map(|status| Finished {
+    let (Some(stdout), Some(stderr)) = (receive(out), receive(err)) else {
+        return Ok(None);
+    };
+    Ok(Some(Finished {
         success: status.success(),
         stdout,
         stderr,
     }))
 }
 
-fn receiver_path() -> io::Result<PathBuf> {
+pub(crate) fn receiver_path() -> io::Result<PathBuf> {
     let exe = std::env::current_exe()?;
     let dir = exe
         .parent()
@@ -368,7 +387,7 @@ pub fn connect_status(app: AppHandle) -> ConnectStatusOut {
     }
 }
 
-fn run_setup(app: &AppHandle) -> SetupOutcome {
+fn run_setup(app: &AppHandle, protect: bool) -> SetupOutcome {
     let state = app.state::<ConnectState>();
     let Some(code) = state.code() else {
         return failure(
@@ -395,6 +414,9 @@ fn run_setup(app: &AppHandle) -> SetupOutcome {
         .arg(saved.as_str())
         .arg("--code")
         .arg(&code);
+    if protect {
+        command.arg("--require-signature");
+    }
     wipe(code);
     match run_hidden(command, SETUP_TIMEOUT) {
         Ok(Some(finished)) => parse_setup_output(&finished.stdout)
@@ -415,7 +437,7 @@ fn run_setup(app: &AppHandle) -> SetupOutcome {
 
 /// 画面から: 受け取り役を `--setup` で動かす（裏のスレッド・5 分で打ち切り）。
 #[tauri::command]
-pub async fn connect_run(app: AppHandle) -> Result<SetupOutcome, String> {
+pub async fn connect_run(app: AppHandle, protect: bool) -> Result<SetupOutcome, String> {
     let state = app.state::<ConnectState>();
     if state.running.swap(true, Ordering::SeqCst) {
         return Ok(failure(
@@ -424,16 +446,15 @@ pub async fn connect_run(app: AppHandle) -> Result<SetupOutcome, String> {
         ));
     }
     let worker = app.clone();
-    let outcome = tauri::async_runtime::spawn_blocking(move || run_setup(&worker))
+    state.allow_install(false);
+    let outcome = tauri::async_runtime::spawn_blocking(move || run_setup(&worker, protect))
         .await
         .unwrap_or_else(|_| failure("launch-failed", "受け取り役を動かせませんでした。"));
     // 鍵の後始末: OK と使えない鍵のときだけ消す。引き換え前の失敗なら同じ鍵でやり直せる。
     if outcome.ok || outcome.reason == "code-unusable" {
         state.set_code(None);
     }
-    state
-        .no_claude
-        .store(outcome.reason == "no-claude", Ordering::SeqCst);
+    state.allow_install(matches!(outcome.reason.as_str(), "no-claude" | "claude-too-old"));
     state.running.store(false, Ordering::SeqCst);
     Ok(outcome)
 }
@@ -443,7 +464,7 @@ pub struct InstallOut {
     ok: bool,
 }
 
-/// 画面から: 直前が no-claude のときだけ、公式の入れ方（PowerShell の 1 行）を裏で動かす。出力は返さない。
+/// 直前の確かめの結果を一度だけ使い、公式の入れ方の出力は返さない。
 #[tauri::command]
 pub async fn connect_install_claude(app: AppHandle) -> Result<InstallOut, String> {
     let state = app.state::<ConnectState>();
@@ -586,15 +607,16 @@ pub fn connect_login() -> Result<(), String> {
     if let Some(merged) = merged {
         command.env("PATH", merged);
     }
+    run_visible(command).map_err(|_| "ログインの窓を開けませんでした。".to_string())
+}
+
+pub(crate) fn run_visible(mut command: Command) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(CREATE_NEW_CONSOLE);
     }
-    command
-        .spawn()
-        .map(|_| ())
-        .map_err(|_| "ログインの窓を開けませんでした。".to_string())
+    command.spawn().map(|_| ())
 }
 
 /// 画面から: 鍵を消す。
@@ -708,7 +730,8 @@ mod tests {
                 && script.contains("xandurbolte-desktop")
         );
         assert!(injection_script("x'; alert(1); '").is_none());
-        assert_eq!(script.contains("v: 2"), cfg!(windows));
+        assert_eq!(script.contains("v: 3"), cfg!(windows));
+        assert_eq!(script.contains("setup: true"), cfg!(windows));
         assert_eq!(script.contains("sign: true"), cfg!(windows));
     }
 

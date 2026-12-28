@@ -439,7 +439,8 @@ pub fn run_settings(dir: &Path) -> Result<PathBuf> {
             deny.push(format!("{shell}({command})"));
         }
     }
-    let settings = json!({"permissions":{"denyInsteadOfPrompting":true, "deny":deny}});
+    claude::owner_deny(dir, &mut deny)?;
+    let settings = json!({"permissions":{"deny":deny,"denyInsteadOfPrompting":true}});
     claude::write_settings(dir, "vouch-run-settings.json", &settings.to_string())
 }
 
@@ -471,6 +472,11 @@ pub fn supported(config: &Record) -> Refusal<()> {
         return Err("照合OKは Claude Code で動かすパソコンだけで使えます。");
     }
     workdir(config)?;
+    remote_control(config)
+}
+
+/// The options of `claude remote-control` the window needs.
+pub fn remote_control(config: &Record) -> Refusal<()> {
     let help = claude::command(config, s(config, "claude_path"), false)
         .and_then(|mut cmd| {
             no_window(&mut cmd);
@@ -493,9 +499,42 @@ pub fn window(dir: &Path, home: &Path) -> Result<i32> {
     if !enabled(&config) {
         return Err(());
     }
-    let cwd = workdir(&config).map_err(|_| ())?.join(".yuirelay-vouch");
+    open_window(dir, home, &config, false)
+}
+
+pub fn inbox(config: &Record) -> Refusal<PathBuf> {
+    Ok(workdir(config)?.join(".yuirelay-vouch"))
+}
+
+/// `--vouch-consent`: the same window where the user sees it, so that a question of Claude Code can be answered.
+pub fn consent(dir: &Path, home: &Path) -> Result<i32> {
+    if !signing::terminal() {
+        eprintln!("端末でご本人が操作してください。");
+        return Err(());
+    }
+    if receiving(dir, now_ms()) {
+        println!("照合の受け口はすでに動いています。");
+        return Ok(0);
+    }
+    let config = read_record(&dir.join("config.json"))?;
+    if codex::is_codex(&config) {
+        eprintln!("照合は Claude Code で使えます。");
+        return Err(());
+    }
+    println!("Claude Code に「リモート操作を有効にするか」を聞かれたら、y と打って Enter を押してください。");
+    println!("つながったら、この窓は閉じてかまいません。受け取り役が、見えない窓で開き直します。\n");
+    let result = open_window(dir, home, &config, true);
+    let file = dir.join(WINDOW);
+    if !read_record(&file).is_ok_and(|s| alive(&s)) {
+        let _ = fs::remove_file(file);
+    }
+    result
+}
+
+fn open_window(dir: &Path, home: &Path, config: &Record, interactive: bool) -> Result<i32> {
+    let cwd = inbox(config).map_err(|_| ())?;
     fs::create_dir_all(&cwd).map_err(|_| ())?;
-    let mut cmd = claude::command(&config, s(&config, "claude_path"), true)?;
+    let mut cmd = claude::command(config, s(config, "claude_path"), true)?;
     cmd.args([
         "remote-control",
         "--name",
@@ -510,10 +549,10 @@ pub fn window(dir: &Path, home: &Path) -> Result<i32> {
         "--settings",
     ])
     .arg(window_settings(dir)?)
-    .current_dir(cwd)
-    .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
+    .current_dir(cwd);
+    if !interactive {
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    }
     if sessions::full_login(home, now_ms()) {
         cmd.env_remove("CLAUDE_CODE_OAUTH_TOKEN");
     }
@@ -530,6 +569,18 @@ pub fn receiving(dir: &Path, now: i64) -> bool {
     enabled_now(dir)
         && read_record(&dir.join(WINDOW))
             .is_ok_and(|state| now.saturating_sub(l(&state, "opened_ms")) >= 20_000 && alive(&state))
+}
+
+/// The window for the setup screen: `off`, `starting`, `receiving` or `down` (it was opened and ended).
+pub fn state(dir: &Path, config: &Record, now: i64) -> &'static str {
+    if !enabled(config) {
+        return "off";
+    }
+    match read_record(&dir.join(WINDOW)) {
+        Ok(_) if receiving(dir, now) => "receiving",
+        Ok(state) if !alive(&state) => "down",
+        _ => "starting",
+    }
 }
 
 // Remote control keeps a process per conversation. Recycle only after a quiet interval.

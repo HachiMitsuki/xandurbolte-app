@@ -1,6 +1,6 @@
 [package]
 name = "xandurbolte-receiver-rs"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 publish = false
 description = "Xandurbolte receiver (Rust port of receiver/xandurbolte-receiver.ps1)"
@@ -14,7 +14,21 @@ path = "src/main.rs"
 # HTTPS goes through the WinHTTP built into Windows (no TLS crate).
 [dependencies]
 ring = "=0.17.14"
-serde_json = "=1.0.157"
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+
+[features]
+insecure-test-hello = []
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "=0.62.2"
+features = [
+    "Foundation",
+    "Security_Credentials",
+    "Security_Cryptography",
+    "Security_Cryptography_Core",
+    "Storage_Streams",
+    "Win32_System_WinRT",
+]
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "=0.61.2"

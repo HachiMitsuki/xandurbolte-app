@@ -1,5 +1,5 @@
 //! 署名内容とつなぎ先は Rust 側で保持し、画面から署名用の文字列や URL は受け取らない。
-mod hello;
+pub(crate) mod hello;
 mod protocol;
 #[cfg(test)]
 mod tests;
@@ -19,13 +19,13 @@ use protocol::Draft;
 const NO_KEY: &str = "鍵がありません。トレイの「依頼の署名」から、この端末を登録してください。";
 const NO_SERVER: &str = "先に、つなぐサーバーを決めてください。";
 
-fn key_id(key: &PublicKey) -> String {
+pub(crate) fn key_id(key: &PublicKey) -> String {
     // §1 の n と e は base64url の表記のまま使う。
     let text = format!("xandurbolte-signer-v1:{}:{}", key.n, key.e);
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
-fn fingerprint(id: &str) -> String {
+pub(crate) fn fingerprint(id: &str) -> String {
     (0..20)
         .step_by(4)
         .map(|i| id[i..i + 4].to_ascii_uppercase())

@@ -4,21 +4,7 @@ use ring::{
     signature::{RsaKeyPair, RSA_PKCS1_SHA256},
 };
 
-fn encode(bytes: &[u8]) -> String {
-    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut text = String::new();
-    for chunk in bytes.chunks(3) {
-        let mut word = [0; 4];
-        word[1..=chunk.len()].copy_from_slice(chunk);
-        let word = u32::from_be_bytes(word);
-        for i in 0..=chunk.len() {
-            text.push(LETTERS[((word >> (18 - 6 * i)) & 63) as usize] as char);
-        }
-    }
-    text
-}
-
-fn key(i: usize) -> (Value, RsaKeyPair) {
+pub(crate) fn key(i: usize) -> (Value, RsaKeyPair) {
     let data: Value = serde_json::from_str(include_str!("../testdata/test-signers.json")).unwrap();
     let k = &data["keys"][i];
     let der = k["pkcs8"]
@@ -31,7 +17,7 @@ fn key(i: usize) -> (Value, RsaKeyPair) {
     (json!({"kty":"RSA","n":k["n"],"e":k["e"]}), pair)
 }
 
-fn sign(pair: &RsaKeyPair, bytes: &[u8]) -> String {
+pub(crate) fn sign(pair: &RsaKeyPair, bytes: &[u8]) -> String {
     let mut signature = vec![0; pair.public().modulus_len()];
     pair.sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), bytes, &mut signature)
         .unwrap();
@@ -107,8 +93,8 @@ const ID: &str = "11111111-1111-4111-8111-111111111111";
 const SESSION: &str = "22222222-2222-4222-8222-222222222222";
 const MACHINE: &str = "33333333-3333-4333-8333-333333333333";
 
-pub(super) struct Fixture {
-    pub(super) dir: PathBuf,
+pub(crate) struct Fixture {
+    pub(crate) dir: PathBuf,
     original: Value,
     pair: RsaKeyPair,
     id: String,
@@ -127,7 +113,7 @@ fn envelope(key_id: &str, pair: &RsaKeyPair, fields: &Value) -> Value {
 }
 
 impl Fixture {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let (jwk, pair) = key(0);
         let id = PublicKey::parse(&jwk).unwrap().id;
         let dir = PathBuf::from("target").join(format!("signing-test-{}", crate::winapi::unique().unwrap()));
@@ -149,7 +135,7 @@ impl Fixture {
     fn signed(&self, fields: &Value) -> Value {
         envelope(&self.id, &self.pair, fields)
     }
-    fn claim(&self) -> Value {
+    pub(crate) fn claim(&self) -> Value {
         json!({"id":ID,"prompt":"wrong","model":"haiku","effort":"low","goal":{"title":"wrong"},
             "claude_session_id":MACHINE,"check_command":"npm test","signed_request":self.signed(&self.original)})
     }

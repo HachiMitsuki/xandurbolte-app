@@ -130,6 +130,11 @@ pub fn write_protected(path: &Path, text: &str) -> Result<()> {
 /// One receiver per config folder: an exclusive `flock` on `receiver.lock`, held while this value lives.
 pub struct Mutex(#[allow(dead_code)] File);
 impl Mutex {
+    pub fn running(dir: &Path, _default: &Path) -> bool {
+        let Ok(state) = fs::read_to_string(dir.join("receiver.lock")) else { return false };
+        let Some((pid, stamp)) = state.split_once('\n') else { return false };
+        pid.parse().ok().and_then(process_stamp).is_some_and(|start| start == stamp)
+    }
     pub fn acquire(dir: &Path, _default: &Path) -> Result<Self> {
         let file = OpenOptions::new()
             .create(true)
@@ -140,6 +145,11 @@ impl Mutex {
             .map_err(|_| ())?;
         if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
             return Err(());
+        }
+        let pid = std::process::id();
+        if let Some(start) = process_stamp(pid) {
+            file.set_len(0).map_err(|_| ())?;
+            write!(&file, "{pid}\n{start}").map_err(|_| ())?;
         }
         // Closing the file (Drop) lets go of the lock, also when the process dies. Child programs do not inherit
         // it (Rust opens files close-on-exec).

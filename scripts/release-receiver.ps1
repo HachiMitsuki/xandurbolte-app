@@ -94,6 +94,8 @@ if ($found.Count -gt 0) {
     $found | Select-Object -Unique | ForEach-Object { Write-Output "FOUND: $_" }
     Stop-WithError 'The program contains this PC''s folder or user names. Nothing was copied.'
 }
+# The fake Windows Hello of the tests (feature insecure-test-hello) must never be handed out.
+if ($text.Contains('xb_test_hello_key')) { Stop-WithError 'The program was built with the test feature (fake Windows Hello). Nothing was copied.' }
 # 2b. The program must not need the Visual C++ runtime DLLs (a clean Windows does not have them).
 $runtimeText = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($builtProgram)).ToLowerInvariant()
 foreach ($dll in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')) {

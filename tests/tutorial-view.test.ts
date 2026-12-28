@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { markConnectReturn, takeConnectReturn } from '../src/client/connect-return';
+import { markConnectReturn, markSigningReturn, takeConnectReturn } from '../src/client/connect-return';
 import { GuideScreen } from '../src/client/GuideScreen';
 import { GuideSettings } from '../src/client/GuideSettings';
 import { isTutorialHash, sectionFromHash, tutorialHash } from '../src/client/nav-view';
@@ -125,7 +125,7 @@ describe('カードの文', () => {
     expect(text(3, { narrow: true })).toContain('下のメニューの「今日」');
   });
   it('AI の画面は、今の様子に合わせる', () => {
-    expect(text(4, { target: 'connect-desktop', connectView: 'code' })).toContain('このパソコンで受け取る（パソコン版）');
+    expect(text(4, { target: 'connect-desktop', connectView: 'code' })).toContain('セットアップを始める（パソコン版）');
     expect(text(4, { target: 'connect', connectView: 'code' })).toContain('自分の Claude Code の入力欄に貼って');
     expect(text(4, { target: 'connect', connectView: 'preparing' })).toContain('準備中');
     expect(text(4, { connectMissing: true })).toContain('『PCとつなぐ』ゴールを作る');
@@ -204,6 +204,15 @@ describe('つないだあとに戻る所', () => {
     expect(takeConnectReturn(null, at)).toBeNull();
     expect(takeConnectReturn(broken, at)).toBeNull();
     expect(() => markConnectReturn(broken, goalId, at)).not.toThrow();
+  });
+  it('ゴールの画面で署名を始めたときだけ、署名のあとにそのゴールへ戻る', () => {
+    const storage = memoryStorage();
+    markSigningReturn(storage, `#/goals/${goalId}`, at);
+    expect(takeConnectReturn(storage, later(5))).toBe(goalId);
+    for (const hash of ['', '#/today', '#/goals', '#/goals/../x', `#/teams/${goalId}/goals/${goalId}`]) {
+      markSigningReturn(storage, hash, at);
+      expect(takeConnectReturn(storage, at)).toBeNull();
+    }
   });
 });
 

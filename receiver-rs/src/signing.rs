@@ -1,6 +1,6 @@
 use crate::{
     check, safebox, vouch,
-    util::{self, atomic, now_ms, read_record, s, uuid, Record},
+    util::{self, atomic, now_ms, s, uuid, Record},
 };
 use ring::{digest, signature};
 use serde_json::{json, Value};
@@ -11,8 +11,22 @@ const BAD_KEY: &str = "署名用の公開鍵が正しくありません。";
 const BAD_SIGNATURE: &str = "依頼の署名が一致しません。";
 const DAY: i64 = 86_400_000;
 
+pub(crate) fn encode(bytes: &[u8]) -> String {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut text = String::new();
+    for chunk in bytes.chunks(3) {
+        let mut word = [0; 4];
+        word[1..=chunk.len()].copy_from_slice(chunk);
+        let word = u32::from_be_bytes(word);
+        for i in 0..=chunk.len() {
+            text.push(LETTERS[((word >> (18 - 6 * i)) & 63) as usize] as char);
+        }
+    }
+    text
+}
+
 /// RFC 4648 §5, unpadded. A nonzero tail would give the same bytes another spelling.
-fn decode(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
     if text.len() % 4 == 1 {
         return None;
     }
@@ -38,14 +52,14 @@ fn decode(text: &str) -> Option<Vec<u8>> {
     (bits == 0).then_some(bytes)
 }
 
-struct PublicKey {
+pub(crate) struct PublicKey {
     n: Vec<u8>,
     e: Vec<u8>,
-    id: String,
+    pub(crate) id: String,
 }
 
 impl PublicKey {
-    fn parse(jwk: &Value) -> Result<Self> {
+    pub(crate) fn parse(jwk: &Value) -> Result<Self> {
         let n = jwk["n"].as_str().ok_or(BAD_KEY)?;
         let e = jwk["e"].as_str().ok_or(BAD_KEY)?;
         // e is 65537 (AQAB) only: a free e would let anyone grind key_id (the fingerprint) without a new n.
@@ -61,7 +75,7 @@ impl PublicKey {
         Ok(Self { n, e, id })
     }
 
-    fn verify(&self, payload: &[u8], sig: &str) -> Result<()> {
+    pub(crate) fn verify(&self, payload: &[u8], sig: &str) -> Result<()> {
         if sig.len() > 683 {
             return Err(BAD_SIGNATURE);
         }
@@ -80,7 +94,7 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn fingerprint(id: &str) -> String {
+pub(crate) fn fingerprint(id: &str) -> String {
     id.as_bytes()
         .chunks_exact(4)
         .take(5)
@@ -90,11 +104,11 @@ fn fingerprint(id: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 mod commands;
 pub(crate) use commands::terminal;
-pub use commands::{run, Command, Unsigned};
+pub use commands::{protect, run, Command, Unsigned};
 
 const STORE_ERROR: &str = "署名の記録を読み書きできません。ファイルを確認してください。";
 const CONFIG_ERROR: &str = "config.json の署名設定を確認できません。";
@@ -119,7 +133,7 @@ fn required(config: &Record) -> Result<bool> {
     }
 }
 
-fn signers(store: &Record) -> Result<&[Value]> {
+pub(crate) fn signers(store: &Record) -> Result<&[Value]> {
     if store.is_empty() {
         return Ok(&[]);
     }
@@ -133,7 +147,7 @@ fn signers(store: &Record) -> Result<&[Value]> {
         .ok_or(STORE_ERROR)
 }
 
-fn trusted_key(entry: &Value) -> Result<PublicKey> {
+pub(crate) fn trusted_key(entry: &Value) -> Result<PublicKey> {
     let key = PublicKey::parse(entry)?;
     if entry["key_id"] != key.id {
         return Err(BAD_KEY);
@@ -359,9 +373,10 @@ pub fn dispatch<T>(dir: &Path, mut request: Record, launch: impl FnOnce(Record) 
 
 /// The receiver rereads the switch at claim time so a running instance sees --signature-mode.
 fn prepare(dir: &Path, request: &mut Record) -> Result<()> {
+    let (config, store) = crate::owner::admitted(dir, request.get("guarded"))?;
+    request.remove("guarded");
     request.remove(BINDING);
     request.remove("vouched");
-    let config = read_record(&dir.join("config.json")).map_err(|_| CONFIG_ERROR)?;
     let require = required(&config)?;
     let team_allowed = crate::settings::team_goals(&config);
     if !team_allowed && util::yes(request, "team") {
@@ -401,7 +416,6 @@ fn prepare(dir: &Path, request: &mut Record) -> Result<()> {
         };
     }
     let id = s(request, "id");
-    let store = load(&dir.join("signers.json"))?;
     let now = now_ms();
     let original = original.ok_or("返事に元の依頼の署名がありません。")?;
     let root = verify(&store, original, id, "request", now, reply.is_none())?;

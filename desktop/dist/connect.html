@@ -3,14 +3,25 @@
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Yuirelay</title>
+    <title>セットアップ | Yuirelay</title>
     <link rel="stylesheet" href="setup.css">
   </head>
-  <body>
+  <body class="setup">
     <main class="card">
-      <h1 id="title">このパソコンで受け取る</h1>
-      <p id="text" role="status" aria-live="polite"></p>
-      <div class="row" id="buttons"></div>
+      <h1>セットアップ</h1>
+      <p>このパソコンで Yuirelay の依頼を受け取れるようにします。<br>本人の確認が必要なところでお知らせします。</p>
+      <ol id="steps" aria-label="セットアップの手順"></ol>
+      <div id="below">
+        <section id="panel">
+          <p id="text" role="status" aria-live="polite" tabindex="-1">今の様子を確かめています…</p>
+          <div id="info"></div>
+          <div class="row" id="buttons"></div>
+        </section>
+      </div>
+      <details id="manage" hidden>
+        <summary>変える・外す</summary>
+        <div class="row" id="changes"></div>
+      </details>
     </main>
     <script src="connect.js"></script>
   </body>

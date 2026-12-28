@@ -16,11 +16,20 @@ Windows では `pwsh -File scripts/sandbox/auto-check.ps1`、Mac では `bash sc
 - `.cache/sandbox-auto/xb-out` に結果の `result.json`、起動時の写真 `desktop.png`、通信の道と時刻を記した `events.txt` が残ります。前回分は日時付きです。起動前の失敗は端末で確認します。
 - `receiver-sha256` は配布ファイルと receiver.json の組み合わせ、`desktop-open` は窓の中に画面が実際に描かれたか（開く前の画面と比べ、色の数も数えます）、`receiver-round-trip` は claim と finish の記録を確認します。時間切れは既定で 420 秒です。
 
+## 「セットアップを始める」の通し（Windows・自動）
+
+`pwsh -File scripts/sandbox/auto-setup-check.ps1` で、まっさらな Windows の中で「セットアップを始める」を最初から最後まで押し、取り外すところまで確かめます。本物は、サーバーの処理・画面・パソコン版の窓・受け取り役・予定タスク。偽物は、`claude.exe`（`setup/fake-claude.cs`）と Windows Hello の鍵です。偽物の鍵は試し用の組み立てにだけ入り、配る台本はその組み立てを断ります。
+
+- 受け取り役は 1 分おきにしか見に行かないので、ふつうに動かすと数分かかります。直しながら何度も回すときは `-PaceSeconds 5` を付けると、見回りが 5 秒おきになり、約 2 分で終わります（試し用の組み立てだけが読む指定）。**最後の 1 回は付けずに回します**。
+- 窓のボタンは、WebView2 の遠隔操作の口から押します。サンドボックスは管理者の権限でログインし、その権限の WebView2 は環境変数の指定を読まないので、台本はサンドボックスの登録簿（HKLM）に書きます。いつものパソコンで `drive.mjs` を動かしても、何もせずに止まります。
+- 2 回目からは `-SkipBuild` で組み立てを省けます。結果は `.cache/sandbox-setup/xb-out`（`result.json` と段ごとの写真）。終了番号 3 は、別のサンドボックスが使用中です（止めません）。
+- 本物の Claude へのログイン・本物の Windows Hello・本物の `claude remote-control` は、ここでは確かめられません。下の手順で本人が確かめます。
+
 ## Windows で本人が通す手順
 
 1. 未設定なら本人が `scripts/sandbox/enable-windows-sandbox.cmd` を開き、依頼が動いていない時に自分で再起動します。機能の有効化には管理者の許可が必要で、再起動すると実行中の依頼が止まります。
 2. `pwsh -File scripts/sandbox/new-sandbox-kit.ps1 -Installer public/downloads/Xandurbolte_x64-setup.exe` を実行し、表示された `xandurbolte-test.wsb` を開きます。
-3. サンドボックスの中で開く手順のページ（いつもの Windows では、同じフォルダの `guide.txt`）に沿い、確認専用のアカウントで「PCとつなぐ」から Claude Code にログインし、緑になるまで確認します。Codex は別の新しい環境でログインし、パソコン版から接続します。終了後は確認専用のアカウントを消します（パソコンの登録も一緒に消えます）。
+3. サンドボックスの中で開く手順のページ（いつもの Windows では、同じフォルダの `guide.txt`）に沿い、確認専用のアカウントで「PCとつなぐ」の「セットアップを始める」から Claude Code にログインし、Windows Hello で 2 回確かめ、緑になるまで確認します（サンドボックスの中では Windows Hello を使えないことがあります。そのときは実物のパソコンで）。Codex は別の新しい環境でログインし、パソコン版から接続します。終了後は確認専用のアカウントを消します（パソコンの登録も一緒に消えます）。
 4. SmartScreen は別途、まっさらな Windows のブラウザから配布物を保存して開き、警告を記録します。共有からの自動導入では表示が異なります。
 
 ## Mac
@@ -45,3 +54,4 @@ GitHub の Mac は公開リポジトリに出して初めて動きます。対�
 | 2026-12-24 | 受け取り役を 1 バイト変えた写し | 同じ Mac | `sha256` が NG になり、先へ進まず止まる（期待どおり） |
 | 2026-12-24 | パソコン版 0.3.8（署名済み）・受け取り役 0.5.0 | Windows サンドボックス（Windows 11） | `RESULT=PASS`・11 項目。別に、0.3.6 が入った状態からの上書きも通り、つなぎ先は残った |
 | 2026-12-24 | 受け取り役 0.5.0（配る物） | GitHub の Mac（Apple Silicon・公開用の準備の枝） | `RESULT=PASS`・7 項目（組み立てた直後なので `sha256` は `SKIP`）。実物の Mac ではまだ |
+| 2026-12-27 | 「セットアップを始める」の通し（パソコン版 0.4.0・受け取り役 0.6.0 の試し用の組み立て） | Windows サンドボックス（Windows 11） | `RESULT=PASS`・27 項目・約 5 分（見回りは配る物と同じ 1 分おき）。Claude Code と Windows Hello は偽物。前の回で 1 度だけ、最初の画面が白いまま 30 秒で止まった。起動だけを 20 回（うち 6 回は新しいサンドボックス）繰り返しても再現せず、原因は決められていない。台本は、白紙の間につながないように直し、止まったときは窓のページと画面の写真（`targets.json`・`screen.png`）を残す |

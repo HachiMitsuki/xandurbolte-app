@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { OfferSummary } from '../shared/request-signing';
 import { ApiError, signingApi } from './api';
 import { androidSigning } from './android-push';
+import { desktopHasSetup } from './desktop-connect';
 import { isPageHidden } from './polling';
 
 const message = (cause: unknown) => cause instanceof ApiError ? cause.message : '通信できませんでした。もう一度お試しください。';
@@ -49,6 +50,7 @@ export function SigningSettings() {
       <button className="goal-button" disabled={busy} onClick={() => setRevision((v) => v + 1)}>更新</button>
     </div>
     <p>署名を求めると、AI からの依頼も返事も、あなたが Windows のパソコン版か Android 版（Pixel など）で中身を見て署名するまで動きません。</p>
+    {desktopHasSetup() && <p className="field-hint">このパソコンで受け取る依頼の署名と照合は、画面右下の時計の近くにある Yuirelay のアイコンを右クリックし、「セットアップ」から入れる・やめる・外すことができます。</p>}
     {phone !== null && <>
       <h3>このスマホ</h3>
       {phone === 'unavailable'

@@ -44,6 +44,12 @@ function Stop-WithError([string]$Message) {
     exit 1
 }
 
+# Test features (a fake Windows Hello, a local server) must never reach the folder that is handed out, nor the real key.
+$handedOut = [IO.Path]::GetFullPath((Join-Path $repositoryRoot 'public'))
+$realKeys = [IO.Path]::GetFullPath((Join-Path $HOME '.xandurbolte-signing'))
+if (($CargoFeatures -match 'insecure') -and ([IO.Path]::GetFullPath($OutputDir).StartsWith($handedOut, 'OrdinalIgnoreCase') -or [IO.Path]::GetFullPath($KeyPath).StartsWith($realKeys, 'OrdinalIgnoreCase'))) {
+    Stop-WithError 'A build with an insecure test feature needs its own -OutputDir and -KeyPath.'
+}
 if (-not (Test-Path -LiteralPath $KeyPath -PathType Leaf)) { Stop-WithError "Signing key not found: $KeyPath (make it with new-updater-key.ps1)" }
 if (-not (Test-Path -LiteralPath $publicKeyPath -PathType Leaf)) { Stop-WithError "Public key not found: $publicKeyPath" }
 if (-not (Test-Path -LiteralPath $tauriCommand)) { Stop-WithError 'Tauri CLI is not installed. Run "npm install" in the desktop folder first.' }
@@ -110,6 +116,9 @@ try {
     if ($receiverExitCode -ne 0) { Stop-WithError 'The receiver build failed.' }
     $receiverBuilt = Join-Path $receiverDirectory 'target/release/xandurbolte-receiver-rs.exe'
     if (-not (Test-Path -LiteralPath $receiverBuilt -PathType Leaf)) { Stop-WithError "Receiver was not made: $receiverBuilt" }
+    if ([System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($receiverBuilt)).Contains('XB_TEST_HELLO_KEY')) {
+        Stop-WithError 'The receiver was built with the test feature (fake Windows Hello).'
+    }
     $binariesDirectory = Join-Path $tauriDirectory 'binaries'
     [System.IO.Directory]::CreateDirectory($binariesDirectory) | Out-Null
     $receiverBundled = Join-Path $binariesDirectory 'xandurbolte-receiver-x86_64-pc-windows-msvc.exe'

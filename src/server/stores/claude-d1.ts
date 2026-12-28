@@ -207,6 +207,17 @@ export function createD1ClaudeStores(db: D1Database): Pick<Stores, 'signing' | '
         await db.prepare(`UPDATE machines SET last_seen_at = ?, running_count = COALESCE(?, running_count), capacity = COALESCE(?, capacity), box = ?, vouch = ?
           WHERE id = ? AND revoked_at IS NULL`).bind(now, load?.running ?? null, load?.capacity ?? null, load?.box ? 1 : 0, load?.vouch ? 1 : 0, id).run();
       },
+      async keepGuard(id, key, at) {
+        await db.prepare('UPDATE machines SET guard_key = ?, guard_at = ? WHERE id = ? AND guard_key IS NULL AND (guard_at IS NULL OR guard_at < ?) AND revoked_at IS NULL')
+          .bind(key, at, id, at).run();
+        return (await db.prepare('SELECT guard_key FROM machines WHERE id = ?').bind(id).first<{ guard_key: string | null }>())?.guard_key ?? null;
+      },
+      async releaseGuard(id, key, at) {
+        await db.prepare('UPDATE machines SET guard_key = NULL, guard_at = ? WHERE id = ? AND guard_key = ? AND (guard_at IS NULL OR guard_at < ?)').bind(at, id, key, at).run();
+      },
+      async hasGuard(userId) {
+        return !!await db.prepare('SELECT 1 AS found FROM machines WHERE user_id = ? AND guard_key IS NOT NULL LIMIT 1').bind(userId).first();
+      },
       async pause(userId, id, paused) {
         return (await db.prepare('UPDATE machines SET paused = ? WHERE user_id = ? AND id = ? AND revoked_at IS NULL')
           .bind(paused, userId, id).run()).meta.changes === 1;

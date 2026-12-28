@@ -5,6 +5,8 @@ mod icon_refresh;
 #[cfg(desktop)]
 mod server;
 #[cfg(desktop)]
+mod setup;
+#[cfg(desktop)]
 mod sign;
 #[cfg(mobile)]
 mod sign {
@@ -146,6 +148,8 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
     let update = MenuItem::with_id(app, "update", "更新を確かめる", true, None::<&str>)?;
     let change = MenuItem::with_id(app, "change", "つなぐ先を変える", true, None::<&str>)?;
     #[cfg(windows)]
+    let setup = MenuItem::with_id(app, "setup", "セットアップ", true, None::<&str>)?;
+    #[cfg(windows)]
     let signer = MenuItem::with_id(app, "signer", "依頼の署名", true, None::<&str>)?;
     let autostart = CheckMenuItem::with_id(
         app,
@@ -164,6 +168,8 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
             &open,
             &update,
             &change,
+            #[cfg(windows)]
+            &setup,
             #[cfg(windows)]
             &signer,
             &autostart,
@@ -186,6 +192,13 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
             "update" => updates::check_manually(app.clone()),
             "change" => server::open_setup_page(app),
             #[cfg(windows)]
+            "setup" => {
+                if server::navigate_main(app, &server::local_page("connect.html")).is_err() {
+                    eprintln!("セットアップの画面を開けませんでした。");
+                }
+                show_or_log(app);
+            }
+            #[cfg(windows)]
             "signer" => {
                 if server::navigate_main(app, &server::local_page("signer.html")).is_err() {
                     eprintln!("依頼の署名の画面を開けませんでした。");
@@ -194,6 +207,7 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
             }
             "autostart" => toggle_autostart(app, &autostart),
             "quit" => {
+                app.state::<setup::OwnerState>().clear();
                 if app.save_window_state(window_state_flags()).is_err() {
                     eprintln!("窓の位置と大きさを保存できませんでした。");
                 }
@@ -256,6 +270,14 @@ pub fn run() {
             connect::connect_install_claude,
             connect::connect_login,
             connect::connect_clear,
+            setup::setup_status,
+            setup::owner_begin,
+            setup::owner_confirm,
+            setup::owner_cancel,
+            setup::origin_hook,
+            setup::vouch_consent_window,
+            setup::checker_text,
+            setup::open_hello_settings,
             sign::signer_status,
             sign::signer_create,
             sign::signer_offer,
@@ -288,6 +310,7 @@ pub fn run() {
                 let saved = server::load(app.handle());
                 app.manage(server::ServerState::new(saved.clone()));
                 app.manage(connect::ConnectState::new());
+                app.manage(setup::OwnerState::default());
                 app.manage(sign::SignState::default());
                 match saved {
                     Some(server) => WebviewUrl::External(server),
@@ -358,7 +381,7 @@ pub fn run() {
                     }
                     return false;
                 }
-                // 「このパソコンで受け取る」の移動: 合言葉が合ったときだけ受け入れ、窓はアプリの中の画面へ移す。
+                // 「セットアップを始める」の移動: 合言葉が合ったときだけ受け入れ、窓はアプリの中の画面へ移す。
                 // 形が合わない・合言葉が違うときは止めるだけ（ブラウザにも渡さない・何も記録しない）。
                 #[cfg(desktop)]
                 if let Some(saved) = navigation_app
@@ -404,6 +427,8 @@ pub fn run() {
                     && url.port_or_known_default() == Some(443);
                 if allowed {
                     #[cfg(desktop)]
+                    navigation_app.state::<setup::OwnerState>().clear();
+                    #[cfg(desktop)]
                     if url != &server::local_page("sign.html") {
                         navigation_app.state::<sign::SignState>().clear();
                     }
@@ -432,6 +457,7 @@ pub fn run() {
                 window.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
+                        close_window.state::<setup::OwnerState>().clear();
                         if close_window
                             .app_handle()
                             .save_window_state(window_state_flags())

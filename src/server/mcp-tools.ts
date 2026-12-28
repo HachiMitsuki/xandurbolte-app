@@ -459,6 +459,8 @@ export async function callTool(stores: Stores, user: PublicUser, keyName: string
   }
   if (name === 'register_machine') {
     if (context.viaOAuth) throw new ToolFailure('ChatGPT などの接続（OAuth）からはパソコンを足せません。Yuirelay の画面の「パソコンを足す」から足してください。');
+    // 守りを入れたパソコンの AI が、新しいパソコンの鍵をもらって、守りの無いパソコンになりすますのを防ぐ。
+    if (await stores.machines.hasGuard(userId)) throw new ToolFailure('署名と照合の守りを入れたパソコンがあるので、AI からはパソコンを足せません。Yuirelay の画面の「パソコンを足す」から足してください。');
     try { return await registerMachine(stores, userId, args.name as string, now, context.keyId ?? null, context.machineLimit); }
     catch (cause) { if (cause instanceof RequestFailure) throw new ToolFailure(cause.message); throw cause; }
   }

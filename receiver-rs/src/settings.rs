@@ -1,8 +1,9 @@
-use crate::{signing, util::*};
+use crate::{owner, signing, util::*};
 use std::path::Path;
 
+/// Read when a run ends. A run that changed config.json itself does not get its way (owner.rs).
 pub fn merge_now(dir: &Path) -> bool {
-    read_record(&dir.join("config.json")).is_ok_and(|c| yes(&c, "merge_config_changes"))
+    owner::checked(dir).is_ok_and(|(c, _)| yes(&c, "merge_config_changes"))
 }
 
 pub fn team_goals(config: &Record) -> bool {
@@ -18,12 +19,11 @@ pub fn describe(config: Option<&Record>) -> String {
     )
 }
 
-fn update(dir: &Path, key: &str, on: bool) -> Result<String> {
-    let path = dir.join("config.json");
-    let mut config = read_record(&path)?;
-    put(&mut config, key, on);
-    atomic(&path, &serde_json::to_vec_pretty(&config).map_err(|_| ())?)?;
-    Ok(describe(Some(&config)))
+fn update(dir: &Path, key: &str, on: bool) -> std::result::Result<String, &'static str> {
+    let mut state = owner::State::load(dir).map_err(|_| "config.json を読み書きできません。")?;
+    put(&mut state.config, key, on);
+    state.terminal(dir, key, false).map_err(owner::reason)?;
+    Ok(describe(Some(&state.config)))
 }
 
 pub fn run(dir: &Path, key: &str, on: bool) -> i32 {
@@ -36,8 +36,8 @@ pub fn run(dir: &Path, key: &str, on: bool) -> i32 {
             println!("{line}");
             0
         }
-        Err(()) => {
-            eprintln!("config.json を読み書きできません。");
+        Err(message) => {
+            eprintln!("{message}");
             1
         }
     }
@@ -74,6 +74,7 @@ mod tests {
             }
         }
         fs::remove_file(path).unwrap();
+        fs::remove_file(dir.join("owner.lock")).unwrap();
         fs::remove_dir(dir).unwrap();
     }
 }

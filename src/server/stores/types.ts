@@ -208,6 +208,10 @@ export interface MachineRecord extends Machine {
   key_hash: string;
   /** MCP でパソコンを足した AI の鍵の api_keys.id。それ以外は null か未設定。 */
   created_by_key_id?: string | null;
+  /** 守りを入れたパソコンの公開鍵（n）。空なら守りなし。画面には出さない。 */
+  guard_key?: string | null;
+  /** 印を付けた・消したときに、本人が署名した時刻。これより前の署名では変えられない。 */
+  guard_at?: string | null;
 }
 /**
  * 受け取り役が取り出し・「生きている」知らせのたびに送る、今動かしている件数と同時に動かす上限（段 2）。
@@ -222,6 +226,12 @@ export interface MachineStore {
   create(machine: MachineRecord, limit?: number): Promise<boolean>;
   /** 最後に見に来た時刻と、箱の依頼を受け付けているかを書く（送ってこなければ 0）。load があれば今動かしている件数と上限も書く。 */
   touch(id: string, now: string, load?: MachineLoad): Promise<void>;
+  /** 守りの公開鍵を覚え、今覚えている物を返す。もうあれば変えない（変えられるのは releaseGuard のあとだけ）。呼ぶ側が署名を確かめる。 */
+  keepGuard(id: string, key: string, at: string): Promise<string | null>;
+  /** 守りの公開鍵を消す。呼ぶ側が、その鍵の署名を確かめてから呼ぶ。 */
+  releaseGuard(id: string, key: string, at: string): Promise<void>;
+  /** 守りを入れたパソコンがあるか（外した物も数える）。 */
+  hasGuard(userId: string): Promise<boolean>;
   pause(userId: string, id: string, paused: 0 | 1): Promise<boolean>;
   /** 外すと、そのパソコンの id を持つ同じ人の AI の鍵も使えなくする。返すのはパソコンを外せたか。 */
   revoke(userId: string, id: string, now: string): Promise<boolean>;

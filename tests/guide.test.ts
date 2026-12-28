@@ -57,8 +57,14 @@ describe('初めての人の案内（GUIDE.md・#/guide）', () => {
     expect(guide).toContain('インターネットにはつながりません');
   });
 
-  it('今は配っていない Android 版と、依頼の署名の話を出さない', () => {
+  // 画面に無いメニューを案内すると、初めての人はそこで止まる。セットアップの画面があるのはパソコン版 0.4.0 から。
+  // 配る版が 0.4.0 になると、ここが落ちて、案内の差し替え（docs/in-app-setup.md の「出す順番」）を忘れない。
+  it('配っているパソコン版でできることだけを案内する', () => {
     expect(guide).not.toMatch(/Android|アンドロイド|スマホ版/);
-    expect(guide).not.toContain('依頼の署名');
+    const { version } = JSON.parse(readFileSync(new URL('../public/downloads/latest.json', import.meta.url), 'utf8')) as { version: string };
+    const [major, minor] = version.split('.').map(Number) as [number, number];
+    const setup = major > 0 || minor >= 4;
+    for (const part of ['「変える・外す」', '「署名待ち」で 1 件届きます', '**依頼の署名**']) expect(guide.includes(part), part).toBe(setup);
+    if (!setup) expect(guide).not.toContain('依頼の署名');
   });
 });

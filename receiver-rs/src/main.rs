@@ -3,10 +3,14 @@
 mod check;
 mod claude;
 mod codex;
+mod hello;
+mod hook;
 mod http;
 mod inapp;
 mod origin;
+mod owner;
 mod receiver;
+mod remote;
 mod runs;
 mod safebox;
 mod sessions;
@@ -52,6 +56,11 @@ enum Mode {
     TakeReply(String),
     Ack(String, String),
     Setup(setup::SetupArgs),
+    Status(bool),
+    Owner(owner::Op, String),
+    OriginHook(bool),
+    Consent,
+    Protect,
     Uninstall(setup::UninstallArgs),
     Settings(&'static str, bool),
 }
@@ -80,6 +89,7 @@ fn parse_args(args: Vec<OsString>, default: PathBuf) -> std::result::Result<Opti
     let mut watch_seconds = false;
     let (mut server, mut code, mut pc_name, mut workdir, mut task_name) = (None, None, None, None, None);
     let (mut no_mcp, mut remove_config) = (false, false);
+    let (mut require, mut login) = (false, false);
     let mut runner: Option<String> = None;
     let mut seen = std::collections::HashSet::new();
     let mut args = args.into_iter();
@@ -142,6 +152,17 @@ fn parse_args(args: Vec<OsString>, default: PathBuf) -> std::result::Result<Opti
             "--take-reply" => modes.push(Mode::TakeReply(value()?.into_string().map_err(|_| app)?)),
             "--in-app-ack" => modes.push(Mode::Ack(value()?.into_string().map_err(|_| app)?, String::new())),
             "--ack-result" => ack = Some(value()?.into_string().map_err(|_| app)?),
+            "--require-signature" => require = true,
+            "--login" => login = true,
+            "--setup-status" => modes.push(Mode::Status(false)),
+            "--owner" => modes.push(Mode::Owner(owner::Op::parse(value()?.to_str().ok_or(app)?).ok_or(app)?, setup::DEFAULT_TASK.into())),
+            "--origin-hook" => modes.push(Mode::OriginHook(match value()?.to_str() {
+                Some("on") => true,
+                Some("off") => false,
+                _ => return Err(app),
+            })),
+            "--vouch-consent" => modes.push(Mode::Consent),
+            "--protect" => modes.push(Mode::Protect),
             "--setup" => modes.push(Mode::Setup(Default::default())),
             "--uninstall" => modes.push(Mode::Uninstall(Default::default())),
             "--server" => server = Some(value()?.into_string().map_err(|_| app)?),
@@ -171,7 +192,14 @@ fn parse_args(args: Vec<OsString>, default: PathBuf) -> std::result::Result<Opti
     match &mut mode {
         Mode::Watch(n) => *n = seconds,
         Mode::Ack(_, result) => *result = ack.take().ok_or(true)?,
+        Mode::Status(probe) => *probe = std::mem::take(&mut login),
+        Mode::Owner(_, task) => {
+            if let Some(t) = task_name.take() {
+                *task = t;
+            }
+        }
         Mode::Setup(a) => {
+            a.require_signature = std::mem::take(&mut require);
             a.server = server.take().ok_or(app)?;
             a.code = code.take().ok_or(app)?;
             a.name = pc_name.take();
@@ -199,6 +227,7 @@ fn parse_args(args: Vec<OsString>, default: PathBuf) -> std::result::Result<Opti
         || pc_name.is_some()
         || workdir.is_some()
         || task_name.is_some()
+        || require || login
         || no_mcp
         || runner.is_some()
         || remove_config
@@ -280,11 +309,25 @@ fn check(dir: &Path, home: &Path, out: &mut impl Write) -> i32 {
             && (claude::extension(s(&config, "claude_path")) != "ps1" || pwsh_ok)),
     )
 }
+fn forbidden(mode: &Mode, from_ai: bool) -> bool {
+    from_ai && matches!(mode, Mode::Setup(_) | Mode::Uninstall(_) | Mode::Settings(..) | Mode::Owner(..)
+        | Mode::OriginHook(_) | Mode::Consent | Mode::Protect | Mode::Signing(_))
+        && !matches!(mode, Mode::Signing(signing::Command::List))
+}
+
 fn run(options: Options) -> i32 {
+    if forbidden(&options.mode, env::var_os("YUIRELAY_RECEIVER").is_some()) {
+        return owner::finish(Err("from-ai"));
+    }
     let home = sessions::home();
     let app = options.dir.join("in-app");
     // App, remote-job and check dispatch precede ALL receiver initialization.
     let result = match &options.mode {
+        Mode::Status(login) => return owner::status(&options.dir, *login),
+        Mode::Owner(op, task) => return owner::run(&options.dir, *op, task),
+        Mode::OriginHook(on) => return owner::finish(hook::set(&home, &options.dir, *on)),
+        Mode::Consent => return vouch::consent(&options.dir, &home).unwrap_or(1),
+        Mode::Protect => return signing::protect(&options.dir, &home),
         Mode::Signing(command) => return signing::run(&options.dir, command),
         Mode::VouchHook => return vouch::run_hook(&options.dir),
         Mode::VouchOrigin => return origin::run_hook(&options.dir, &home),
@@ -293,7 +336,7 @@ fn run(options: Options) -> i32 {
             return setup::setup(&setup::native(), &default_dir(), &options.dir, a.clone(), &mut io::stdout().lock())
         }
         Mode::Uninstall(a) => {
-            return setup::uninstall(&setup::native(), &options.dir, a, &mut io::stdout().lock())
+            return owner::uninstall(&options.dir, a, false)
         }
         Mode::Settings(key, on) => return settings::run(&options.dir, key, *on),
         Mode::Check => return check(&options.dir, &home, &mut io::stdout().lock()),
@@ -356,10 +399,13 @@ fn main() {
     std::panic::set_hook(Box::new(|_| {}));
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     let installer = args.iter().any(|a| matches!(a.to_str(), Some("--setup" | "--uninstall")));
+    let desktop = args.iter().any(|a| matches!(a.to_str(), Some("--owner" | "--origin-hook")));
     let code = match parse_args(args, default_dir()) {
         Ok(options) => run(options),
         Err(app) => {
-            if installer {
+            if desktop {
+                owner::finish(Err("bad-args"));
+            } else if installer {
                 setup::print_bad_args(&mut io::stdout().lock());
             } else if app {
                 inapp::stdout_error();

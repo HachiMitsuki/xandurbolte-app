@@ -170,7 +170,7 @@ export function tutorialCard(step: number, { target, connectView, connectMissing
     if (connectView === 'not-seen' || connectView === 'failed') return { title: 'まだつながっていません', hint: '',
       body: `${lit}欄に、見るところが書いてあります。あとで直すなら「次へ」を押してください。` };
     const how = connectMissing ? 'つなぐときは、この画面の「『PCとつなぐ』ゴールを作る」から始めます。'
-      : target === 'connect-desktop' ? 'つなぐときは、光っている「このパソコンで受け取る（パソコン版）」を押し、出てくる案内に沿って進めます。'
+      : target === 'connect-desktop' ? 'つなぐときは、光っている「セットアップを始める（パソコン版）」を押し、出てくる案内に沿って進めます。'
         : connectView === 'preparing' ? '今はまだ準備中なので、あとでつないでください。'
           : narrow ? 'つなぐ操作は、パソコンでこの画面を開いて行います。'
             : connectView === 'code' ? 'コピーした文を、自分の Claude Code の入力欄に貼って送ってください。つながると、この欄が変わります。'

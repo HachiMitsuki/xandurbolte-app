@@ -10,6 +10,7 @@ import { isObject } from './goal-validation';
 import { heartbeatIdsMax } from './stores/claude-d1';
 import { completeConnectGoalIfTest, createConnectTest } from './connect-goal';
 import type { Stores } from './stores/types';
+import { readGuard } from './machine-guard';
 import { backgroundPush, type PushRuntime } from './push-routes';
 import { isSessionId, isVouchable } from '../shared/claude-requests';
 
@@ -19,8 +20,10 @@ type MachineEnv = AppEnv & { Variables: AppEnv['Variables'] & { machine: Machine
  * 鍵の確かめで読んだ行は touch の前の物なので、last_seen_at が空なら初めて来たとき（受け取り役は 1 分ごとに来るので、
  * 2 回目からは表を読まない）。claim と heartbeat のどちらが先に来ても書けるよう、両方で touch の前に呼ぶ。失敗しても受け取りは続ける。
  */
-async function announceFirstVisit(stores: Stores, machine: MachineRecord, timestamp: string) {
+async function announceFirstVisit(stores: Stores, machine: MachineRecord, data: unknown, timestamp: string) {
   if (machine.last_seen_at !== null) return;
+  // 確かめの依頼を作る前に決める（署名を求めるパソコンに署名なしで出すと、断られて「つながりました」にならない）。
+  if (isObject(data) && data.sign === true) await requireSigningForOnlyMachine(stores, machine);
   try {
     const taken = await stores.machineConnectCodes.takeAnnouncement(machine.id, timestamp);
     const user = taken ? await stores.users.findById(machine.user_id) : null;
@@ -31,6 +34,17 @@ async function announceFirstVisit(stores: Stores, machine: MachineRecord, timest
       try { await createConnectTest(stores, user, taken.goal_id, machine.id, taken.code_id, timestamp); }
       catch (error) { logUnexpectedError(error); }
     }
+  } catch (error) { logUnexpectedError(error); }
+}
+/**
+ * 署名を求めるパソコンが初めて来て、その人のパソコンがその 1 台だけなら、「依頼に署名を求める」をオンにする。
+ * ほかにもあるときは変えない（署名を求めないパソコンの依頼まで、署名待ちで止めてしまうため）。
+ * オフにする道は作らない: パソコンの鍵を持つ者が、本人の設定を弱められないようにする。
+ */
+async function requireSigningForOnlyMachine(stores: Stores, machine: MachineRecord) {
+  try {
+    const machines = await stores.machines.listActive(machine.user_id);
+    if (machines.length === 1 && machines[0]!.id === machine.id) await stores.signing.setRequired(machine.user_id, true);
   } catch (error) { logUnexpectedError(error); }
 }
 /**
@@ -53,8 +67,19 @@ export function createMachineRoutes(now: () => Date, runtime: PushRuntime = {}) 
     await next();
   });
   app.get('/me', (c) => {
-    const { id, user_id, name } = c.get('machine');
-    return c.json({ machine_id: id, user_id, name });
+    const { id, user_id, name, guard_key } = c.get('machine');
+    return c.json({ machine_id: id, user_id, name, ...(guard_key ? { guarded: guard_key } : {}) });
+  });
+  // 守りの印を覚える・消す。パソコンの鍵だけではできず、本人が Windows Hello で署名した文が要る。
+  // 覚えたときは、今覚えている鍵を返す（先に別の鍵があれば、受け取り役がそれに気づいて止める）。
+  app.post('/guard', async (c) => {
+    const machine = c.get('machine'), machines = c.get('stores').machines;
+    const asked = await readGuard(machine, await c.req.json().catch(() => null), now());
+    if (!asked) return c.json({ error: '本人確認の署名を確かめられません。' }, 403);
+    if (asked === 'clock') return c.json({ error: 'パソコンの時計がずれているか、前の署名です。' }, 409);
+    if (asked.action === 'keep') return c.json({ guarded: await machines.keepGuard(machine.id, asked.key, asked.at) });
+    await machines.releaseGuard(machine.id, asked.key, asked.at);
+    return c.json({ guarded: null });
   });
   app.get('/signer-offers', async (c) => {
     const offers = await c.get('stores').signing.offers(c.get('machine').user_id, now().toISOString());
@@ -95,13 +120,14 @@ export function createMachineRoutes(now: () => Date, runtime: PushRuntime = {}) 
     const claimed = await stores.claudeRequests.claimVouched(machine, id, data.updated_at, comment, timestamp, load);
     backgroundPush(c, timestamp, runtime);
     if (!claimed) return c.json({ error: '依頼が見つかりません。' }, 404);
-    return c.json({ id, goal: { id: goal.id, title: goal.title } });
+    return c.json({ id, goal: { id: goal.id, title: goal.title }, ...(machine.guard_key ? { guarded: machine.guard_key } : {}) });
   });
   app.post('/claim', async (c) => {
     const stores = c.get('stores'), machine = c.get('machine'), timestamp = now().toISOString();
     // 新しい受け取り役は今動かしている件数と上限を送る。古い受け取り役は空の体（{}）なので null（今までどおり）。
-    const load = readLoad(await c.req.json().catch(() => null));
-    await announceFirstVisit(stores, machine, timestamp);
+    const data: unknown = await c.req.json().catch(() => null);
+    const load = readLoad(data);
+    await announceFirstVisit(stores, machine, data, timestamp);
     await stores.machines.touch(machine.id, timestamp, load);
     const request = await stores.claudeRequests.claim(machine, timestamp, load);
     backgroundPush(c, timestamp, runtime);
@@ -115,6 +141,7 @@ export function createMachineRoutes(now: () => Date, runtime: PushRuntime = {}) 
     const session = request.pending_text !== null && isSessionId(request.claude_session_id) ? request.claude_session_id : null;
     return c.json({ id: request.id, goal: { id: goal.id, title: goal.title }, machine_name: machine.name, model: request.model ?? null, effort: request.effort ?? null,
       prompt: request.box === 1 ? buildBoxPrompt(request, goal.title) : buildRequestPrompt(request, machine.name, goal.title, team),
+      ...(machine.guard_key ? { guarded: machine.guard_key } : {}),
       ...(team ? { team: true } : {}),
       ...(request.box === 1 ? { box: true } : {}),
       // 署名なしの返事（設定を切ってから出した物）には元の依頼の署名も付けない。付けると受け取り役は新しい依頼と見て
@@ -134,7 +161,7 @@ export function createMachineRoutes(now: () => Date, runtime: PushRuntime = {}) 
     const ids = isObject(data) && Array.isArray(data.ids) && data.ids.length <= heartbeatIdsMax
       && data.ids.every((id) => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id)) ? data.ids as string[] : null;
     if (!load || !ids) return c.json({ error: 'ids（依頼の ID の並び）・running・capacity を確認してください。' }, 400);
-    await announceFirstVisit(stores, machine, timestamp);
+    await announceFirstVisit(stores, machine, data, timestamp);
     await stores.machines.touch(machine.id, timestamp, load);
     const extended = await stores.claudeRequests.heartbeat(machine, ids, timestamp);
     backgroundPush(c, timestamp, runtime);

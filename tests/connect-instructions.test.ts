@@ -87,7 +87,7 @@ describe('AI に貼る指示文', () => {
     expect(stop).toBeDefined();
     expect(stop).toContain('ここで止まり');
     expect(stop).toContain('Windows のパソコン版');
-    expect(stop).toContain('「このパソコンで受け取る」を押してください');
+    expect(stop).toContain('「セットアップを始める」を押してください');
     expect(stop).toContain('Codex だけの Mac はいまはつなげません');
     expect(text.indexOf(stop!)).toBeLessThan(text.indexOf('## 値'));
     expect(stop).not.toContain(code);

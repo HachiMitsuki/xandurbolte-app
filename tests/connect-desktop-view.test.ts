@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { oldReceiverKeyNote } from '../src/client/ai-view';
 import { ConnectStart } from '../src/client/ConnectStart';
+import { desktopHasSetup } from '../src/client/desktop-connect';
 import { SetupDialog } from '../src/client/SetupDialog';
 
 const noop = () => {};
@@ -12,13 +13,13 @@ const start = (view: 'idle' | 'code' | 'expired', desktop: boolean) => renderToS
   view, desktop, expires: '2026-12-25T03:00:00.000Z', busy: false, onCopy: noop, onReceive: noop,
 }));
 
-describe('パソコン版の中では「このパソコンで受け取る」を先に案内する', () => {
+describe('パソコン版の中では「セットアップを始める」を先に案内する', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('はじめの窓: パソコン版の中では指示文を案内しない', () => {
     vi.stubGlobal('window', { __XANDURBOLTE_DESKTOP__: { nonce: 'a'.repeat(64) } });
     const html = dialog();
-    expect(html).toContain('開いて「このパソコンで受け取る」を押すだけで');
+    expect(html).toContain('開いて「セットアップを始める」を押すだけで');
     expect(html).toContain('PowerShell を自分で開く必要はありません。');
     expect(html).toContain('Codex を使う人も、このボタンです。');
     expect(html).not.toContain('指示文をコピー');
@@ -43,6 +44,19 @@ describe('パソコン版の中では「このパソコンで受け取る」を�
       expect(html).not.toContain('AI に貼って待っています');
     }
     expect(start('code', true)).toContain('つなぐ途中です。');
+  });
+
+  it('つなぐ欄: 署名と照合まで入ると書くのは、その画面を持つパソコン版だけ', () => {
+    const html = (setup: boolean) => renderToStaticMarkup(createElement(ConnectStart, {
+      view: 'idle', desktop: true, setup, expires: null, busy: false, onCopy: noop, onReceive: noop }));
+    expect(html(true)).toContain('依頼の署名・照合を、順番に入れます');
+    expect(html(true)).toContain('依頼の署名と照合は入りません');
+    expect(html(false)).not.toContain('照合');
+    const nonce = 'a'.repeat(64);
+    expect(desktopHasSetup({ __XANDURBOLTE_DESKTOP__: { v: 3, sign: true, setup: true, nonce } })).toBe(true);
+    for (const old of [undefined, {}, { __XANDURBOLTE_DESKTOP__: { v: 2, sign: true, nonce } }, { __XANDURBOLTE_DESKTOP__: { setup: true } }]) {
+      expect(desktopHasSetup(old)).toBe(false);
+    }
   });
 
   it('つなぐ欄: ふつうのブラウザはコピーだけ', () => {

@@ -400,6 +400,7 @@ describe.each(['memory', 'D1 SQL'] as const)('OAuth（ChatGPT などの AI ア�
       VALUES ('t', 'oauth', ?, ?, ?, ?, ?, ?)`).run(chatgptId, 'c'.repeat(64), until, await hashApiKey(oldRefresh), until, user.created_at);
     applyMigration(fixture.sqlite, migrationFiles[index]!);
     applyMigration(fixture.sqlite, '0042_api_key_machine.sql'); // 今のコードは鍵の一覧でこの列も読む
+    applyMigration(fixture.sqlite, '0043_machine_guard.sql'); // 今のコードはパソコンを足すときにこの列も読む
     const defaults = { can_request: 1, expires_at: null };
     expect(await stores.apiKeys.listActive(user.id)).toMatchObject([defaults, defaults]);
     const pc = await (await rpc(key, 'tools/call', { name: 'register_machine', arguments: { name: 'PC' } })).json();

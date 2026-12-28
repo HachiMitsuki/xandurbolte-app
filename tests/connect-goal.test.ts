@@ -23,13 +23,18 @@ describe.each(['memory', 'D1 SQL'] as const)('「PCとつなぐ」ゴール（%s
   const offer = (cookie: string | null = ownerCookie, body: unknown = {}, env?: Json) => api('connect-goal', 'POST', body, cookie, env);
   const status = async (cookie = ownerCookie) => json(await api('connect-goal/status', 'GET', undefined, cookie));
   const goals = async (cookie = ownerCookie) => (await json(await api('goals', 'GET', undefined, cookie))).goals as Json[];
-  /** 用意 → 鍵 → 引き換え → heartbeat まで進める。 */
-  async function connected(name = '家のパソコン') {
+  /** 用意 → 鍵 → 引き換えまで進める（まだ 1 回も見に来ていない）。 */
+  async function redeemed(name: string) {
     const goalId = (await json(await offer())).goal_id as string;
     const code = (await json(await api('machine-connect-codes', 'POST', { goal_id: goalId }))).code as string;
     const { secret, machine } = await json(await connect({ code, name }));
-    expect((await heartbeat(secret)).status).toBe(200);
-    return { goalId, secret, machineId: machine.id as string, code };
+    return { goalId, secret: secret as string, machineId: machine.id as string, code };
+  }
+  /** 続けて heartbeat まで進める。 */
+  async function connected(name = '家のパソコン') {
+    const result = await redeemed(name);
+    expect((await heartbeat(result.secret)).status).toBe(200);
+    return result;
   }
   beforeEach(async () => {
     now = new Date('2026-12-17T00:00:00.000Z');
@@ -143,6 +148,39 @@ describe.each(['memory', 'D1 SQL'] as const)('「PCとつなぐ」ゴール（%s
       expect(list).toHaveLength(1);
       expect(list[0]).toMatchObject({ machine_id: machineId, target: 'machine', model: 'haiku', effort: 'low', text: connectTestText,
         requested_by: connectTestRequestedBy, requested_via: 'auto', status: 'running' });
+    });
+
+    it.each(['heartbeat', 'claim'])('署名を求めるパソコンが 1 台目なら、最初の %s で「依頼に署名を求める」が入り、確かめの依頼は署名待ちになる', async (path) => {
+      const { secret } = await redeemed('家のパソコン');
+      expect(await json(await api('signing'))).toEqual({ required: false });
+      expect((await post(secret, path, { ids: [], running: 0, capacity: 1, sign: true })).status).toBe(path === 'claim' ? 204 : 200);
+      expect(await json(await api('signing'))).toEqual({ required: true });
+      expect((await status()).test).toMatchObject({ status: 'signing' });
+      expect((await post(secret, 'claim', { running: 0, capacity: 1, sign: true })).status).toBe(204);
+      expect(await stores.signing.required('other')).toBe(false);
+      // 本人が画面で切ったあとは、パソコンの連絡で勝手に入れ直さない。
+      expect((await api('signing', 'PUT', { required: false })).status).toBe(200);
+      await post(secret, 'heartbeat', { ids: [], running: 0, capacity: 1, sign: true });
+      expect(await json(await api('signing'))).toEqual({ required: false });
+    });
+
+    it('前からのパソコンがあれば、署名を求めるパソコンが来ても設定を変えない', async () => {
+      await connected('前からのパソコン');
+      const { secret } = await redeemed('新しいパソコン');
+      await post(secret, 'heartbeat', { ids: [], running: 0, capacity: 1, sign: true });
+      expect(await json(await api('signing'))).toEqual({ required: false });
+    });
+
+    it('sign が true でなければ何も変えず、パソコンからオフにする道は無い', async () => {
+      const { secret } = await redeemed('家のパソコン');
+      await post(secret, 'heartbeat', { ids: [], running: 0, capacity: 1, sign: 'true' });
+      expect(await json(await api('signing'))).toEqual({ required: false });
+      await api('signing', 'PUT', { required: true });
+      const machine = (await stores.machines.listActive('owner'))[0]!;
+      expect((await api(`machines/${machine.id}`, 'DELETE')).status).toBe(204);
+      const next = await redeemed('次のパソコン');
+      await post(next.secret, 'heartbeat', { ids: [], running: 0, capacity: 1, sign: false });
+      expect(await json(await api('signing'))).toEqual({ required: true });
     });
 
     it('他人のゴールに結んだ鍵では、つながりの知らせもテストの依頼も作らない', async () => {

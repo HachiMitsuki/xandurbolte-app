@@ -39,6 +39,7 @@ pub struct SetupArgs {
     pub name: Option<String>,
     pub workdir: Option<PathBuf>,
     pub no_mcp: bool,
+    pub require_signature: bool,
     pub task_name: String,
     /// `claude` or `codex`; None picks Claude Code when it is there, else Codex.
     pub runner: Option<String>,
@@ -51,6 +52,7 @@ impl Default for SetupArgs {
             name: None,
             workdir: None,
             no_mcp: false,
+            require_signature: false,
             task_name: DEFAULT_TASK.into(),
             runner: None,
         }
@@ -136,19 +138,19 @@ const TASK_FAILED: &str = "常駐の設定（ログインしたときに受け�
 const NOT_LOGGED_IN: &str = "このパソコンのターミナル版 Claude Code（claude コマンド）のログインが切れているか、ログインしていません（Claude のアプリのログインとは別です）。PowerShell などのターミナルで claude auth login をしてログインしてから、指示文をもう一度貼ってください（30 分を過ぎたら、Yuirelay でコピーし直してください）。";
 #[cfg(target_os = "macos")]
 const NOT_LOGGED_IN: &str = "このパソコンのターミナル版 Claude Code（claude コマンド）のログインが切れているか、ログインしていません（Claude のアプリのログインとは別です）。Mac の「ターミナル」アプリで claude auth login をしてログインしてから、指示文をもう一度貼ってください（30 分を過ぎたら、Yuirelay でコピーし直してください）。";
-// Codex: the way to connect is the desktop app's button "このパソコンで受け取る" only (2026-12-18: the instruction text
+// Codex: the way to connect is the desktop app's button "セットアップを始める" only (2026-12-18: the instruction text
 // pasted into Codex was stopped by Codex twice; the button worked). So the Codex lines point back to the button, not
 // to pasting the instruction text again. macOS has no desktop app: there the lines only say to try again.
 #[cfg(windows)]
-const NO_CLAUDE: &str = "Claude Code も Codex も見つかりません。Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れてログインしてから、Yuirelay で指示文をもう一度コピーして貼ってください。Codex を使うときは、Codex を入れて codex login をしてから、パソコン版の「このパソコンで受け取る」をもう一度押してください（指示文は Codex に貼っても止められます）。";
+const NO_CLAUDE: &str = "Claude Code も Codex も見つかりません。Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れてログインしてから、Yuirelay で指示文をもう一度コピーして貼ってください。Codex を使うときは、Codex を入れて codex login をしてから、パソコン版の「セットアップを始める」をもう一度押してください（指示文は Codex に貼っても止められます）。";
 #[cfg(target_os = "macos")]
 const NO_CLAUDE: &str = "Claude Code も Codex も見つかりません。Claude Code を公式の入れ方（https://code.claude.com/docs/en/setup ）で入れてログインしてから、Yuirelay で指示文をもう一度コピーして貼ってください（Mac で Codex だけを使ってつなぐ道は、いまはありません）。";
 #[cfg(windows)]
-const CODEX_NOT_LOGGED_IN: &str = "このパソコンの Codex（codex コマンド）にログインしていないか、ログインが切れています。PowerShell などのターミナルで codex login をしてから、Yuirelay に戻って、パソコン版の「このパソコンで受け取る」をもう一度押してください。";
+const CODEX_NOT_LOGGED_IN: &str = "このパソコンの Codex（codex コマンド）にログインしていないか、ログインが切れています。PowerShell などのターミナルで codex login をしてから、Yuirelay に戻って、パソコン版の「セットアップを始める」をもう一度押してください。";
 #[cfg(target_os = "macos")]
 const CODEX_NOT_LOGGED_IN: &str = "このパソコンの Codex（codex コマンド）にログインしていないか、ログインが切れています。Mac の「ターミナル」アプリで codex login をしてから、やり直してください（つなぐ鍵はまだ使われていません）。";
 #[cfg(windows)]
-const CODEX_MODEL_UNAVAILABLE: &str = "このパソコンの Codex の設定にあるモデルが、このアカウントでは使えません。Codex の設定（ユーザーのフォルダの .codex/config.toml の model）を使えるモデルに直すか消してから、Yuirelay に戻って、パソコン版の「このパソコンで受け取る」をもう一度押してください。";
+const CODEX_MODEL_UNAVAILABLE: &str = "このパソコンの Codex の設定にあるモデルが、このアカウントでは使えません。Codex の設定（ユーザーのフォルダの .codex/config.toml の model）を使えるモデルに直すか消してから、Yuirelay に戻って、パソコン版の「セットアップを始める」をもう一度押してください。";
 #[cfg(target_os = "macos")]
 const CODEX_MODEL_UNAVAILABLE: &str = "このパソコンの Codex の設定にあるモデルが、このアカウントでは使えません。Codex の設定（ユーザーのフォルダの .codex/config.toml の model）を使えるモデルに直すか消してから、やり直してください（つなぐ鍵はまだ使われていません）。";
 const CODEX_LOGIN_UNSURE: &str = "注意: Codex を短く動かしてログインを確かめましたが、ログイン以外の理由で確かめきれませんでした。このまま続けます。テストの依頼が失敗したら、ターミナルで codex login をしてください。";
@@ -211,7 +213,7 @@ fn code_shape(code: &str) -> bool {
 fn ai_key_shape(key: &str) -> bool {
     key.strip_prefix("xbk_").is_some_and(|v| v.len() == 43 && util::token(v, 43))
 }
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     let norm = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().to_lowercase();
     norm(a) == norm(b)
 }
@@ -486,7 +488,7 @@ fn run_setup(
         return Err(("bad-args", false));
     }
     // 2. already installed (the key is not used)
-    if dir.join("config.json").exists() || dir.join("key.dpapi").exists() {
+    if dir.join("config.json").exists() || dir.join("key.dpapi").exists() || dir.join("owner.json").exists() {
         return Err(("already-installed", false));
     }
     // 3. the AI of this PC: Claude Code (the way it always was), or Codex when asked for (`--runner codex`) or when
@@ -589,6 +591,9 @@ fn run_setup(
     config["max_parallel"] = json!(2);
     config["busy_limit_minutes"] = json!(60);
     config["team_goals"] = json!(false);
+    if args.require_signature {
+        config["require_signature"] = json!(true);
+    }
     let config = util::record(config).map_err(|_| ("save-failed", true))?;
     let bytes = serde_json::to_vec_pretty(&config).map_err(|_| ("save-failed", true))?;
     util::atomic(&dir.join("config.json"), &bytes).map_err(|_| ("save-failed", true))?;
@@ -626,7 +631,12 @@ fn run_setup(
     undo.task_created = true;
     // 11. first contact
     let capacity = crate::receiver::capacity(&config);
-    match http::post(&origin, "/api/machine/heartbeat", &machine_key.0, &json!({"ids": [], "running": 0, "capacity": capacity})) {
+    let mut body = json!({"ids": [], "running": 0, "capacity": capacity});
+    if args.require_signature {
+        // The server looks at this in the first contact only (docs/in-app-setup.md section 7).
+        body["sign"] = json!(true);
+    }
+    match http::post(&origin, "/api/machine/heartbeat", &machine_key.0, &body) {
         Ok((200, _)) => {}
         _ => return Err(("first-contact-failed", true)),
     }
@@ -669,6 +679,17 @@ pub fn uninstall(p: &dyn Platform, dir: &Path, args: &UninstallArgs, out: &mut d
         let ai_key_path = dir.join("ai-key.dpapi");
         for path in [&key_path, &ai_key_path, &config_path] {
             if path.exists() && !remove_with_retry(path) {
+                return finish_ng(out, "remove-failed");
+            }
+        }
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let known = matches!(name.as_ref(), "owner.json" | "signers.json" | "signed-seen.json" | "signed-sessions.json"
+                | "box-sessions.json" | "desktop-runs.json" | "finish.dpapi" | "remote-kept.json"
+                | "claude-settings.json" | "owner.lock" | "vouch.lock" | "receiver.lock")
+                || (name.starts_with("vouch-") && (name.ends_with(".json") || name.ends_with(".dpapi")));
+            if known && entry.path().is_file() && !remove_with_retry(&entry.path()) {
                 return finish_ng(out, "remove-failed");
             }
         }
@@ -1345,13 +1366,13 @@ mod tests {
             assert!(!line.contains("指示文"), "{code}: {line}");
             assert!(line.contains("codex"), "{code}: {line}");
             if cfg!(windows) && code != "no-codex" {
-                assert!(line.contains("「このパソコンで受け取る」をもう一度押してください"), "{code}: {line}");
+                assert!(line.contains("「セットアップを始める」をもう一度押してください"), "{code}: {line}");
             }
         }
         let none = reason("no-claude");
         assert!(none.contains("指示文をもう一度コピーして貼ってください"), "{none}");
         if cfg!(windows) {
-            assert!(none.contains("Codex を使うときは") && none.contains("「このパソコンで受け取る」をもう一度押してください"), "{none}");
+            assert!(none.contains("Codex を使うときは") && none.contains("「セットアップを始める」をもう一度押してください"), "{none}");
         } else {
             assert!(none.contains("Mac で Codex だけを使ってつなぐ道は、いまはありません"), "{none}");
         }
@@ -1615,6 +1636,19 @@ mod tests {
     }
     fn last(text: &str) -> &str {
         text.trim_end().lines().last().unwrap()
+    }
+
+    #[test]
+    fn setup_requires_signing_from_first_heartbeat() {
+        let t = Temp::new();
+        let fake = good_server();
+        let dir = t.0.join("cfg");
+        let mut a = args(&fake);
+        a.require_signature = true;
+        assert_eq!(run(&FakePlatform::new(&t.0), &dir, a).0, 0);
+        assert!(util::yes(&util::read_record(&dir.join("config.json")).unwrap(), "require_signature"));
+        let beat: Value = serde_json::from_str(&fake.seen.lock().unwrap()[1].body).unwrap();
+        assert_eq!(beat["sign"], true);
     }
 
     #[test]
@@ -2138,6 +2172,21 @@ mod tests {
             assert!(text.ends_with('。'), "{code}");
         }
         assert_eq!(REASONS.len(), used.len());
+    }
+
+    #[test]
+    fn removes_receiver_data_and_keeps_unknown_files() {
+        let t = Temp::new();
+        let p = FakePlatform::new(&t.0);
+        let dir = t.0.join("cfg");
+        fs::create_dir_all(&dir).unwrap();
+        let files = ["signers.json", "owner.json", "vouch-window.json", "vouch-test.dpapi", "claude-settings.json", "owner.lock"];
+        for file in files { fs::write(dir.join(file), "{}").unwrap(); }
+        fs::write(dir.join("notes.json"), "keep").unwrap();
+        let args = UninstallArgs { remove_config: true, ..UninstallArgs::default() };
+        assert_eq!(uninstall(&p, &dir, &args, &mut Vec::new()), 0);
+        for file in files { assert!(!dir.join(file).exists()); }
+        assert_eq!(fs::read_to_string(dir.join("notes.json")).unwrap(), "keep");
     }
 
     #[test]

@@ -1,0 +1,31 @@
+[[permission]]
+identifier = "allow-setup-status"
+commands.allow = ["setup_status"]
+
+[[permission]]
+identifier = "allow-owner-begin"
+commands.allow = ["owner_begin"]
+
+[[permission]]
+identifier = "allow-owner-confirm"
+commands.allow = ["owner_confirm"]
+
+[[permission]]
+identifier = "allow-owner-cancel"
+commands.allow = ["owner_cancel"]
+
+[[permission]]
+identifier = "allow-origin-hook"
+commands.allow = ["origin_hook"]
+
+[[permission]]
+identifier = "allow-vouch-consent-window"
+commands.allow = ["vouch_consent_window"]
+
+[[permission]]
+identifier = "allow-checker-text"
+commands.allow = ["checker_text"]
+
+[[permission]]
+identifier = "allow-open-hello-settings"
+commands.allow = ["open_hello_settings"]

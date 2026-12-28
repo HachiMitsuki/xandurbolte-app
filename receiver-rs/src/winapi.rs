@@ -182,7 +182,7 @@ fn sid() -> Result<String> {
 }
 pub struct Mutex(Handle);
 impl Mutex {
-    pub fn acquire(dir: &Path, default: &Path) -> Result<Self> {
+    fn name(dir: &Path, default: &Path) -> Result<String> {
         let path = std::path::absolute(dir).map_err(|_| ())?;
         let default = std::path::absolute(default).map_err(|_| ())?;
         let mut name = format!("Local\\XandurbolteReceiver-{}", sid()?);
@@ -191,6 +191,15 @@ impl Mutex {
         {
             name.push_str(&format!("-{:016x}", util::fnv_path(&path)));
         }
+        Ok(name)
+    }
+    pub fn running(dir: &Path, default: &Path) -> bool {
+        let Ok(name) = Self::name(dir, default) else { return false };
+        let h = Handle(unsafe { OpenMutexW(SYNCHRONIZE, 0, wide(name).as_ptr()) });
+        !h.0.is_null()
+    }
+    pub fn acquire(dir: &Path, default: &Path) -> Result<Self> {
+        let name = Self::name(dir, default)?;
         unsafe {
             let h = Handle(CreateMutexW(null(), 0, wide(name).as_ptr()));
             if h.0.is_null() {

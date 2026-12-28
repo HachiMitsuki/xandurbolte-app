@@ -239,6 +239,7 @@ pub struct Receiver {
     pub log: Log,
     // The local copy compared before the successful POST. Never taken from the server.
     matched_vouch: Option<Record>,
+    waiting_for_owner: bool,
     /// When the last heartbeat went out. A cycle can repeat every second while a new run is being identified,
     /// so heartbeats are spaced at least 50 seconds apart.
     beat: Option<Instant>,
@@ -270,6 +271,7 @@ impl Receiver {
             key,
             log,
             matched_vouch: None,
+            waiting_for_owner: false,
             beat: None,
             beat_every: Duration::from_secs(60),
             claim_for: Duration::from_secs(120),
@@ -354,7 +356,7 @@ impl Receiver {
     /// so that a running receiver sees `--check-mode`.
     fn free_check(&self, request: &Record) -> bool {
         signing::verified(request)
-            || read_record(&self.path("config.json")).is_ok_and(|config| check::free_for_unsigned(&config))
+            || crate::owner::checked(&self.dir).is_ok_and(|(config, _)| check::free_for_unsigned(&config))
     }
     fn app(&self) -> PathBuf {
         self.path("in-app")
@@ -903,7 +905,17 @@ impl Receiver {
             false
         });
         let completed = before != self.log.revision;
-        if !once {
+        let guard = crate::owner::guard(&self.dir);
+        if guard == crate::owner::Guard::Unknown {
+            if !self.waiting_for_owner {
+                self.log.write("Owner verification unavailable. Claims paused.");
+                self.waiting_for_owner = true;
+            }
+            if let Ok(running) = self.read_runs() { self.keep_alive(&running); }
+            return ready;
+        }
+        self.waiting_for_owner = false;
+        if !once && guard != crate::owner::Guard::Changed {
             // The terminal can change the switch while this receiver is running.
             // One that cannot be read right now says nothing about the switch.
             if let Some(line) =
@@ -1049,7 +1061,7 @@ impl Receiver {
     /// inbox does not say this PC went quiet. At most every 50 seconds; success writes nothing, so the log
     /// revision stays the same. Called every cycle and by `--once` while it waits for its runs to end.
     pub fn keep_alive(&mut self, running: &[Record]) {
-        if !running.is_empty() && self.beat.is_none_or(|t| t.elapsed() >= Duration::from_secs(50)) {
+        if (!running.is_empty() || self.waiting_for_owner) && self.beat.is_none_or(|t| t.elapsed() >= Duration::from_secs(50)) {
             self.beat = Some(Instant::now());
             let ids: Vec<&str> = running.iter().map(|r| s(r, "id")).collect();
             let body = heartbeat_body(
@@ -1066,11 +1078,19 @@ impl Receiver {
             if !self.path("finish.dpapi").exists() {
                 let _ = self.complete();
             }
-            if self.log.last.elapsed() >= Duration::from_secs(60) {
+            if self.log.last.elapsed() >= pace() {
                 break;
             }
         }
     }
+}
+/// Time between two visits: one minute. Only the test build of scripts/sandbox/auto-setup-check.ps1 can shorten it.
+fn pace() -> Duration {
+    #[cfg(feature = "insecure-test-hello")]
+    if let Some(seconds) = std::env::var("XB_TEST_PACE_SECONDS").ok().and_then(|s| s.parse().ok()) {
+        return Duration::from_secs(seconds);
+    }
+    Duration::from_secs(60)
 }
 impl Claims for Receiver {
     fn claim(&mut self, running: usize) -> Result<Claimed> {
@@ -1091,9 +1111,10 @@ impl Claims for Receiver {
                 // The whole load: the server writes what this PC takes (the box too) from every visit.
                 let mut body = load.clone();
                 body["updated_at"] = updated.clone();
-                if let Ok((200, _)) = http::post(&self.origin, &path, &self.key.0, &body) {
+                if let Ok((200, taken)) = http::post(&self.origin, &path, &self.key.0, &body) {
                     self.log.write("Vouched request taken.");
-                    let request = record(json!({"id":id}))?;
+                    let taken: Value = serde_json::from_slice(&taken).unwrap_or_default();
+                    let request = record(json!({"id":id,"guarded":taken["guarded"]}))?;
                     self.matched_vouch = Some(ok);
                     return Ok(Claimed::Request(request));
                 }

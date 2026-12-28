@@ -12,7 +12,7 @@ import { createMemoryPushStore } from './push-memory';
 
 export type MemoryRequestEvent = Omit<RequestEvent, 'goal_title' | 'machine_name' | 'push'> & { user_id: string; machine_id: string };
 
-export function publicMachine({ user_id: _user, key_hash: _hash, created_by_key_id: _keyId, ...machine }: MachineRecord) { return machine; }
+export function publicMachine({ user_id: _user, key_hash: _hash, created_by_key_id: _keyId, guard_key: _guard, guard_at: _at, ...machine }: MachineRecord) { return machine; }
 
 /** 依頼の対象は、頼んだ本人の個人のゴールか、本人がメンバーのグループのゴール（D1版と同じ決まり）。 */
 export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, state: MemoryGoalState, users: Map<string, UserRecord>,
@@ -172,6 +172,13 @@ export function createMemoryClaudeStores(goals: Pick<Stores, 'goalComments'>, st
         m.vouch = load?.vouch ? 1 : 0;
         if (load) Object.assign(m, { running_count: load.running, capacity: load.capacity });
       },
+      async keepGuard(id, key, at) {
+        const m = machines.get(id);
+        if (m && m.revoked_at === null && !m.guard_key && (m.guard_at ?? '') < at) Object.assign(m, { guard_key: key, guard_at: at });
+        return m?.guard_key ?? null;
+      },
+      async releaseGuard(id, key, at) { const m = machines.get(id); if (m?.guard_key === key && (m.guard_at ?? '') < at) Object.assign(m, { guard_key: null, guard_at: at }); },
+      async hasGuard(userId) { return [...machines.values()].some((m) => m.user_id === userId && !!m.guard_key); },
       async pause(userId, id, paused) {
         const m = machines.get(id); if (!m || m.user_id !== userId || m.revoked_at !== null) return false;
         m.paused = paused; return true;
