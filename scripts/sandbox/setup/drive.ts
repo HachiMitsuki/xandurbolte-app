@@ -5,7 +5,7 @@
  */
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { cpSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Page, until } from './page';
 import { startServer, userId } from './server';
@@ -236,7 +236,23 @@ async function main() {
     const wrong = await receiver(['--owner', 'unprotect']);
     check('署名が来なければ変わらない', wrong.includes('RESULT=NG canceled') && config()?.require_signature === true, wrong.slice(-80));
 
-    // 11. 照合をやめる → このパソコンを外す
+    // 11. 受け取り役が落ちつづけるとき（2026-12-30 に事務所PC で起きた形）、理由が画面と記録に出て、元に戻れば続けられる
+    const crash = join(work, 'crash.cs');
+    writeFileSync(crash, 'class P { static int Main() { return unchecked((int)0xC0000005); } }');
+    renameSync(exe, `${exe}.kept`);
+    execFileSync(join(process.env.WINDIR!, 'Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'), ['/nologo', `/out:${exe}`, crash], { stdio: 'pipe' });
+    await local('connect.html');
+    await page.sees('入っている受け取り役が、途中で落ちました（0xC0000005）', 40);
+    await photo('ochita');
+    const setupLog = text(join(process.env.LOCALAPPDATA!, 'com.hachimitsuki.xandurbolte', 'logs', 'setup.log'));
+    check('受け取り役が落ちたら、理由が画面と記録に出る', setupLog.includes('0xC0000005') && (await page.text()).includes('このパソコンを外す') && !(await page.text()).includes('前の版'), setupLog.trim().split('\n').slice(-1)[0]);
+    rmSync(exe);
+    renameSync(`${exe}.kept`, exe);
+    await page.press('もう一度ためす');
+    await page.sees('今の様子', 40);
+    check('受け取り役が元に戻れば、「もう一度ためす」で続けられる', (await status()).guard === 'ok');
+
+    // 12. 照合をやめる → このパソコンを外す
     await local('connect.html');
     await page.sees('今の様子', 40);
     await photo('ima');

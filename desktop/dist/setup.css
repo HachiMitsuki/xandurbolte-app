@@ -197,6 +197,7 @@ input:disabled {
   padding-inline-start: 14px;
 }
 
+#text { white-space: pre-line; }
 #text:focus { outline: none; }
 #info ul { margin: 0 0 12px; padding-inline-start: 22px; list-style: disc; }
 #info .current { white-space: pre-wrap; unicode-bidi: plaintext; }

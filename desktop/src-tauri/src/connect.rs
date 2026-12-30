@@ -209,7 +209,7 @@ impl ConnectState {
 
 // ---------- 受け取り役の出力 ----------
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SetupOutcome {
     pub ok: bool,
     pub reason: String,
@@ -271,6 +271,7 @@ pub(crate) fn failure(reason: &str, message: &str) -> SetupOutcome {
 
 pub(crate) struct Finished {
     pub success: bool,
+    pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
@@ -336,9 +337,16 @@ pub(crate) fn run_hidden(mut command: Command, timeout: Duration) -> io::Result<
     };
     Ok(Some(Finished {
         success: status.success(),
+        code: status.code(),
         stdout,
         stderr,
     }))
+}
+
+/// Windows が、落ちたプログラムに付ける終わりの番号（0xC0000005 など）なら、画面に出す文にする。
+pub(crate) fn crash(code: Option<i32>) -> Option<String> {
+    let code = code? as u32;
+    (code >> 28 == 0xC).then(|| format!("途中で落ちました（0x{code:08X}）"))
 }
 
 pub(crate) fn receiver_path() -> io::Result<PathBuf> {
@@ -421,11 +429,12 @@ fn run_setup(app: &AppHandle, protect: bool) -> SetupOutcome {
     match run_hidden(command, SETUP_TIMEOUT) {
         Ok(Some(finished)) => parse_setup_output(&finished.stdout)
             .or_else(|| parse_setup_output(&finished.stderr))
-            .unwrap_or_else(|| {
-                failure(
+            .unwrap_or_else(|| match crash(finished.code) {
+                Some(why) => failure("crashed", &format!("受け取り役が、{why}。")),
+                None => failure(
                     "no-result",
                     "受け取り役の結果を読み取れませんでした。もう一度お試しください。",
-                )
+                ),
             }),
         Ok(None) => failure(
             "timeout",
@@ -456,7 +465,9 @@ pub async fn connect_run(app: AppHandle, protect: bool) -> Result<SetupOutcome, 
     }
     state.allow_install(matches!(outcome.reason.as_str(), "no-claude" | "claude-too-old"));
     state.running.store(false, Ordering::SeqCst);
-    Ok(outcome)
+    let result = Ok(outcome);
+    crate::setup::note_outcome(&app, "setup", &result);
+    result
 }
 
 #[derive(Serialize)]

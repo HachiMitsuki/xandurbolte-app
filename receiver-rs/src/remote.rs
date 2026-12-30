@@ -211,7 +211,7 @@ impl Undo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{hook, signing::tests::Fixture};
+    use crate::{hook, setup, signing::tests::Fixture};
 
     #[test]
     fn permissions_preserve_order_and_concurrent_edits() {
@@ -264,6 +264,31 @@ mod tests {
         hook::set(dir, dir, true).unwrap();
         hook::set(dir, dir, false).unwrap();
         assert!(read(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn hook_calls_the_program_that_is_there() {
+        let f = Fixture::new();
+        let (home, dir) = (f.dir.as_path(), f.dir.join("receiver"));
+        fs::create_dir(&dir).unwrap();
+        let command = || read(&home.join("settings.json")).unwrap()["hooks"]["PostToolUse"][0]["hooks"][0]["command"].clone();
+        fs::write(dir.join(setup::BUILT_NAME), "").unwrap();
+        hook::set(home, &dir, true).unwrap();
+        assert_eq!(command(), json!(dir.join(setup::BUILT_NAME)));
+        assert_eq!(hook::state(home, &dir), "on");
+        // Renamed later: the old command would call nothing, so it is not "on", and adding it again mends it.
+        fs::rename(dir.join(setup::BUILT_NAME), dir.join(setup::EXE_NAME)).unwrap();
+        assert_eq!(hook::state(home, &dir), "off");
+        hook::set(home, &dir, true).unwrap();
+        assert_eq!(command(), json!(dir.join(setup::EXE_NAME)));
+        // Taking the receiver away also takes a hook under its other name.
+        fs::rename(dir.join(setup::EXE_NAME), dir.join(setup::BUILT_NAME)).unwrap();
+        hook::remove(home, &dir).unwrap();
+        assert!(read(&home.join("settings.json")).unwrap().is_empty());
+        // No settings file: nothing is made.
+        fs::remove_file(home.join("settings.json")).unwrap();
+        hook::remove(home, &dir).unwrap();
+        assert!(!home.join("settings.json").exists());
     }
 
     #[test]
