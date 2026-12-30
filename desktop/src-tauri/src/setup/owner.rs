@@ -17,24 +17,40 @@ type Input = BufReader<std::io::Take<Box<dyn Read + Send>>>;
 struct Pipes {
     input: Input,
     output: Box<dyn Write + Send>,
+    /// 子が終わったときの番号。
+    ended: mpsc::Receiver<Option<i32>>,
 }
 
 impl Pipes {
-    fn new(input: impl Read + Send + 'static, output: impl Write + Send + 'static) -> Self {
+    fn new(
+        input: impl Read + Send + 'static,
+        output: impl Write + Send + 'static,
+        ended: mpsc::Receiver<Option<i32>>,
+    ) -> Self {
         let reader: Box<dyn Read + Send> = Box::new(input);
         Self {
             input: BufReader::new(reader.take(connect::OUTPUT_LIMIT + 1)),
             output: Box::new(output),
+            ended,
         }
     }
 }
 
+/// 受け取り役が落ちて話が途切れたときは、「時間が切れた」でなく、そう言う。
+fn blame(ended: &mpsc::Receiver<Option<i32>>, message: String) -> String {
+    let code = ended.recv_timeout(Duration::from_secs(1)).ok().flatten();
+    connect::crash(code).map_or(message, |why| format!("受け取り役が、{why}。"))
+}
+
 // 読み取りや本人確認が止まっても、子の終了を待つ係は止めない。
-fn supervise(mut child: Child, stop: mpsc::Receiver<()>) {
+fn supervise(mut child: Child, stop: mpsc::Receiver<()>, ended: mpsc::Sender<Option<i32>>) {
     let until = Instant::now() + LIMIT;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => return,
+            Ok(Some(status)) => {
+                let _ = ended.send(status.code());
+                return;
+            }
             Ok(None) if Instant::now() < until => {
                 if let Err(mpsc::RecvTimeoutError::Timeout) =
                     stop.recv_timeout(Duration::from_millis(100))
@@ -67,8 +83,13 @@ fn start(op: Op, stop: mpsc::Receiver<()>) -> Result<Pipes, String> {
         .map_err(|_| LAUNCH)?;
     let input = child.stdout.take();
     let output = child.stdin.take();
-    thread::spawn(move || supervise(child, stop));
-    Ok(Pipes::new(input.ok_or(LAUNCH)?, output.ok_or(LAUNCH)?))
+    let (tell, ended) = mpsc::channel();
+    thread::spawn(move || supervise(child, stop, tell));
+    Ok(Pipes::new(
+        input.ok_or(LAUNCH)?,
+        output.ok_or(LAUNCH)?,
+        ended,
+    ))
 }
 
 struct Pending {
@@ -188,7 +209,8 @@ async fn prepare(
 ) -> Result<Begin, String> {
     let (pipes, first) = tauri::async_runtime::spawn_blocking(move || {
         let mut pipes = start(op, stop)?;
-        let first = read_first(&mut pipes.input, op)?;
+        let first =
+            read_first(&mut pipes.input, op).map_err(|message| blame(&pipes.ended, message))?;
         if pipes.input.get_ref().limit() == 0 {
             return Err(INVALID.into());
         }
@@ -226,11 +248,17 @@ pub async fn owner_begin(app: AppHandle, op: Op) -> Result<Begin, String> {
     if !matches!(result, Ok(Begin::Review(_))) {
         state.finish(&id);
     }
+    match &result {
+        Ok(Begin::Review(_)) => {}
+        Ok(Begin::Done(out)) => note_outcome(&app, op.name(), &Ok(out.clone())),
+        Err(message) => note(&app, op.name(), message),
+    }
     result
 }
 
 fn send(mut pipes: Pipes, signature: String) -> Result<SetupOutcome, String> {
-    writeln!(pipes.output, "SIGNATURE {signature}").map_err(|_| STALE)?;
+    writeln!(pipes.output, "SIGNATURE {signature}")
+        .map_err(|_| blame(&pipes.ended, STALE.into()))?;
     drop(pipes.output);
     let mut result = String::new();
     pipes
@@ -240,7 +268,7 @@ fn send(mut pipes: Pipes, signature: String) -> Result<SetupOutcome, String> {
     if pipes.input.get_ref().limit() == 0 {
         return Err(INVALID.into());
     }
-    connect::parse_setup_output(&result).ok_or_else(|| STALE.into())
+    connect::parse_setup_output(&result).ok_or_else(|| blame(&pipes.ended, STALE.into()))
 }
 
 async fn confirm(state: &OwnerState, id: &str, pending: Pending) -> Result<SetupOutcome, String> {
@@ -266,6 +294,7 @@ pub async fn owner_confirm(app: AppHandle, id: String) -> Result<SetupOutcome, S
     let pending = state.take(&id)?;
     let result = confirm(&state, &id, pending).await;
     state.finish(&id);
+    note_outcome(&app, "owner", &result);
     result
 }
 
@@ -345,9 +374,20 @@ mod tests {
         let pipes = Pipes::new(
             Cursor::new("取り消しました。\nRESULT=NG canceled\n"),
             Vec::new(),
+            mpsc::channel().1,
         );
         let out = send(pipes, String::new()).unwrap();
         assert!(!out.ok && out.reason == "canceled");
+        // 答えの前に受け取り役が落ちた（0xC0000005）。ほかの終わり方は、今までの文のまま。
+        for (code, crashed) in [(Some(-1073741819), true), (Some(1), false), (None, false)] {
+            let (tell, ended) = mpsc::channel();
+            tell.send(code).unwrap();
+            let text = send(Pipes::new(std::io::empty(), Vec::new(), ended), String::new())
+                .err()
+                .unwrap();
+            assert_eq!(text.contains("途中で落ちました（0xC0000005）"), crashed);
+            assert_eq!(text == STALE, !crashed);
+        }
     }
 
     #[test]
@@ -364,7 +404,7 @@ mod tests {
                 s.pending = Some(Pending {
                     payload: String::new(),
                     key_id: String::new(),
-                    pipes: Pipes::new(std::io::empty(), std::io::sink()),
+                    pipes: Pipes::new(std::io::empty(), std::io::sink(), mpsc::channel().1),
                 })
             })
             .unwrap();

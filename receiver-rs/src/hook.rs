@@ -16,7 +16,7 @@ pub fn entry(dir: &Path) -> Result<Value> {
         args.extend(["--config-dir", dir.to_str().ok_or(FAILED)?]);
     }
     Ok(json!({"matcher":MATCHER, "hooks":[{"type":"command",
-        "command":dir.join(setup::EXE_NAME).to_str().ok_or(FAILED)?, "args":args, "timeout":120}]}))
+        "command":setup::resident(&dir).to_str().ok_or(FAILED)?, "args":args, "timeout":120}]}))
 }
 
 fn ours(item: &Value) -> bool {
@@ -63,19 +63,26 @@ pub fn file(home: &Path) -> PathBuf {
     home.join("settings.json")
 }
 
-/// The hook of the receiver in this folder (another folder may have its own).
+/// The hook of the receiver in this folder, under any of its names (another folder may have its own).
 fn of(item: &Value, dir: &Path) -> bool {
-    ours(item) && item["command"].as_str().is_some_and(|c| setup::same_path(Path::new(c), &dir.join(setup::EXE_NAME)))
+    ours(item) && item["command"].as_str().and_then(|c| Path::new(c).parent()).is_some_and(|p| setup::same_path(p, dir))
+}
+
+/// Whether the settings hold such a hook. The test gets the group's matcher and the hook.
+fn any(data: &Record, test: impl Fn(&Value, &Value) -> bool) -> bool {
+    data.get("hooks").and_then(|h| h[EVENT].as_array()).is_some_and(|groups| {
+        groups.iter().any(|g| g["hooks"].as_array().is_some_and(|a| a.iter().any(|i| test(&g["matcher"], i))))
+    })
 }
 
 pub fn state(home: &Path, dir: &Path) -> &'static str {
     let Some(data) = remote::read(&file(home)).filter(|data| validate(data).is_ok()) else {
         return "unreadable";
     };
-    let on = data.get("hooks").and_then(|h| h[EVENT].as_array()).is_some_and(|groups| {
-        groups.iter().any(|g| g["matcher"] == MATCHER && g["hooks"].as_array().is_some_and(|a| a.iter().any(|i| of(i, dir))))
-    });
-    if on {
+    // One that names the other program of this folder does not count: `set` writes it anew.
+    let resident = setup::resident(dir);
+    let works = |i: &Value| of(i, dir) && setup::same_path(Path::new(i["command"].as_str().unwrap_or_default()), &resident);
+    if any(&data, |matcher, i| matcher == MATCHER && works(i)) {
         "on"
     } else {
         "off"
@@ -84,7 +91,8 @@ pub fn state(home: &Path, dir: &Path) -> &'static str {
 
 /// Takes the hook of this folder away with the receiver. Nothing is written when there is none.
 pub fn remove(home: &Path, dir: &Path) -> Result<()> {
-    if state(home, dir) == "off" {
+    let data = remote::read(&file(home)).filter(|data| validate(data).is_ok());
+    if data.is_some_and(|data| !any(&data, |_, i| of(i, dir))) {
         return Ok(());
     }
     change(home, dir, false, |item| of(item, dir))

@@ -30,6 +30,12 @@ pub const DEFAULT_TASK: &str = "com.xandurbolte.receiver";
 pub const EXE_NAME: &str = "xandurbolte-receiver.exe";
 #[cfg(target_os = "macos")]
 pub const EXE_NAME: &str = "xandurbolte-receiver";
+/// The name the build gives the program. A PC that was moved from the PowerShell receiver by hand (December 2026)
+/// still runs it under this name.
+#[cfg(windows)]
+pub const BUILT_NAME: &str = "xandurbolte-receiver-rs.exe";
+#[cfg(target_os = "macos")]
+pub const BUILT_NAME: &str = "xandurbolte-receiver-rs";
 const MCP_NAME: &str = "xandurbolte";
 
 #[derive(Clone, PartialEq)]
@@ -212,6 +218,16 @@ fn code_shape(code: &str) -> bool {
 }
 fn ai_key_shape(key: &str) -> bool {
     key.strip_prefix("xbk_").is_some_and(|v| v.len() == 43 && util::token(v, 43))
+}
+/// The receiver in this folder: the name `--setup` gives it, or the built name when only that one is there.
+/// The desktop app looks in the same order (desktop/src-tauri/src/setup.rs).
+pub(crate) fn resident(dir: &Path) -> PathBuf {
+    let (usual, built) = (dir.join(EXE_NAME), dir.join(BUILT_NAME));
+    if !usual.is_file() && built.is_file() {
+        built
+    } else {
+        usual
+    }
 }
 pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     let norm = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().to_lowercase();
@@ -661,7 +677,10 @@ pub fn uninstall(p: &dyn Platform, dir: &Path, args: &UninstallArgs, out: &mut d
             return finish_ng(out, "task-failed");
         }
     }
-    p.stop_installed(&dir.join(EXE_NAME));
+    let programs = [EXE_NAME, BUILT_NAME].map(|name| dir.join(name));
+    for exe in &programs {
+        p.stop_installed(exe);
+    }
     if args.remove_config {
         let key_path = dir.join("key.dpapi");
         let config_path = dir.join("config.json");
@@ -693,10 +712,11 @@ pub fn uninstall(p: &dyn Platform, dir: &Path, args: &UninstallArgs, out: &mut d
                 return finish_ng(out, "remove-failed");
             }
         }
-        let exe = dir.join(EXE_NAME);
-        let running_self = p.current_exe().is_ok_and(|me| same_path(&me, &exe));
-        if exe.exists() && !running_self && !remove_with_retry(&exe) {
-            return finish_ng(out, "remove-failed");
+        for exe in &programs {
+            let running_self = p.current_exe().is_ok_and(|me| same_path(&me, exe));
+            if exe.exists() && !running_self && !remove_with_retry(exe) {
+                return finish_ng(out, "remove-failed");
+            }
         }
         let _ = std::fs::remove_dir(dir);
     }
@@ -2187,6 +2207,23 @@ mod tests {
         assert_eq!(uninstall(&p, &dir, &args, &mut Vec::new()), 0);
         for file in files { assert!(!dir.join(file).exists()); }
         assert_eq!(fs::read_to_string(dir.join("notes.json")).unwrap(), "keep");
+    }
+
+    #[test]
+    fn a_receiver_under_the_built_name_is_found_and_removed() {
+        let t = Temp::new();
+        let mut p = FakePlatform::new(&t.0);
+        *p.task_present.get_mut() = true;
+        let dir = t.0.join("cfg");
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(resident(&dir), dir.join(EXE_NAME), "nothing there: the name --setup gives");
+        fs::write(dir.join(BUILT_NAME), "exe").unwrap();
+        assert_eq!(resident(&dir), dir.join(BUILT_NAME));
+        fs::write(dir.join(EXE_NAME), "exe").unwrap();
+        assert_eq!(resident(&dir), dir.join(EXE_NAME), "both there: the usual name");
+        let args = UninstallArgs { remove_config: true, ..UninstallArgs::default() };
+        assert_eq!(uninstall(&p, &dir, &args, &mut Vec::new()), 0);
+        assert!(!dir.exists(), "no program is left under either name");
     }
 
     #[test]

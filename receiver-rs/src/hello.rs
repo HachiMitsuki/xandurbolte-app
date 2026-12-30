@@ -30,13 +30,17 @@ mod platform {
 mod platform {
     use super::*;
     use crate::signing::encode;
+    use std::sync::OnceLock;
     use windows::{
         core::{Result as WinResult, HSTRING},
         Security::{
             Credentials::{KeyCredential, KeyCredentialManager as Manager, KeyCredentialStatus as Status},
             Cryptography::{Core::CryptographicPublicKeyBlobType, CryptographicBuffer},
         },
-        Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
+        Win32::System::{
+            Com::CoIncrementMTAUsage,
+            WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
+        },
     };
 
     /// The key the desktop app makes and signs requests with (desktop/src-tauri/src/sign/hello.rs).
@@ -60,7 +64,20 @@ mod platform {
         }
     }
 
+    /// The windows crate remembers the entry points of the Windows parts for the life of the process. After the last
+    /// `RoUninitialize` Windows unloads those parts, and the next read jumped into the hole (0xc0000005): so they are
+    /// held once and never given back.
+    fn hold() -> Result<(), &'static str> {
+        static HELD: OnceLock<()> = OnceLock::new();
+        if HELD.get().is_none() {
+            unsafe { CoIncrementMTAUsage() }.map_err(|_| FAILED)?;
+            let _ = HELD.set(());
+        }
+        Ok(())
+    }
+
     fn with_key<T>(f: impl FnOnce(KeyCredential) -> WinResult<T>) -> Result<T, &'static str> {
+        hold()?;
         unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(|_| FAILED)?;
         let result = open().and_then(|key| f(key).map_err(|_| FAILED));
         unsafe { RoUninitialize() };
@@ -182,5 +199,26 @@ mod platform {
         pair.sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), text.as_bytes(), &mut sig)
             .map_err(|_| "canceled")?;
         Ok(encode(&sig))
+    }
+}
+
+#[cfg(all(test, windows, not(feature = "insecure-test-hello")))]
+mod tests {
+    use super::*;
+
+    /// The real Windows Hello, not the fake one of the other tests. Reading the public key asks the user nothing.
+    /// The receiver reads it on every poll: 0.6.0 crashed on the second read of a process (0xc0000005).
+    #[test]
+    fn the_real_key_can_be_read_again_in_one_process() {
+        let read = || match key() {
+            Found::Key(key) => format!("{}:{}", key.n, key.e),
+            Found::None => "none".into(),
+            Found::Unavailable => "unavailable".into(),
+        };
+        let first = read();
+        for _ in 0..5 {
+            assert!(read() == first);
+        }
+        println!("real key: {}", first.contains(':'));
     }
 }

@@ -268,7 +268,13 @@ wrangler と同じ `d1_migrations` にファイル名で記録するため、手
 ### 版を出すとき
 
 1. `tauri.conf.json` の `version` を上げ、`CHANGELOG.md` に書く
-2. `pwsh -File desktop/scripts/release-desktop.ps1 -Notes "変わったこと（1 行）"`（パスワードを聞かれる。組み立て・署名・私的な文字列の検索・`public/downloads/` の 3 ファイルの更新までを行う。検索で 1 件でも見つかれば何もコピーせず止まる）
+2. 署名なしで組み立てて、できた物を確かめ、そのあとで署名だけを付ける（2026-12-28 から）
+   1. `pwsh -File desktop/scripts/release-desktop.ps1 -BuildOnly`（鍵もパスワードも要らない。組み立て・私的な文字列の検索までを行い、`.cache/desktop-build/` に、インストーラーと、版と指紋の `build.json` を置く。検索で 1 件でも見つかれば何もコピーせず止まる）
+   2. できたインストーラーを `docs/clean-pc-check.md` のとおり確かめる
+   3. `pwsh -File desktop/scripts/release-desktop.ps1 -SignOnly -Notes "変わったこと（1 行）"`（パスワードを聞かれる。指紋が 1 と同じ物にだけ署名し、公開の鍵で確かめてから、`public/downloads/` の 3 ファイルを更新する）
+   - なぜ分けるか: 署名の鍵とパスワードが要るのは最後の数秒だけになり、組み立ての間に動く部品のプログラムから鍵が見えない。確かめた物と配る物が同じになり、パスワードの打ち間違いもすぐ分かる
+   - 1 回で済ませたいときは、`-BuildOnly`・`-SignOnly` を付けずに動かす（パスワードを先に確かめてから組み立てる。このときも、組み立ての間は鍵とパスワードを渡さない）
+   - 更新を確かめる公開の鍵は `desktop/updater.key.pub`（秘密ではない。2026-12-28 に、配っているパソコン版 0.3.8 から取り出して置いた）。**この中身を変えない**。1 字でも違う鍵で組み立てると、その版からは自動更新ができなくなる。台本と `tests/verify-signature.test.ts` が、配る物の署名と合うかを毎回確かめる
    - 受け取り役（`receiver-rs`）も、台本が自動で一緒に組み立てて、パソコン版に同梱する（`desktop/src-tauri/binaries/` に写す・コミットしない）。「このパソコンで受け取る」ボタンが動かすため。同梱する受け取り役は、`--setup` が入った版であること
 3. `public/downloads/` の 3 ファイル（`Xandurbolte_x64-setup.exe`・`.exe.sig`・`latest.json`）をコミットする（開発用の `main`）
 4. 上の「出し方」のとおり、ウェブの版を出す。インストーラーは公開用にも入る（`latest.json` の住所は相対で、サーバーが自分の住所に書き換えて返す）

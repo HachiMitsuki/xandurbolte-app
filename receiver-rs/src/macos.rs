@@ -331,7 +331,13 @@ mod tests {
         let first = Mutex::acquire(&dir, &dir).unwrap();
         assert!(Mutex::acquire(&dir, &dir).is_err());
         drop(first);
-        assert!(Mutex::acquire(&dir, &dir).is_ok());
+        // The other tests start programs at the same time. Between fork and exec such a child still holds a copy of
+        // the open lock file, so the lock is free a moment after the drop (2026-12-28 on GitHub's Mac), not at once.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while Mutex::acquire(&dir, &dir).is_err() {
+            assert!(std::time::Instant::now() < until, "the lock is never let go");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let _ = fs::remove_dir_all(&dir);
     }
     #[test]

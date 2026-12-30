@@ -129,7 +129,11 @@
       if (state.old_receiver) return old();
       if (state.guard === 'changed') return changed();
       next();
-    }, retry);
+    }, retry, function (error) {
+      failed(error, retry);
+      // 入っている受け取り役が落ちつづけても、アプリの中の物で外せる。
+      if (String(error).indexOf('入っている受け取り役が、途中で落ちました') >= 0) action('このパソコンを外す', remove, true);
+    });
   }
 
   function load() {

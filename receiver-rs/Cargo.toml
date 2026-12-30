@@ -27,6 +27,7 @@ features = [
     "Security_Cryptography",
     "Security_Cryptography_Core",
     "Storage_Streams",
+    "Win32_System_Com",
     "Win32_System_WinRT",
 ]
 

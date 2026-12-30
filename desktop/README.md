@@ -65,7 +65,7 @@ npm install
 npm run build
 ```
 
-**配る版は `npm run build` ではなく、署名つきで組み立てる `scripts/release-desktop.ps1` で作ります**（手順は `RELEASING.md`）。`npm run build` で作ったインストーラーには更新の確かめ用の鍵が入っていないので、更新を確かめられません（自分の試し用）。
+**配る版は `npm run build` ではなく、署名つきで組み立てる `scripts/release-desktop.ps1` で作ります**（手順は `RELEASING.md`。組み立てと署名は分けて動かせます）。`npm run build` で作ったインストーラーには更新の確かめ用の鍵が入っていないので、更新を確かめられません（自分の試し用）。
 
 アイコン（`src-tauri/icons/` と Android の `gen/android/app/src/main/res/mipmap-*`・通知の `drawable/ic_stat_xandurbolte.xml`）は、できあがった物をリポジトリに入れてあるので、組み立ての前に作る必要はありません。前にあった `npm run icon`（`src-tauri/icons/source.svg` から全部を作り直す命令）は、2026-12-21 に外しました。これを回すと、点の目にそろえて描いた小さいサイズ（`icon.ico` の 16・24・32・48px と `32x32.png`）と、地とマークを分けた Android の形が、大きい絵を縮めただけの物に置き換わり、小さいサイズで y がつぶれるためです（Yuirelay のアイコンへ替えたとき、小さいサイズと Android の形は別に描いて入れました）。大きいサイズだけ作り直したいときは、`npx tauri icon src-tauri/icons/source.svg -o <別のフォルダ>` で別のフォルダに出し、要る物だけを写してください。`npm run build` は Rust の部品も取得するため、初回は時間がかかります。
 

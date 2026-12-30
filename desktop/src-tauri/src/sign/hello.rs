@@ -39,6 +39,7 @@ fn public_key(blob: &[u8]) -> Result<PublicKey, String> {
 #[cfg(all(windows, not(feature = "insecure-local-test")))]
 mod platform {
     use super::*;
+    use std::sync::OnceLock;
     use windows::{
         core::{Array, HSTRING},
         Security::{
@@ -49,7 +50,10 @@ mod platform {
             Cryptography::{Core::CryptographicPublicKeyBlobType, CryptographicBuffer},
         },
         Storage::Streams::IBuffer,
-        Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
+        Win32::System::{
+            Com::CoIncrementMTAUsage,
+            WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
+        },
     };
 
     const NAME: &str = "Xandurbolte 依頼の署名";
@@ -90,7 +94,20 @@ mod platform {
         Ok(result)
     }
 
+    /// windows クレートは部品の入口を覚え続けるので、最後の RoUninitialize で部品が片付くと、次に使うときに
+    /// 0xc0000005 で落ちる（受け取り役 0.6.0 で起きた）。1 回だけ押さえて、アプリが終わるまで放さない。
+    fn hold() -> Result<(), String> {
+        static HELD: OnceLock<()> = OnceLock::new();
+        if HELD.get().is_none() {
+            // SAFETY: 使っている数を 1 つ増やすだけ。返る印は、放さないので捨てる。
+            win(unsafe { CoIncrementMTAUsage() })?;
+            let _ = HELD.set(());
+        }
+        Ok(())
+    }
+
     pub(super) fn run(create: bool, payload: Option<String>) -> Result<Option<Outcome>, String> {
+        hold()?;
         // SAFETY: この同期処理の間だけワーカーを WinRT 用に初期化する。
         win(unsafe { RoInitialize(RO_INIT_MULTITHREADED) })?;
         let _apartment = Apartment;
@@ -231,6 +248,22 @@ pub async fn run(_: bool, _: Option<String>) -> Result<Option<Outcome>, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 本物の Windows Hello。公開の鍵を読むだけなので、本人には何も聞かない。
+    #[cfg(all(windows, not(feature = "insecure-local-test")))]
+    #[test]
+    fn 本物の鍵を同じプログラムの中で何度も読める() {
+        let read = || match platform::run(false, None) {
+            Ok(Some(out)) => format!("{}:{}", out.key.n, out.key.e),
+            Ok(None) => "none".into(),
+            Err(message) => message,
+        };
+        let first = read();
+        for _ in 0..5 {
+            assert!(read() == first);
+        }
+        println!("本物の鍵: {}", first.contains(':'));
+    }
 
     #[test]
     fn 見本の先頭のゼロだけを外して順序を保つ() {
