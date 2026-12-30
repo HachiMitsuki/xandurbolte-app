@@ -59,7 +59,7 @@ describe.each(['memory', 'D1 SQL'] as const)('「PCとつなぐ」ゴール（%s
       const mine = (await goals()).filter((g) => g.title === connectGoalTitle);
       expect(mine).toHaveLength(1); expect(mine[0]!.id).toBe(first.goal_id); expect(mine[0]!.parent_id).toBeNull();
       const goal = (await json(await api(`goals/${first.goal_id}`))).goal;
-      expect(goal.ideal).toContain('Claude に頼む'); expect(goal.body).toContain('--uninstall --remove-config');
+      expect(goal.ideal).toContain('Claude に頼む'); expect(goal.body).toContain('メニューの「使い方」の「やめるとき」');
       expect((await json(await api('auth/me'))).user).toMatchObject({ connect_goal_id: first.goal_id, connect_goal_offered: true });
       // 他の人には出ない
       expect((await goals(otherCookie))).toHaveLength(0);

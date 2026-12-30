@@ -9,6 +9,7 @@ import { useDesktopNonce } from './useDesktopNonce';
 import { ConnectStart } from './ConnectStart';
 import { markConnectReturn } from './connect-return';
 import { connectView, expiresLabel, isWaitingView, type ConnectView } from './connect-view';
+import { guideHash } from './nav-view';
 import { setupStorage } from './setup-view';
 
 const message = (cause: unknown) => cause instanceof ApiError ? cause.message : '処理に失敗しました。もう一度お試しください。';
@@ -114,10 +115,12 @@ export function ConnectPanel({ onDone, onView, returned = false }: {
       <p className="muted">別のパソコンもつなぐときは、<a href="#/ai">「AI の口」</a>の「パソコンを足す」から（このゴールの緑はそのまま残ります）。</p></>}
     {view === 'failed' && <>
       <p role="alert">テストの依頼が終わりませんでした。{status.test?.error ? `エラー: ${status.test.error}` : ''}</p>
-      <p className="muted">受け取り役のパソコンが起きているかと、そのパソコンのターミナル版 Claude Code にログインしているか（ターミナルで claude auth login。Claude のアプリのログインとは別です）を見てください。Codex で動かしているパソコンなら、ターミナルで codex login をしているかを見てください。</p>
+      <p className="muted">受け取り役のパソコンが起きているかを見てください。起きているなら、パソコンの AI（Claude Code か Codex）のログインが切れていることが多いです（Claude のアプリのログインとは別です）。直し方は、下の「使い方の案内」の「止まったとき・赤い字が出たとき」にあります。</p>
       <div className="goal-actions"><button className="goal-button primary" disabled={busy} onClick={() => { void retest(); }}>テストをやり直す</button></div></>}
     {note && ['idle', 'code', 'expired'].includes(view) && <p role="status" className="muted">{note}</p>}
     {manual && ['idle', 'code', 'expired'].includes(view) && <textarea className="connect-manual" readOnly rows={8} value={manual} aria-label="指示文" onFocus={(event) => event.currentTarget.select()} />}
     {error && <p role="alert" className="error-message">{error}</p>}
+    {/* 別の窓（パソコン版ではいつものブラウザ）で開き、手を動かしながら読めるようにする。 */}
+    {view !== 'done' && <p className="muted">手順と、止まったときの直し方は、<a href={guideHash} target="_blank" rel="noopener noreferrer">使い方の案内</a>にあります。</p>}
   </section>;
 }

@@ -158,7 +158,7 @@ export function tutorialCard(step: number, { target, connectView, connectMissing
     body: recoveryMade ? 'コードができました。この画面を離れると、もう見られません。控え終わったら「おわる」を押してください。'
       : target === 'recovery-has' ? 'パスワードを忘れたとき、このコードで新しいパスワードに変えられます。もう作ってあるので、控えた紙などが手元にあるかを確かめてください。'
         : 'パスワードを忘れたとき、このコードで新しいパスワードに変えられます。今のパスワードを入れて「復旧コードを作る」を押し、出たコードを紙などに控えてください。',
-    hint: recoveryMade ? '' : '使い方の案内とこのチュートリアルは、この「設定」のいちばん上の「使い方」から、いつでも見られます。',
+    hint: recoveryMade ? '' : `困ったときは、${narrow ? '画面の上' : '左のメニュー'}の「使い方」を開いてください。このチュートリアルも、「設定」のいちばん上からもう一度見られます。`,
     waiting: !recoveryMade && target !== 'recovery-has',
   };
 

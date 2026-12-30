@@ -13,6 +13,8 @@ export const mobileLabel = (section: Section) => section === '今日のToDo' ? '
 
 /** 初めての人の案内（GUIDE.md）を開く住所。ログインしていなくても開ける。 */
 export const guideHash = '#/guide';
+/** 左のメニュー（スマホは画面の上）に出す、案内の入口の名前。 */
+export const guideLabel = '使い方';
 export const isGuideHash = (hash: string) => /^#\/guide\/?$/.test(hash);
 
 /** 使い方のチュートリアルを、もう一度見る住所。 */

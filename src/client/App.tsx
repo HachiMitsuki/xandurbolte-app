@@ -39,7 +39,7 @@ import { appVersion, appVersionText, updateBranch, updateRepoUrl, updateUpstream
 import { checkForUpdate } from './update-check';
 import { readDismissedVersion, saveDismissedVersion, shouldShowBanner } from './update-view';
 import { readSetup, saveSetup, setupStorage, shouldCheckSetup, shouldOfferSetup } from './setup-view';
-import { guideHash, isAdminHash, isGuideHash, isTutorialHash, mobileLabel, sectionFromHash, sectionIcons, sectionPaths, sections, type Section } from './nav-view';
+import { guideHash, guideLabel, isAdminHash, isGuideHash, isTutorialHash, mobileLabel, sectionFromHash, sectionIcons, sectionPaths, sections, type Section } from './nav-view';
 import { AdminEntry, AdminScreen } from './AdminScreen';
 import { GuideScreen } from './GuideScreen';
 import { GuideSettings } from './GuideSettings';
@@ -310,8 +310,8 @@ export function App() {
     finally { setBusy(false); }
   }
 
-  // 案内はログインの確かめを待たずに出す（登録の前に読む人がいるため）。
-  if (guideOpen) return <GuideScreen />;
+  // 案内はログインの確かめを待たずに出す（登録の前に読む人がいるため）。ログインしていれば、下でメニューを残したまま出す。
+  if (guideOpen && !user) return <GuideScreen />;
 
   if (checking) return <main className="loading" role="status"><Logo /><p>ログイン情報を確認しています…</p></main>;
 
@@ -384,7 +384,7 @@ export function App() {
         <p className="sidebar-caption">マイワークスペース</p>
         <nav aria-label="メインメニュー">
           {sections.map((item) => <button key={item} type="button"
-            className={`nav-button ${section === item ? 'active' : ''}`} aria-current={section === item ? 'page' : undefined}
+            className={`nav-button ${section === item && !guideOpen ? 'active' : ''}`} aria-current={section === item && !guideOpen ? 'page' : undefined}
             onClick={() => { setSection(item); window.location.hash = sectionPaths[item]; }}>
             <span className="nav-icon" aria-hidden="true">{sectionIcons[item]}</span>
             <span className="nav-label-desktop">{item}</span>
@@ -392,6 +392,9 @@ export function App() {
             {item === '今日のToDo' && !today.loading && !today.error && <span className="nav-count" aria-label={`未完了 ${today.todos.filter((row) => !row.completed_at).length}件`}>{today.todos.filter((row) => !row.completed_at).length}</span>}
           </button>)}
         </nav>
+        {/* 同じ窓で開く（パソコン版の窓の中でも読める）。スマホの下のタブは 5 つで幅がいっぱいなので、画面の上に出す。 */}
+        <a className={`nav-button guide-nav ${guideOpen ? 'active' : ''}`} href={guideHash} aria-current={guideOpen ? 'page' : undefined}>
+          <span className="nav-icon" aria-hidden="true">?</span>{guideLabel}</a>
         {!isDesktopApp() && <DesktopDownload variant="sidebar" id="desktop-download" />}
         <div className="account">
           <span className="account-label">ログイン中</span>
@@ -401,7 +404,7 @@ export function App() {
         </div>
       </aside>
       <TermsNotice key={'terms-' + user.id} termsUrl={authConfig.terms_url}>
-        {tutorial.tour ? <Tutorial tour={tutorial.tour} onNext={tutorial.next} onBack={tutorial.back} onSkip={tutorial.skip}
+        {guideOpen ? null : tutorial.tour ? <Tutorial tour={tutorial.tour} onNext={tutorial.next} onBack={tutorial.back} onSkip={tutorial.skip}
           onEnd={tutorial.end} onOpenPlace={tutorial.openPlace} /> : setupOpen && <SetupDialog
           onConnected={() => saveSetup(setupStorage(), user.id, 'connected')}
           onLater={() => { saveSetup(setupStorage(), user.id, 'later'); setSetupOpen(false); }}
@@ -413,9 +416,9 @@ export function App() {
             if (user.connect_goal_id) window.location.hash = `/goals/${user.connect_goal_id}`;
           }} />}
       </TermsNotice>
-      <main className={`main-content ${section === 'ゴール' || (section === 'グループ' && route?.kind === 'team') ? 'goals-main' : ''}`} id="main" tabIndex={-1}>
+      <main className={`main-content ${guideOpen ? '' : section === 'ゴール' || (section === 'グループ' && route?.kind === 'team') ? 'goals-main' : ''}`} id="main" tabIndex={-1}>
         {/* 自分の依頼や知らせにはグループの物もあるので、管理者の画面には並べない。 */}
-        {section === '設定' && adminOpen ? <AdminScreen key={user.id} /> : <>
+        {guideOpen ? <GuideScreen inside /> : section === '設定' && adminOpen ? <AdminScreen key={user.id} /> : <>
         {signingResult && <div className="notice-inbox" role="status">{signingResult}{' '}
           <button className="goal-button" onClick={() => setSigningResult('')}>閉じる</button></div>}
         {tutorial.notice && <div className="notice-inbox" role="status">{tutorial.notice}{' '}
